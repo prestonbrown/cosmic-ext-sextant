@@ -1,0 +1,328 @@
+# Sextant design
+
+Sextant (`cosmic-ext-sextant`) is a keyboard launcher for the COSMIC desktop, in the
+spirit of Raycast and macOS Spotlight. It replaces `cosmic-launcher` on the Super key.
+
+## Intent
+
+COSMIC's launcher finds apps and windows and does basic math, and that is all. People
+coming from a Mac expect one box that answers: it launches apps, finds files, converts
+units and currencies, tells the time elsewhere, runs actions by short keys, and keeps a
+clipboard history. Raycast users also expect extensions and AI.
+
+Sextant must feel instant. A launcher that lags behind typing gets abandoned, so speed
+is a requirement with a number on it, checked by a test on every build.
+
+It has to work well with no setup: no indexing wait, no account, no settings to touch
+before it is useful.
+
+## Goals
+
+1. **Speed, measured.**
+   - The window is drawn within **50 ms** of the key press.
+   - Each keystroke is redrawn by the next screen refresh: no visible lag while typing.
+   - Both are measured by an automated test (see Testing). A build that misses them fails.
+2. **First release: macOS Spotlight parity**, plus apps, windows, math, units, currency
+   and time zones. The parity table is below.
+3. **Looks like COSMIC.** libcosmic widgets, the user's theme, font and density.
+   It is indistinguishable from a first-party COSMIC app.
+4. **Extensible.** Others can write extensions. Second release: run existing Raycast
+   extensions.
+5. **AI with no new account.** It uses the user's existing Claude, Codex or Gemini
+   sign-in by calling the CLI they already installed. Settings can override this.
+6. **Ships as a .deb**, with a COSMIC Store (cosmic-flatpak) listing if the sandbox allows it.
+
+## Non-goals
+
+- Full-text search of file contents in the first release. Spotlight does this through a
+  system index Linux distributions don't ship by default. Sextant searches file and
+  folder names.
+- Replacing the window switcher (Alt-Tab). Window search is a result type, not a switcher.
+- Platforms other than COSMIC. It may run on other wlroots compositors; that is not
+  tested or supported.
+- A Raycast-store account, sync, or teams features.
+
+## Anti-goals (failure even if everything works)
+
+- **Feeling slower than cosmic-launcher**, for any reason, on any query.
+- **Background cost you notice.** No indexer pinning a CPU, no gigabytes of cache.
+  Vicinae's indexer ran at 100% CPU and wrote 2.3 GB. Sextant's budget is under
+  50 MB resident when idle, and under 200 MB of disk.
+- **Not looking like COSMIC**: a different font size, its own theme, web-view rendering.
+- **Reading other apps' credential files.** Sextant never opens `~/.claude`,
+  `~/.codex` or `~/.gemini` token files. It runs the CLI and lets the CLI authenticate.
+- **Sending anything off the machine without the user asking.** Currency rates are
+  the only automatic network call. It goes to a public rate feed and carries no query text.
+  Web suggestions are off by default.
+
+## Findings that shaped the design
+
+**Vicinae** (evaluated 2026-12-16) is the closest existing project: C++/Qt 6 with QML,
+plus a Node.js shim that runs Raycast extensions. Its Raycast compatibility works:
+Hacker News, Google Translate and Kill Process ran. But it does not look like COSMIC,
+it used 625 MB across its processes, and its file indexer used 100% CPU and 2.3 GB of
+disk. It also got the date wrong in a time-zone conversion. It is GPLv3 and mostly
+one developer's work. Sextant borrows the idea of its extension shim, not its code
+structure.
+
+**The throwaway spike** (`~/Code/sextant-spike`) measured a libcosmic layer-shell overlay in
+headless sway, from the show command to the first `wl_surface.attach` in a
+`WAYLAND_DEBUG` trace:
+
+| | Software renderer | GPU renderer (wgpu) |
+|---|---|---|
+| Show → first frame, 11 shows | median 2.8 ms, first show 9.4 ms | median 44 ms, first show 859 ms |
+| Resident memory | 25 MB | 242 MB |
+| Key press → redrawn frame, 48 keys | median 14 ms, max 24 ms | not measured |
+
+The GPU renderer sets itself up again each time a surface is created and misses the
+budget. **Sextant uses libcosmic's software renderer** (tiny-skia; libcosmic without
+the `wgpu` feature).
+
+The spike also showed the search field must be focused after the surface's first frame.
+A focus task issued when the surface is created runs before the surface exists, and
+typed keys go nowhere.
+
+**COSMIC hooks** (checked against the installed cosmic-comp):
+- The Super key runs the `Launcher` system action. Its command is set in
+  `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions`, the same
+  file this machine already uses to bind the window switcher. Sextant sets
+  `Launcher: "cosmic-ext-sextant toggle"`, with the user's consent.
+- cosmic-comp provides `zcosmic_toplevel_info_v1` and `zcosmic_toplevel_manager_v1`
+  (window list and activation), `ext_foreign_toplevel_list_v1`, `ext_workspace_manager_v1`,
+  and both `ext_data_control_manager_v1` and `zwlr_data_control_manager_v1` (clipboard
+  history). Whether data control is gated behind an environment variable in current
+  cosmic-comp must be checked; clipboard history depends on it.
+
+## Architecture: one resident process
+
+Chosen approach (B): a new libcosmic app running as a single resident service. Search
+providers run inside the process. The alternatives were a pop-launcher plugin set behind
+cosmic-launcher (A: no control over the UI or speed) and a separate frontend and backend
+(C: an IPC hop on every keystroke).
+
+```
+Super ──► cosmic-comp ──► `cosmic-ext-sextant toggle` (tiny client, ~2 ms)
+                                   │  Unix socket $XDG_RUNTIME_DIR/cosmic-ext-sextant.sock
+                                   ▼
+        ┌──────────────── cosmic-ext-sextant serve (resident) ────────────────┐
+        │  libcosmic app, no main window, software renderer                   │
+        │  layer surface: Overlay, exclusive keyboard, on the active output   │
+        │                                                                      │
+        │  Query engine ── fans out each keystroke to providers ── merges,    │
+        │  ranks, streams results to the view                                  │
+        │                                                                      │
+        │  Providers (in-process): apps · windows · files · calc · units ·    │
+        │  currency · time · clipboard · actions · settings · web · history   │
+        │                                                                      │
+        │  Out of process, started on demand: extension host (Node) ·         │
+        │  AI CLIs (claude / codex / gemini)                                   │
+        └──────────────────────────────────────────────────────────────────────┘
+```
+
+- **Startup.** The service starts with the session (an XDG autostart entry) and keeps
+  provider data warm: the app list, the window list, the filename index, rates.
+- **Show.** `toggle` sends `show <timestamp>` on the socket. The service creates the layer
+  surface (pattern from cosmic-previewer `src/overlay.rs`), focuses the field on the
+  first frame, and records show latency from the client's timestamp.
+- **Hide.** Escape, focus loss or launching something destroys the surface. Query state
+  is kept for a short time so reopening restores the last query (as Spotlight does).
+- **No service running.** `toggle` starts `serve` and retries. The first show is then
+  slow, and that is accepted.
+
+### Query engine
+
+- Each keystroke starts a new query generation. Results from older generations are dropped.
+- Providers implement one trait:
+
+  ```rust
+  trait Provider: Send + Sync {
+      fn id(&self) -> ProviderId;
+      /// Synchronous fast path: must return within 1 ms (apps, calc, units, time).
+      fn query_now(&self, q: &Query) -> Vec<Item>;
+      /// Optional slow path (files, clipboard search, web, extensions); results stream in.
+      fn query_later(&self, q: &Query, gen: Generation, tx: ResultSender) {}
+      fn activate(&self, item: &Item, how: Activation) -> Task;
+  }
+  ```
+
+- The first frame after a keystroke contains every fast-path result. Slow results arrive
+  in later frames without moving the selected row: new rows go below it, and the
+  selection never jumps.
+- **Ranking**: match quality (prefix, word start, fuzzy), then how often and how
+  recently the user picked that item for a similar query (frecency, stored on disk).
+  A quick answer (math, conversion, time) takes the top row when the query parses as one.
+
+### Rendering budget
+
+Software rendering cost grows with the window's pixel area and with icon decoding.
+- Icons are decoded and scaled once, at startup or the first time they're seen, and kept
+  as pixel buffers at the display scale.
+- The result list is virtualized: only visible rows are built.
+- The preview pane renders lazily, after the result list has drawn.
+- The speed test runs with a full result list, icons and the preview pane, not a
+  text-only window.
+
+## First release: Spotlight parity
+
+Checked against Apple's Mac User Guide for macOS Tahoe 26 (pages listed under Sources).
+Apple's default guide pages already describe macOS 27. Its additions (dictionary,
+Space-bar Quick Look, `15% of 85`) are marked "27".
+
+| Spotlight (macOS 26) | Sextant |
+|---|---|
+| Open with Command-Space, or a menu bar icon | Super (the `Launcher` action). An optional panel applet comes later |
+| Window can be dragged and resized | Resizable. Size and position are remembered. Not draggable (layer surface) |
+| Up Arrow recalls previous searches | Same, when the field is empty |
+| Results as you type, top matches first | Same |
+| Apps | Desktop entries (`XDG_DATA_DIRS`, Flatpak exports), plus their desktop actions ("New Private Window") |
+| Files and folders by name | Own filename index of home and mounted volumes; see Files |
+| Mail, contacts, events, reminders | Through Evolution Data Server when it is installed; hidden otherwise |
+| Images, movies, music, audio, PDFs, presentations, fonts, bookmarks | File kinds by MIME type; fonts via fontconfig; bookmarks from Firefox and Chromium profiles |
+| System Settings (`kind:settings`) | COSMIC Settings pages, opened directly to the page |
+| Browse modes: Command-1 apps, 2 files, 3 actions, 4 clipboard | Ctrl-1 to Ctrl-4, with buttons, same order |
+| Dynamic category buttons under the field | Same: chips for the kinds in the current results |
+| `kind:` filters and `/type` shortcut | Same keywords: app, folder, image, pdf, settings and so on |
+| `author:`, `title:`, `name:`, `tag:`, `contains:` | `name:` and `title:` (name match). The others need content indexing (non-goal) |
+| Tab after an app name searches inside the app | Tab after a provider's name scopes the search to it (Files, Clipboard, Settings, an extension) |
+| Calculations | Calculator: arithmetic, percent (27), powers, roots, functions, constants, hex and binary; the answer is copied with Enter |
+| Currency: `$100`, `100 yen`, `300 krone in euros` | Same, from daily cached rates; works offline with the last rates and shows their date |
+| Temperature and measurements: `98.8F`, `32 ft to meters` | Same, with a full unit table, including data sizes and speeds |
+| World clock: `time in Paris`, `Japan local time` | Same, plus `3pm PST in London`, getting the day right |
+| Actions, "hundreds of them", run with fields filled in | Built-in actions (lock, sleep, log out, toggle dark mode, Do Not Disturb, screenshot, empty trash, eject…) and app desktop actions. Shortcuts-app equivalent: user scripts (as in pop-launcher's scripts) |
+| Quick keys (`ft Ashley`), suggested after one use | Same: user-assigned short keys for any item or action, with a suggestion after first use |
+| Clipboard history: search, copy, clear | Same, through data control; images and files included; retention setting; excludes password-manager copies (`x-kde-passwordManagerHint` and similar) |
+| Ask Siri | Ask AI (first release if the user agrees; see Open questions) |
+| Hold Command to show a file's location | Hold Alt to show the path; Ctrl-Enter opens the containing folder |
+| Drag a result to copy it | Drag a file result out to a file manager |
+| Live Text in images | Not in the first release |
+| Settings: result categories on or off | Same, per provider |
+| Search Privacy: excluded folders | Same; hidden folders and `.gitignore`d trees are excluded by default |
+| Clear clipboard history | Same |
+| Dictionary (27) | Offline word lookup via `dict` if installed; otherwise hidden |
+| Space-bar Quick Look (27) | Shift-Space opens cosmic-ext-previewer on the selected file (plain Space types into the query) |
+
+Plus, beyond Spotlight:
+- **Windows**: every open window by title and app, activated across workspaces.
+- **Web search fallback**: "Search the web for …" as the last row, with the default browser
+  and a configurable engine. Shortcut keywords (`g`, `ddg`, `gh`…) as quick keys.
+- **Commands**: `>` runs a shell command in the user's terminal.
+
+### Files
+
+A launcher that waits for an index fails "out of the box". Sextant:
+- Answers file queries at once from `plocate`'s database when it exists (installed by
+  default on Pop!_OS; updated daily), filtered to the user's readable paths.
+- Builds its own small filename index of home and mounted volumes in the background, at low
+  I/O priority, stored as a compact sorted structure (an `fst` map). Watching every directory
+  with inotify does not scale. It rescans recently changed directories, found by mtime, on
+  a timer and whenever the launcher opens.
+- Combines the two, newest first, until its own index is complete.
+- Budget: the whole home index under 100 MB on disk, and the scan never above one core
+  at idle priority.
+
+## Second release
+
+- **Extensions**: a native extension API plus Raycast extension compatibility (below).
+- **AI chat**: a follow-up conversation view, if the first release has only single answers.
+- **Snippets**: text expansion. It needs a way to type into other apps; COSMIC's
+  virtual-keyboard and input-method support decide what is possible.
+- **File content search**, if a cheap index turns out to be possible.
+
+### Raycast extension compatibility
+
+Raycast extensions are React components written against `@raycast/api` (MIT, on npm).
+The host renders their component tree as native UI. To run them:
+
+- An **extension host** process: Node.js, started the first time an extension is used and
+  stopped after a period of inactivity. The launcher's speed never depends on it.
+- A Sextant implementation of `@raycast/api` and `@raycast/utils` with a custom React
+  reconciler. It serializes the tree (List, Detail, Form, Grid, ActionPanel, Toast…)
+  as JSON over stdio. Sextant renders it with libcosmic widgets, so extensions look like COSMIC.
+- Extension source and builds come from the public `raycast/extensions` repository (MIT).
+  Whether to use Raycast's store API for browsing, or build a catalog from the repository,
+  needs a check of Raycast's terms.
+- Extensions that call macOS-only APIs (AppleScript, `open -a`, Keychain) fail. Sextant
+  shows a compatibility badge, measured by running each extension's own commands in CI.
+- Node.js is a dependency of the extension feature only. The .deb recommends it rather
+  than requiring it.
+
+The License section explains why GPLv3 matters here.
+
+## AI
+
+Following CAD Studio's approach (`~/Code/cad-studio-cosmic`, `app/src/sheets.rs`):
+- Sextant runs the user's installed CLI and streams its output: `claude -p
+  --output-format stream-json`, `codex exec --json`, or `gemini` (its non-interactive JSON
+  mode, to be checked). The CLI uses the login it already has.
+- It finds them on `PATH` and in the usual install locations. **Settings > AI** chooses
+  the provider and executable path, with a **Check** button that runs a version and
+  auth probe.
+- An API key can be entered instead. It is stored in the Secret Service keyring and
+  used for direct HTTPS calls.
+- Entry points: Tab on a query to "Ask AI", an `?` prefix, and AI actions on a selected
+  item (summarize a file, explain clipboard text).
+- AI is never run on a keystroke without the user asking.
+
+## Settings
+
+A libcosmic settings window (`cosmic-ext-sextant settings`, also a result). Settings are
+stored with `cosmic-config`. Sections:
+- General: shortcut, window size, theme follow.
+- Results: providers on or off and their order, excluded folders, web suggestions.
+- Quick keys: list, edit, reset.
+- Clipboard: on or off, retention (30 minutes, 8 hours, 7 days, forever), excluded apps,
+  clear.
+- AI: provider, path, Check, API key.
+- Extensions (second release).
+
+## Packaging
+
+- **.deb** first, built with the same `cargo-deb` setup as cosmic-previewer. A post-install
+  note explains how to bind Super. Sextant offers to set the `Launcher` action itself
+  on first run; it never changes it silently.
+- **COSMIC Store (cosmic-flatpak)**: a launcher needs to start host apps and list host
+  desktop entries. Inside Flatpak that means `flatpak-spawn --host` through
+  `--talk-name=org.freedesktop.Flatpak`, which is a full sandbox escape. Reviewers may
+  refuse it, as they questioned `host:ro` on cosmic-previewer. The store listing waits
+  until the .deb is stable. Then we ask the cosmic-flatpak maintainers before building it.
+- License: GPLv3. That lets Sextant study and, where useful, adapt Vicinae's GPLv3
+  extension shim.
+
+## Testing
+
+- **Speed (gate)**: a test in vdesk (headless sway with a virtual keyboard) runs the service,
+  shows the window 20 times, and types a 16-character query. It reads show-to-first-frame
+  and key-to-redraw from a `WAYLAND_DEBUG` trace, as the spike did. It fails above
+  50 ms (show, p95) or 25 ms (key, p95; one frame plus slack under headless sway). It runs
+  with a realistic dataset: 200 apps with icons, 50 windows, and a 1-million-file index.
+- **Providers**: unit tests with fixed inputs and hand-written expected outputs: math,
+  units, currency with frozen rates, time zones (including date changes across midnight),
+  ranking order.
+- **On real COSMIC**: cosmic-comp can't run nested, so the Super-key path, layer-surface
+  focus and clipboard data control are checked by Preston on his desktop, from a checklist.
+  The service logs every show's latency with a timestamp, so those checks have numbers too.
+
+## Open questions for Preston
+
+1. **AI in the first release?** Spotlight parity includes "Ask Siri". Single-answer
+   "Ask AI" is small given the CLI approach; the full chat view is larger. Proposal: one-shot
+   answers in the first release, the chat view in the second.
+2. **Contacts, mail and calendar**: show them only when Evolution Data Server is present
+   (proposal), or leave them out of the first release.
+3. **Replacing Super on install**: offer it on first run (proposal), or never touch it
+   and only document it.
+
+## Sources
+
+macOS 26 Mac User Guide, `https://support.apple.com/guide/mac-help/<id>/26/mac/26`:
+- `mchlp1008`: Search for anything with Spotlight
+- `mchl4953dfeb`: Take actions and shortcuts in Spotlight
+- `mchldd6ba066`: Calculations and conversions in Spotlight
+- `mchl40d5b86b`: Search your Clipboard history
+- `mchl4d69efd3`: Narrow your search results
+- `mchl1bb43b84`: Prevent searches in specific folders or disks
+- `mchl3e00eae9`: Select result categories
+
+iMac Essentials, Spotlight on your Mac (macOS Tahoe 26):
+https://support.apple.com/guide/imac/apd10f8d1038/2025/mac/26
