@@ -7,3 +7,6 @@ description = "Sextant's quick answers: math, units, currency and time zones. No
 publish = false
 
 [dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["std"] }
+chrono-tz = "0.10.4"
+fend-core = { version = "1", default-features = false }
