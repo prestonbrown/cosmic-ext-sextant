@@ -3,6 +3,7 @@
 //! they return an [`Outcome`] and the app carries it out, so they test without
 //! a display.
 
+pub mod answers;
 pub mod apps;
 
 use cosmic::widget::icon;

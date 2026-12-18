@@ -122,7 +122,10 @@ impl Application for Sextant {
     fn init(core: Core, _: ()) -> (Self, Task<Message>) {
         log("service ready");
         let trace = std::env::var_os("SEXTANT_TRACE").is_some_and(|v| v == "1");
-        let engine = Engine::new(Vec::new(), Frecency::load(Frecency::default_path()));
+        let rates = crate::providers::answers::RatesSlot::default();
+        crate::providers::answers::start_rates(rates.clone());
+        let answers = crate::providers::answers::Answers::new(crate::providers::answers::local_zone(), rates);
+        let engine = Engine::new(vec![Box::new(answers)], Frecency::load(Frecency::default_path()));
         let app = Sextant {
             core,
             surface: None,

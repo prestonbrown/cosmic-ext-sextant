@@ -20,6 +20,8 @@ pub struct App {
     pub icon: Option<String>,
     pub exec: String,
     pub terminal: bool,
+    /// Where the entry came from, for telling same-named installs apart.
+    pub path: PathBuf,
 }
 
 impl App {
@@ -55,6 +57,7 @@ impl App {
             icon: de.icon().map(str::to_string),
             exec,
             terminal: de.terminal(),
+            path: de.path.clone(),
         })
     }
 }
@@ -73,7 +76,39 @@ pub fn load(dirs: impl Iterator<Item = PathBuf>, locales: &[String], desktops: &
             apps.push(app);
         }
     }
+    label_same_names(&mut apps);
     apps
+}
+
+/// Two installs with one name (a snap and a source build, say) look identical
+/// in the list: add where each comes from to its description.
+fn label_same_names(apps: &mut [App]) {
+    let mut count = std::collections::HashMap::<String, usize>::new();
+    for a in apps.iter() {
+        *count.entry(a.name.to_lowercase()).or_default() += 1;
+    }
+    for a in apps.iter_mut() {
+        if count[&a.name.to_lowercase()] < 2 {
+            continue;
+        }
+        let label = source_label(a);
+        a.comment = Some(match a.comment.take() {
+            Some(c) => format!("{c} · {label}"),
+            None => label,
+        });
+    }
+}
+
+fn source_label(app: &App) -> String {
+    let path = app.path.to_string_lossy();
+    let program = app.exec.split_whitespace().next().unwrap_or_default();
+    if path.contains("/snapd/") || program.starts_with("/snap/") {
+        "Snap".to_string()
+    } else if path.contains("/flatpak/") || program == "flatpak" || program.ends_with("/flatpak") {
+        "Flatpak".to_string()
+    } else {
+        program.to_string()
+    }
 }
 
 /// How close to an exact match a fuzzy match must score, in percent.
@@ -186,6 +221,29 @@ mod tests {
         App::from_entry(&entry(id, body), &[], &["COSMIC".to_string()]).unwrap()
     }
 
+    #[test]
+    fn same_named_installs_say_where_they_come_from() {
+        let mut apps = vec![
+            app("ghostty_ghostty", "Name=Ghostty\nComment=A terminal emulator\nExec=/snap/bin/ghostty --gtk-single-instance=true"),
+            app("com.mitchellh.ghostty", "Name=Ghostty\nComment=A terminal emulator\nExec=/usr/local/bin/ghostty"),
+            app("org.gnome.Calculator", "Name=Calculator\nExec=flatpak run org.gnome.Calculator"),
+            app("calc", "Name=Calculator\nExec=gnome-calculator"),
+            app("ff", "Name=Firefox\nComment=Browser\nExec=firefox"),
+        ];
+        label_same_names(&mut apps);
+        let comments: Vec<_> = apps.iter().map(|a| a.comment.clone().unwrap_or_default()).collect();
+        assert_eq!(
+            comments,
+            vec![
+                "A terminal emulator · Snap",
+                "A terminal emulator · /usr/local/bin/ghostty",
+                "Flatpak",
+                "gnome-calculator",
+                "Browser",
+            ]
+        );
+    }
+
     fn titles(p: &mut Apps, q: &str) -> Vec<String> {
         let mut items = p.query(q);
         items.sort_by(|a, b| b.score.cmp(&a.score));
@@ -276,3 +334,4 @@ mod tests {
         assert_eq!(apps.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), vec!["Mine"]);
     }
 }
+
