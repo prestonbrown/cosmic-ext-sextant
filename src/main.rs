@@ -4,6 +4,7 @@
 //!   cosmic-ext-sextant toggle   show the launcher, or hide it if shown (bind to Super)
 //!   cosmic-ext-sextant show | hide
 
+mod accounts;
 mod ai;
 mod app;
 mod clipboard;

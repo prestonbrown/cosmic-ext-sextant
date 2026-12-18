@@ -1,0 +1,13 @@
+BEGIN:VCARD
+VERSION:3.0
+UID:fx-ada
+FN:Ada Lovelace-Byron of the Analytical Engi
+ nes Society
+N:Lovelace-Byron;Ada;;;
+NICKNAME:Countess
+EMAIL;TYPE=WORK:ada@work.example
+EMAIL;TYPE=HOME,PREF:ada@home.example
+TEL;TYPE=CELL:+1 555 0142
+TEL;TYPE=WORK:+1 555 0143
+ORG:Analytical Engines\, Ltd.;R&D
+END:VCARD

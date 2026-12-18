@@ -26,6 +26,8 @@ tokio = { version = "1", features = ["net", "io-util", "rt", "sync", "time", "pr
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# Evolution Data Server (contacts, calendars) over D-Bus; the version libcosmic uses.
+zbus = "5"
 # Reads the clipboard applet's history database (read-only, import only).
 rusqlite = { version = "0.37", default-features = false, features = ["bundled"] }
 

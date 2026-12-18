@@ -22,6 +22,8 @@ pub enum ProviderId {
     Ai,
     Web,
     Clipboard,
+    Contacts,
+    Calendar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +36,8 @@ pub enum Kind {
     Ask,
     Web,
     Clip,
+    Contact,
+    Event,
 }
 
 #[derive(Debug, Clone)]
