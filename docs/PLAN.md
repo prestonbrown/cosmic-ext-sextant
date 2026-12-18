@@ -116,6 +116,25 @@ panel under the field, Enter again copies it, Escape goes back to the list.
 
 **M7: settings window, first-run Super offer, .deb.**
 
+## Speed gate record
+
+With files, the web row, Ask AI and slow answers in (def07a5), the gate types app names,
+`12*34` and `9^9^9`, while the real home (360k entries) is being indexed:
+
+| Run (01:39–01:41, Dec 18) | Load | Show p95 / max | Key p95 / max | Result |
+|---|---|---|---|---|
+| 1 | 14 | 6.5 / 276 ms | 190 / 339 ms | fail |
+| 2 | 12 | 3.0 / 7.3 ms | 8.9 / 14 ms | pass |
+| 3 | 8.5 | 4.4 / 7.4 ms | 9.0 / 14 ms | pass |
+| 4 | 8.4 | 6.7 / 57 ms | 13.9 / 96 ms | pass |
+| 5 | 9.4 | 5.9 / 8.3 ms | 9.5 / 14 ms | pass |
+
+Run 1's burst is unexplained: it came under heavier load from other sessions, and runs
+at load 50–70 an hour earlier failed the same way with an empty home (no file rows), so
+load is the likely cause, not proven. Run 4's single outliers came 5 s after indexing
+finished. The key clock starts when the app dispatches the key, not when it arrives
+(review finding 6, open), so a stall before dispatch is not counted.
+
 ## Test cases (hand-written expected values)
 
 Calculator, through `providers::calc` (fend-core with fixed rates):
