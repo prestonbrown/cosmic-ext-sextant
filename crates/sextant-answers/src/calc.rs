@@ -7,8 +7,10 @@ use std::time::{Duration, Instant};
 
 use crate::Answer;
 
-/// Longest a single evaluation may run.
-const EVAL_BUDGET: Duration = Duration::from_millis(20);
+/// Longest a single evaluation may run. Evaluation happens on the UI thread per keystroke.
+const EVAL_BUDGET: Duration = Duration::from_millis(2);
+/// Longest result text kept; anything longer is not a quick answer.
+const MAX_RESULT_LEN: usize = 200;
 /// Significant digits kept when fend reports an approximate result.
 const SIGNIFICANT_DIGITS: i32 = 6;
 
@@ -103,7 +105,8 @@ impl fend_core::Interrupt for Deadline {
 
 /// Evaluates math, unit and currency queries.
 pub struct Calculator {
-    context: fend_core::Context,
+    /// Holds only the rates handler; every query evaluates on a clone.
+    template: fend_core::Context,
     rates: Option<Rates>,
     rates_used: Arc<AtomicBool>,
 }
@@ -117,7 +120,7 @@ impl Default for Calculator {
 impl Calculator {
     pub fn new() -> Calculator {
         Calculator {
-            context: fend_core::Context::new(),
+            template: fend_core::Context::new(),
             rates: None,
             rates_used: Arc::new(AtomicBool::new(false)),
         }
@@ -130,7 +133,7 @@ impl Calculator {
             per_eur: rates.per_eur.clone(),
             used: self.rates_used.clone(),
         });
-        self.context = context;
+        self.template = context;
         self.rates = Some(rates);
     }
 
@@ -145,10 +148,24 @@ impl Calculator {
         let input = self.normalize_currency(trimmed);
         self.rates_used.store(false, Ordering::Relaxed);
         let deadline = Deadline(Instant::now() + EVAL_BUDGET);
-        let result =
-            fend_core::evaluate_with_interrupt(&input, &mut self.context, &deadline).ok()?;
-        let text = result.get_main_result().trim();
+        let mut context = self.template.clone();
+        let result = fend_core::evaluate_with_interrupt(&input, &mut context, &deadline).ok()?;
+        let mut text = result.get_main_result().trim().to_string();
+        // fend prints a tiny approximate value as "approx. 0"; asking for significant
+        // figures makes it show the digits.
+        if text.starts_with("approx.") && tidy_result(&text).split(' ').next() == Some("0") {
+            let sf_input = format!("({input}) to {SIGNIFICANT_DIGITS} sf");
+            let mut context = self.template.clone();
+            let deadline = Deadline(Instant::now() + EVAL_BUDGET);
+            text = fend_core::evaluate_with_interrupt(&sf_input, &mut context, &deadline)
+                .ok()?
+                .get_main_result()
+                .trim()
+                .to_string();
+        }
+        let text = text.as_str();
         if text.is_empty()
+            || text.len() > MAX_RESULT_LEN
             || text.eq_ignore_ascii_case(&input)
             || text.eq_ignore_ascii_case(trimmed)
         {
@@ -261,10 +278,14 @@ fn tidy_result(text: &str) -> String {
     }
 }
 
-/// Rounds to `SIGNIFICANT_DIGITS` significant digits without touching the integer part.
+/// Rounds to `SIGNIFICANT_DIGITS` significant digits without touching the integer part;
+/// values below 1e-6 or from 1e15 up use scientific notation.
 fn round_significant(n: f64) -> String {
     if n == 0.0 {
         return "0".into();
+    }
+    if n.abs() < 1e-6 || n.abs() >= 1e15 {
+        return format!("{n:.5e}");
     }
     let magnitude = n.abs().log10().floor() as i32;
     let decimals = (SIGNIFICANT_DIGITS - 1 - magnitude).clamp(0, 20) as usize;
@@ -356,6 +377,36 @@ mod tests {
         ] {
             assert_eq!(value(q), None, "{q:?}");
         }
+    }
+
+    #[test]
+    fn runaway_inputs_give_up_fast() {
+        let mut c = calculator();
+        for q in ["10^10^10", "9^9^9", "100000!"] {
+            let start = Instant::now();
+            let out = c.evaluate(q);
+            let took = start.elapsed();
+            assert_eq!(out, None, "{q:?}");
+            assert!(took < Duration::from_millis(5), "{q:?} took {took:?}");
+        }
+    }
+
+    #[test]
+    fn tiny_and_huge_approximations_use_scientific_notation() {
+        // 1 nm = 1e-9 m; 1 ly = 9.4607304725808e15 m; 1e-9/9.4607304725808e15 = 1.05700e-25.
+        assert_eq!(
+            value("1 nm to light years").as_deref(),
+            Some("1.05700e-25 light_years")
+        );
+        // 1e-30 / 3 = 3.33333e-31.
+        assert_eq!(value("1e-30/3").as_deref(), Some("3.33333e-31"));
+    }
+
+    #[test]
+    fn variables_do_not_persist_between_queries() {
+        let mut c = calculator();
+        assert_eq!(c.evaluate("x = 5").map(|a| a.value).as_deref(), Some("5"));
+        assert_eq!(c.evaluate("x + 1"), None);
     }
 
     #[test]

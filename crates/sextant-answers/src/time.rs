@@ -15,7 +15,7 @@ const COUNTRY_TAB: &str = include_str!("../data/iso3166.tab");
 #[derive(Clone, Copy)]
 enum Zone {
     Named(Tz),
-    Fixed(FixedOffset, &'static str),
+    Fixed(FixedOffset, Option<&'static str>),
 }
 
 /// A zone plus the label shown for it.
@@ -55,7 +55,8 @@ const FLOATING: [(&str, Tz); 4] = [
 ];
 
 /// Names people type that are not an ISO country or zone city name.
-const ALIASES: [(&str, Tz); 7] = [
+const ALIASES: [(&str, Tz); 8] = [
+    ("dr congo", Tz::Africa__Kinshasa),
     ("uk", Tz::Europe__London),
     ("britain", Tz::Europe__London),
     ("england", Tz::Europe__London),
@@ -63,6 +64,32 @@ const ALIASES: [(&str, Tz); 7] = [
     ("america", Tz::America__New_York),
     ("south korea", Tz::Asia__Seoul),
     ("nz", Tz::Pacific__Auckland),
+];
+
+/// The zone people mean by a country that spans several; zone1970.tab's first line is not it.
+const COUNTRY_ZONE: [(&str, Tz); 22] = [
+    ("CA", Tz::America__Toronto),
+    ("US", Tz::America__New_York),
+    ("AU", Tz::Australia__Sydney),
+    ("BR", Tz::America__Sao_Paulo),
+    ("RU", Tz::Europe__Moscow),
+    ("MX", Tz::America__Mexico_City),
+    ("ID", Tz::Asia__Jakarta),
+    ("CN", Tz::Asia__Shanghai),
+    ("KZ", Tz::Asia__Almaty),
+    ("AR", Tz::America__Argentina__Buenos_Aires),
+    ("CL", Tz::America__Santiago),
+    ("ES", Tz::Europe__Madrid),
+    ("PT", Tz::Europe__Lisbon),
+    ("NZ", Tz::Pacific__Auckland),
+    ("MN", Tz::Asia__Ulaanbaatar),
+    ("GL", Tz::America__Nuuk),
+    ("KI", Tz::Pacific__Tarawa),
+    ("FM", Tz::Pacific__Pohnpei),
+    ("CD", Tz::Africa__Kinshasa),
+    ("EC", Tz::America__Guayaquil),
+    ("MY", Tz::Asia__Kuala_Lumpur),
+    ("UA", Tz::Europe__Kyiv),
 ];
 
 struct Tables {
@@ -74,13 +101,16 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     let mut places: HashMap<String, Tz> = HashMap::new();
     for tz in chrono_tz::TZ_VARIANTS {
         let name = tz.name();
+        if name.starts_with("Etc/") {
+            continue;
+        }
         if let Some(city) = name.rsplit('/').next().filter(|_| name.contains('/')) {
             places
                 .entry(city.replace('_', " ").to_lowercase())
                 .or_insert(tz);
         }
     }
-    // Country -> first zone listed for it in zone1970.tab.
+    // Country -> first zone listed for it in zone1970.tab, unless overridden.
     let mut country_zone: HashMap<&str, Tz> = HashMap::new();
     for line in ZONE_TAB.lines().filter(|l| !l.starts_with('#')) {
         let mut cols = line.split('\t');
@@ -91,6 +121,9 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
         for code in codes.split(',') {
             country_zone.entry(code).or_insert(tz);
         }
+    }
+    for (code, tz) in COUNTRY_ZONE {
+        country_zone.insert(code, tz);
     }
     for line in COUNTRY_TAB.lines().filter(|l| !l.starts_with('#')) {
         let mut cols = line.split('\t');
@@ -268,11 +301,17 @@ fn from_local(zone: Zone, naive: chrono::NaiveDateTime) -> Option<DateTime<Utc>>
 
 /// Resolves a typed place or abbreviation. An empty label means "the user's own zone".
 fn place_for(name: &str) -> Option<Place> {
+    if let Some(offset) = parse_utc_offset(name.trim()) {
+        return Some(Place {
+            zone: Zone::Fixed(offset, None),
+            label: String::new(),
+        });
+    }
     let name = name.trim().replace(['_', '-'], " ");
     if let Some((abbr, minutes)) = FIXED.iter().find(|(a, _)| *a == name) {
         let offset = FixedOffset::east_opt(minutes * 60)?;
         return Some(Place {
-            zone: Zone::Fixed(offset, abbr),
+            zone: Zone::Fixed(offset, Some(abbr)),
             label: String::new(),
         });
     }
@@ -287,6 +326,45 @@ fn place_for(name: &str) -> Option<Place> {
         zone: Zone::Named(*tz),
         label: title_case(&name),
     })
+}
+
+/// "utc+5", "gmt -3", "UTC+05:30": the offset as written (east is plus).
+fn parse_utc_offset(name: &str) -> Option<FixedOffset> {
+    let rest = name
+        .strip_prefix("utc")
+        .or_else(|| name.strip_prefix("gmt"))?
+        .trim_start();
+    let (sign, body) = match rest.as_bytes().first()? {
+        b'+' => (1, &rest[1..]),
+        b'-' => (-1, &rest[1..]),
+        _ => return None,
+    };
+    let (h, m) = match body.split_once(':') {
+        Some((h, m)) if m.len() == 2 => (h, m),
+        Some(_) => return None,
+        None => (body, "0"),
+    };
+    let all_digits = |s: &str| !s.is_empty() && s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit());
+    if !all_digits(h) || !all_digits(m) {
+        return None;
+    }
+    let (h, m): (i32, i32) = (h.parse().ok()?, m.parse().ok()?);
+    if h > 14 || m > 59 {
+        return None;
+    }
+    FixedOffset::east_opt(sign * (h * 3600 + m * 60))
+}
+
+/// "UTC+5", "UTC-3:30".
+fn offset_label(off: FixedOffset) -> String {
+    let secs = off.local_minus_utc();
+    let sign = if secs < 0 { '-' } else { '+' };
+    let (h, m) = (secs.abs() / 3600, secs.abs() % 3600 / 60);
+    if m == 0 {
+        format!("UTC{sign}{h}")
+    } else {
+        format!("UTC{sign}{h}:{m:02}")
+    }
 }
 
 fn title_case(s: &str) -> String {
@@ -317,7 +395,7 @@ fn render(instant: DateTime<Utc>, dest: &Place) -> Answer {
             (
                 t.format("%H:%M").to_string(),
                 t.format("%A, %B %-d").to_string(),
-                name.to_uppercase(),
+                name.map_or_else(|| offset_label(off), str::to_uppercase),
             )
         }
     };
@@ -376,6 +454,25 @@ mod tests {
     fn a_clock_with_no_source_means_the_users_zone_today() {
         // Noon in New York on Dec 17 is 17:00Z, which is 04:00 on Friday Dec 18 in Sydney (+11).
         check("noon in sydney", "04:00", "Friday, December 18");
+    }
+
+    #[test]
+    fn utc_and_gmt_offsets_use_the_written_sign() {
+        check("time in gmt+5", "08:00", "Friday, December 18");
+        check("time in utc-3", "00:00", "Friday, December 18");
+        check("time in utc+5:30", "08:30", "Friday, December 18");
+        check("time in utc +5", "08:00", "Friday, December 18");
+        check("time in UTC+05:30", "08:30", "Friday, December 18");
+        check("3pm utc+1 in london", "14:00", "Friday, December 18");
+        assert!(ask("time in gmt+15").is_none());
+    }
+
+    #[test]
+    fn multi_zone_countries_name_their_main_zone() {
+        check("time in canada", "22:00", "Thursday, December 17");
+        check("time in australia", "14:00", "Friday, December 18");
+        check("time in russia", "06:00", "Friday, December 18");
+        check("time in brazil", "00:00", "Friday, December 18");
     }
 
     #[test]
