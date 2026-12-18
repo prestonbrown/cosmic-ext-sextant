@@ -20,6 +20,7 @@ mod providers;
 mod settings;
 mod store;
 mod superkey;
+mod thumbnails;
 mod view;
 
 use std::io::Write;

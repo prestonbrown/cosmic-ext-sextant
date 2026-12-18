@@ -31,6 +31,10 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 zbus = "5"
 # Reads the clipboard applet's history database (read-only, import only).
 rusqlite = { version = "0.37", default-features = false, features = ["bundled"] }
+png = "0.18"
 
 [profile.release]
 debug = 1
+
+[dev-dependencies]
+tempfile = "3"
