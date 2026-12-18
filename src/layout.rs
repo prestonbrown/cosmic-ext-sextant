@@ -1,7 +1,10 @@
 //! What the launcher window shows, as pure functions: which section each row
 //! belongs to, the order the sections appear in, what Enter will do, how the
-//! panel splits between the list and the preview pane, and how tall it is. The view draws exactly these sizes, so the surface can be
-//! resized to the content before the content is drawn.
+//! panel splits between the list and the preview pane, and how tall it is.
+//! The view draws exactly these sizes, so the surface can be resized to the
+//! content before the content is drawn.
+
+use sextant_answers::connector;
 
 use crate::providers::{Item, Kind};
 
@@ -67,6 +70,8 @@ pub const PANE_TEXT_SIZE: f32 = 13.0;
 pub const PANE_ICON_GAP: u16 = 14;
 pub const PANE_BLOCK_GAP: u16 = 18;
 pub const PANE_LINE_GAP: u16 = 6;
+/// Width of a fact's label column in the pane.
+pub const FACT_LABEL_WIDTH: f32 = 72.0;
 /// Space between an answer's lead, value and note.
 pub const ANSWER_LINE_GAP: u16 = 2;
 /// Lines of body text (a clipboard entry, related conversions) shown at most.
@@ -180,8 +185,6 @@ pub fn short_web(title: &str) -> Option<(&str, &str)> {
         .trim_end();
     (!head.is_empty()).then(|| (head, &title[at..]))
 }
-
-use sextant_answers::connector;
 
 /// The line above an answer's value: the question's left side, as in
 /// `5 miles =` for `5 miles in km`.
@@ -604,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_enter_does_nothing_on_list_no_keys() {
+    fn a_hint_row_lists_no_keys() {
         let mut hint = item(Kind::Clip, "Super");
         hint.key = "hint:super".to_string();
         assert!(pane_actions(&hint, None).is_empty());

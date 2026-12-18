@@ -187,19 +187,26 @@ impl Provider for Clipboard {
         }
     }
 
-    /// The entry's stored text, line by line; images and files say what they are.
+    /// The entry's stored text: its first line as the title, the next ones
+    /// as the body. Images keep the row's title and show no text.
     fn preview(&self, item: &Item) -> Preview {
         let Some(e) = id_of(&item.key).and_then(|id| self.snapshot.iter().find(|e| e.id == id))
         else {
             return Preview::default();
         };
-        let body = match e.content {
-            Content::Text | Content::Files => excerpt(&e.preview),
+        let mut lines = match e.content {
+            Content::Text => excerpt(&e.preview),
+            Content::Files => uris(&e.preview)
+                .map(file_path)
+                .take(1 + crate::layout::PANE_BODY_LINES)
+                .collect(),
             Content::Image => Vec::new(),
         };
+        let title = (!lines.is_empty()).then(|| lines.remove(0).trim().to_string());
         Preview {
+            title,
             description: item.subtitle.clone(),
-            body,
+            body: lines,
             facts: vec![("Type".to_string(), media_type(&e.mime).to_string())],
             ..Preview::default()
         }
@@ -212,12 +219,12 @@ fn media_type(mime: &str) -> &str {
 }
 
 /// The first lines of an entry's text, blank lines dropped, each trimmed at
-/// the end.
+/// the end: a title line and up to the pane's body lines.
 fn excerpt(text: &str) -> Vec<String> {
     text.lines()
         .map(str::trim_end)
         .filter(|l| !l.trim().is_empty())
-        .take(crate::layout::PANE_BODY_LINES)
+        .take(1 + crate::layout::PANE_BODY_LINES)
         .map(str::to_string)
         .collect()
 }
@@ -306,6 +313,11 @@ pub fn ago(now: i64, then: i64) -> String {
     }
 }
 
+/// A copied file's path, from its `file://` URI.
+fn file_path(uri: &str) -> String {
+    percent_decode(uri.strip_prefix("file://").unwrap_or(uri))
+}
+
 fn uris(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
         .map(str::trim)
@@ -352,8 +364,7 @@ fn title(e: &Entry) -> String {
             },
         ),
         Content::Files => {
-            let first = uris(&e.preview).next().unwrap_or_default();
-            let path = percent_decode(first.strip_prefix("file://").unwrap_or(first));
+            let path = uris(&e.preview).next().map(file_path).unwrap_or_default();
             let n = uris(&e.preview).count();
             (
                 path,
@@ -413,10 +424,31 @@ mod tests {
         let rows = c.items("", T0 + 2);
         let image = c.preview(&rows[0]);
         assert!(image.body.is_empty());
+        assert_eq!(image.title, None);
         assert_eq!(image.facts[0].1, "image/png");
         let text = c.preview(&rows[1]);
         assert_eq!(media_type("text/plain;charset=utf-8"), "text/plain");
-        assert_eq!(text.body, ["first line", "  second", "third"]);
+        // The row's title carries a marker for more lines; the pane's is the bare first line.
+        assert_ne!(rows[1].title, "first line");
+        assert_eq!(text.title.as_deref(), Some("first line"));
+        assert_eq!(text.body, ["  second", "third"]);
+    }
+
+    #[test]
+    fn the_pane_lists_copied_files_as_paths() {
+        let mut c = clipboard(
+            "pane-files",
+            &[(
+                Content::Files,
+                "text/uri-list",
+                b"file:///home/a/My%20Doc.txt\nfile:///b.txt\nfile:///c.txt\n",
+                T0,
+            )],
+        );
+        let row = c.items("", T0).remove(0);
+        let p = c.preview(&row);
+        assert_eq!(p.title.as_deref(), Some("/home/a/My Doc.txt"));
+        assert_eq!(p.body, ["/b.txt", "/c.txt"]);
     }
 
     #[test]
@@ -424,9 +456,10 @@ mod tests {
         let long: String = (0..30).map(|i| format!("line {i}\n")).collect();
         let mut c = clipboard("long", &[text(&long, T0)]);
         let row = c.items("", T0).remove(0);
-        let body = c.preview(&row).body;
-        assert_eq!(body.len(), crate::layout::PANE_BODY_LINES);
-        assert_eq!(body[0], "line 0");
+        let p = c.preview(&row);
+        assert_eq!(p.title.as_deref(), Some("line 0"));
+        assert_eq!(p.body.len(), crate::layout::PANE_BODY_LINES);
+        assert_eq!(p.body[0], "line 1");
     }
 
     #[test]

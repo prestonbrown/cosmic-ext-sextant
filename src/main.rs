@@ -16,6 +16,7 @@ mod fuzzy;
 mod history;
 mod ipc;
 mod layout;
+mod pane;
 mod providers;
 mod settings;
 mod store;

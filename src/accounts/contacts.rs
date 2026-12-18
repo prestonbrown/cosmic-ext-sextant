@@ -311,8 +311,15 @@ mod tests {
         let p = c.preview(&ada);
         assert_eq!(p.enter, Some("Write email"));
         assert_eq!(p.description.as_deref(), Some("Analytical Engines"));
-        let labels: Vec<&str> = p.facts.iter().map(|(l, _)| l.as_str()).collect();
-        assert_eq!(labels, ["Email", "Email", "Phone"]);
+        let pair = |l: &str, v: &str| (l.to_string(), v.to_string());
+        assert_eq!(
+            p.facts,
+            [
+                pair("Email", "ada@home.example"),
+                pair("Email", "ada@work.example"),
+                pair("Phone", "+1 (555) 014-2000"),
+            ]
+        );
         // No address: Enter copies, as the row's kind says.
         let adam = c.query("adam smith").remove(0);
         assert_eq!(c.preview(&adam).enter, None);

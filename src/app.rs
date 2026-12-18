@@ -20,7 +20,7 @@ use crate::history::History;
 use crate::ipc::{self, Command, log, now_us};
 use crate::layout::{self, Entry};
 use crate::providers::files::Files;
-use crate::providers::{Item, Kind, Outcome, Preview, Provider, ProviderId, apps::Apps};
+use crate::providers::{Item, Kind, Outcome, Provider, ProviderId, apps::Apps};
 use crate::view;
 
 pub const APP_ID: &str = "io.github.prestonbrown.cosmic-ext-sextant";
@@ -60,7 +60,8 @@ pub enum Message {
     Frame(window::Id),
     /// Pane content that took a worker to find (file metadata, related
     /// conversions) for the row with this key: body lines and facts.
-    PaneMore(String, Vec<String>, Vec<(String, String)>),
+    /// The key and fill generation it was started for travel with it.
+    PaneMore(String, u64, crate::pane::Extra),
     Done,
     /// A provider finished loading in the background.
     Loaded(Loaded),
@@ -85,13 +86,7 @@ pub struct AiAnswer {
 }
 
 /// Finds the pane's slower content on a worker: body lines and facts.
-type PaneJob = Box<dyn FnOnce() -> (Vec<String>, Vec<(String, String)>) + Send>;
-
-/// The preview pane's content and the row it was built for.
-struct Pane {
-    key: String,
-    preview: Preview,
-}
+type PaneJob = Box<dyn FnOnce() -> crate::pane::Extra + Send>;
 
 pub struct Sextant {
     core: Core,
@@ -134,7 +129,7 @@ pub struct Sextant {
     surface_height: u32,
     /// The pane as last filled. It is filled after the frame that drew the list,
     /// so it may be for the previous selection for one frame.
-    pane: Option<Pane>,
+    pane: crate::pane::PaneSlot,
     /// When the last query was applied, for the pane's trace line.
     applied_at: Option<std::time::Instant>,
     /// `SEXTANT_TRACE=1`: log each applied keystroke, for the speed gate. Off by
@@ -184,7 +179,7 @@ impl Sextant {
         }
         self.results = layout::group(std::mem::take(&mut self.results));
         self.list_top = 0;
-        self.pane = None;
+        self.pane.reset();
         self.surface_height = self.wanted_surface_height();
         let surface = layer_surface::get_layer_surface(SctkLayerSurfaceSettings {
             id,
@@ -394,7 +389,7 @@ impl Application for Sextant {
             pending_show: None,
             list_top: 0,
             surface_height: 0,
-            pane: None,
+            pane: crate::pane::PaneSlot::default(),
             applied_at: None,
             trace,
             apps_read_at: std::time::SystemTime::now(),
@@ -630,11 +625,8 @@ impl Sextant {
                 }
                 Task::none()
             }
-            Message::PaneMore(key, body, facts) => {
-                if let Some(pane) = self.pane.as_mut().filter(|p| p.key == key) {
-                    pane.preview.body.extend(body);
-                    pane.preview.facts.extend(facts);
-                }
+            Message::PaneMore(key, generation, extra) => {
+                self.pane.accept(&key, generation, extra);
                 Task::none()
             }
             Message::Frame(id) => {
@@ -678,8 +670,8 @@ impl Sextant {
         if self.ai.is_some() {
             return false;
         }
-        let selected = self.results.get(self.selected).map(|i| i.key.as_str());
-        selected != self.pane.as_ref().map(|p| p.key.as_str())
+        self.pane
+            .stale(self.results.get(self.selected).map(|i| i.key.as_str()))
     }
 
     /// Builds the pane for the selected row, once a frame has shown the list.
@@ -690,14 +682,11 @@ impl Sextant {
             return Task::none();
         }
         let Some(item) = self.results.get(self.selected) else {
-            self.pane = None;
+            self.pane.reset();
             return Task::none();
         };
         let key = item.key.clone();
-        self.pane = Some(Pane {
-            key: key.clone(),
-            preview: self.engine.preview(item),
-        });
+        let generation = self.pane.fill(item.clone(), self.engine.preview(item));
         if let Some(at) = self.applied_at.filter(|_| self.trace) {
             let ms = at.elapsed().as_secs_f64() * 1000.0;
             log(&format!(
@@ -727,7 +716,7 @@ impl Sextant {
         };
         cosmic::task::future(async move {
             match tokio::task::spawn_blocking(job).await {
-                Ok((body, facts)) => Message::PaneMore(key, body, facts),
+                Ok(extra) => Message::PaneMore(key, generation, extra),
                 Err(_) => Message::Done,
             }
         })
@@ -819,13 +808,11 @@ impl Sextant {
                 self.selected,
                 &self.query,
             );
-            // The pane is drawn for the row it was built for; while that is
-            // not the selected row (one frame), it keeps its last content.
-            let pane = self.pane.as_ref().and_then(|p| {
-                let item = self.results.iter().find(|i| i.key == p.key)?;
-                Some((item, &p.preview))
-            });
-            let pane = view::pane(pal, pane.map(|(i, _)| i), pane.map(|(_, p)| p), &self.query);
+            // The pane is drawn for the row it was last filled for, which
+            // may be a row no longer listed, until the frame after the list
+            // draws fills it for the selected row.
+            let shown = self.pane.shown();
+            let pane = view::pane(pal, shown.map(|(i, _)| i), shown.map(|(_, p)| p));
             body = body
                 .push(view::separator(pal))
                 .push(view::split(pal, rows, pane));

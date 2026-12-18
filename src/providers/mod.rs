@@ -79,6 +79,8 @@ pub enum Outcome {
 pub struct Preview {
     /// A larger icon than the row's, when the provider can look one up.
     pub icon: Option<icon::Handle>,
+    /// The pane's title, when it differs from the row's.
+    pub title: Option<String>,
     /// One line under the title.
     pub description: Option<String>,
     /// Lines of text below the actions: a clipboard entry, related conversions.

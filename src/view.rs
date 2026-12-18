@@ -34,8 +34,6 @@ const SMALL_ICON_SIZE: u16 = 24;
 const FIELD_TEXT_SIZE: f32 = 20.0;
 const HEADER_TEXT_SIZE: f32 = 11.0;
 const CHIP_ACTIVE_ALPHA: f32 = 0.18;
-/// Width of a fact's label column in the pane.
-const FACT_LABEL_WIDTH: f32 = 72.0;
 
 /// The theme's colors and Sextant's own corner radii, read once per frame.
 #[derive(Clone, Copy)]
@@ -501,16 +499,17 @@ fn answer_note(item: &Item, query: &str) -> String {
         .unwrap_or_else(|| layout::answer_label(query).to_string())
 }
 
-/// The preview pane for the selected row. `preview` is None until the pane
-/// has been filled for it; the pane is then blank.
+/// The preview pane for the row it was last filled for; blank before the
+/// first fill.
 pub fn pane<'a>(
     pal: Palette,
     item: Option<&'a Item>,
     preview: Option<&'a Preview>,
-    query: &'a str,
 ) -> Element<'a, Message> {
     let content: Element<'a, Message> = match (item, preview) {
         (Some(item), Some(preview)) if item.kind == Kind::Answer => {
+            // The answer's key carries the query it answers.
+            let query = item.key.strip_prefix("answer:").unwrap_or_default();
             answer_pane(pal, item, preview, query)
         }
         (Some(item), Some(preview)) => item_pane(pal, item, preview),
@@ -547,7 +546,10 @@ fn item_pane<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<
         Some((name, quoted)) if matches!(item.kind, Kind::Web | Kind::Ask) => {
             (name, Some(quoted.to_string()))
         }
-        _ => (item.title.as_str(), preview.description.clone()),
+        _ => (
+            preview.title.as_deref().unwrap_or(&item.title),
+            preview.description.clone(),
+        ),
     };
     let mut column = widget::Column::new();
     if item.kind != Kind::Clip {
@@ -625,7 +627,8 @@ fn pane_rest<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<
                 widget::Row::new()
                     .spacing(layout::ROW_GAP)
                     .push(
-                        pane_text(label.as_str(), pal.faint).width(Length::Fixed(FACT_LABEL_WIDTH)),
+                        pane_text(label.as_str(), pal.faint)
+                            .width(Length::Fixed(layout::FACT_LABEL_WIDTH)),
                     )
                     .push(pane_text(value.as_str(), pal.muted)),
             );

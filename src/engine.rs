@@ -578,6 +578,8 @@ mod tests {
     #[test]
     fn opened_counts_read_as_words_and_skip_kinds_that_are_not_opened() {
         assert_eq!(opened_fact(Kind::File, 1).unwrap().1, "once");
+        // A pasted path is a file too.
+        assert_eq!(opened_fact(Kind::Path, 3).unwrap().1, "3 times");
         assert_eq!(opened_fact(Kind::App, 0), None);
         assert_eq!(opened_fact(Kind::Contact, 5), None);
     }

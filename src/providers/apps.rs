@@ -132,6 +132,8 @@ fn source_label(app: &App) -> String {
 pub struct Apps {
     apps: Vec<App>,
     icons: Vec<Option<icon::Handle>>,
+    /// The preview pane's larger icons, built with the list's.
+    pane_icons: Vec<Option<icon::Handle>>,
     fuzzy: Fuzzy,
 }
 
@@ -141,9 +143,18 @@ impl Apps {
             .iter()
             .map(|a| a.icon.as_deref().map(icon_handle))
             .collect();
+        let pane_icons = apps
+            .iter()
+            .map(|a| {
+                a.icon
+                    .as_deref()
+                    .map(|name| sized_icon(name, crate::layout::PANE_ICON_SIZE))
+            })
+            .collect();
         Apps {
             apps,
             icons,
+            pane_icons,
             fuzzy: Fuzzy::default(),
         }
     }
@@ -251,14 +262,12 @@ impl Provider for Apps {
 
     fn preview(&self, item: &Item) -> Preview {
         let id = item.key.strip_prefix("app:").unwrap_or(&item.key);
-        let Some(app) = self.apps.iter().find(|a| a.id == id) else {
+        let Some(i) = self.apps.iter().position(|a| a.id == id) else {
             return Preview::default();
         };
+        let app = &self.apps[i];
         Preview {
-            icon: app
-                .icon
-                .as_deref()
-                .map(|name| sized_icon(name, crate::layout::PANE_ICON_SIZE)),
+            icon: self.pane_icons[i].clone(),
             description: app.comment.clone(),
             facts: vec![("Source".to_string(), install_source(&app.path).to_string())],
             ..Preview::default()
