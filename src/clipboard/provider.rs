@@ -454,7 +454,7 @@ mod tests {
     #[test]
     fn a_long_entry_shows_only_its_first_lines() {
         let long: String = (0..30).map(|i| format!("line {i}\n")).collect();
-        let mut c = clipboard("long", &[text(&long, T0)]);
+        let mut c = clipboard("long-preview", &[text(&long, T0)]);
         let row = c.items("", T0).remove(0);
         let p = c.preview(&row);
         assert_eq!(p.title.as_deref(), Some("line 0"));

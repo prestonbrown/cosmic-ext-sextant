@@ -33,9 +33,16 @@ impl PaneSlot {
         self.generation += 1;
     }
 
-    /// Whether the pane shows something other than the row keyed `selected`.
-    pub fn stale(&self, selected: Option<&str>) -> bool {
-        selected != self.filled.as_ref().map(|f| f.item.key.as_str())
+    /// Whether the pane shows something other than the `selected` row as it is
+    /// now: another row, or the same row whose title or subtitle changed (a
+    /// pinned clip, a window that renamed itself).
+    pub fn stale(&self, selected: Option<&Item>) -> bool {
+        let shown = self.filled.as_ref().map(|f| &f.item);
+        match (selected, shown) {
+            (None, None) => false,
+            (Some(s), Some(f)) => s.key != f.key || s.title != f.title || s.subtitle != f.subtitle,
+            _ => true,
+        }
     }
 
     /// Shows `item` with its provider's `preview`; returns the generation a
@@ -138,7 +145,7 @@ mod tests {
         let g = slot.fill(item("/a"), Preview::default());
         slot.reset();
         assert!(slot.shown().is_none());
-        assert!(slot.stale(Some("/a")));
+        assert!(slot.stale(Some(&item("/a"))));
         assert!(!slot.accept("/a", g, size("5 B")));
         // The same row filled again after the show takes a new generation.
         let again = slot.fill(item("/a"), Preview::default());
@@ -149,12 +156,26 @@ mod tests {
     #[test]
     fn the_pane_is_stale_until_filled_for_the_selected_row_and_keeps_its_row() {
         let mut slot = PaneSlot::default();
-        assert!(slot.stale(Some("/a")));
+        assert!(slot.stale(Some(&item("/a"))));
         assert!(!slot.stale(None));
         slot.fill(item("/a"), Preview::default());
-        assert!(!slot.stale(Some("/a")));
-        assert!(slot.stale(Some("/b")));
+        assert!(!slot.stale(Some(&item("/a"))));
+        assert!(slot.stale(Some(&item("/b"))));
         // The row stays drawable after it left the results.
         assert_eq!(slot.shown().unwrap().0.key, "/a");
+    }
+
+    #[test]
+    fn the_same_row_with_new_text_is_stale() {
+        // Pinning a clip keeps its key and changes its subtitle; a window keeps
+        // its key when its title changes.
+        let mut slot = PaneSlot::default();
+        slot.fill(item("/a"), Preview::default());
+        let mut pinned = item("/a");
+        pinned.subtitle = Some("Pinned".to_string());
+        assert!(slot.stale(Some(&pinned)));
+        let mut renamed = item("/a");
+        renamed.title = "/a (2)".to_string();
+        assert!(slot.stale(Some(&renamed)));
     }
 }

@@ -670,8 +670,7 @@ impl Sextant {
         if self.ai.is_some() {
             return false;
         }
-        self.pane
-            .stale(self.results.get(self.selected).map(|i| i.key.as_str()))
+        self.pane.stale(self.results.get(self.selected))
     }
 
     /// Builds the pane for the selected row, once a frame has shown the list.
