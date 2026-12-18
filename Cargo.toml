@@ -21,6 +21,7 @@ ureq = "3"
 libc = "0.2"
 memchr = "2"
 ignore = "0.4"
+serde_json = "1"
 tokio = { version = "1", features = ["net", "io-util", "rt", "sync", "time", "process"] }
 
 [profile.release]

@@ -39,8 +39,11 @@ pub enum Message {
     Modifiers(keyboard::Modifiers),
     /// Ctrl-Y: preview the selected file.
     Preview,
-    /// File rows for search number `.0`; None when a newer search superseded it.
-    FileResults(u64, Option<Vec<Item>>),
+    /// Rows that arrived late for search number `.0` (files, a slow answer);
+    /// None when a newer search superseded it.
+    LateResults(u64, Option<Vec<Item>>),
+    /// Part of the AI answer, or its end.
+    Ai(u64, crate::ai::Event),
     /// Ctrl-1..4: show only one kind of result; the same key again shows all.
     SetMode(Mode),
     Escape,
@@ -61,6 +64,14 @@ impl std::fmt::Debug for Loaded {
     }
 }
 
+pub struct AiAnswer {
+    n: u64,
+    question: String,
+    text: String,
+    done: bool,
+    error: Option<String>,
+}
+
 pub struct Sextant {
     core: Core,
     /// A permanent, invisible 1×1 surface; see [`anchor_surface`].
@@ -75,8 +86,14 @@ pub struct Sextant {
     /// How far back Up has gone in the history, while recalling.
     recall: Option<usize>,
     files: Files,
+    slow_answers: crate::providers::answers::SlowAnswers,
+    ai_cli: Option<crate::ai::Cli>,
+    /// The AI answer shown in place of the list, while one is.
+    ai: Option<AiAnswer>,
+    /// Stops the running question when the answer is dismissed.
+    ai_task: Option<cosmic::iced::task::Handle>,
     modifiers: keyboard::Modifiers,
-    /// Numbers file searches, so a late answer to an old query is dropped.
+    /// Numbers searches, so late rows for an old query are dropped.
     file_search: u64,
     /// The client's send time for the show in progress, until its first frame.
     pending_show: Option<u128>,
@@ -124,19 +141,76 @@ impl Sextant {
     fn refresh(&mut self) -> Task<Message> {
         self.results = self.engine.search(&self.query, self.mode, now_secs());
         self.file_search += 1;
+        let n = self.file_search;
+        let slow = self.slow_answers.clone();
+        let answer = slow.take().map(|(q, calc)| {
+            cosmic::task::future(async move {
+                let item = tokio::task::spawn_blocking(move || slow.finish(&q, &calc))
+                    .await
+                    .ok()
+                    .flatten();
+                Message::LateResults(n, item.map(|i| vec![i]))
+            })
+        });
+        let files = self.file_rows(n);
+        Task::batch(answer.into_iter().chain(files))
+    }
+
+    fn file_rows(&mut self, n: u64) -> Option<Task<Message>> {
         let (_, text) = crate::engine::scope(&self.query, self.mode);
         // One letter matches most of home: wait for a second.
         if text.trim().chars().count() < 2
             || !crate::engine::searches(&self.query, self.mode, ProviderId::Files)
         {
-            return Task::none();
+            return None;
         }
-        let n = self.file_search;
         let rx = self.files.search(text);
-        cosmic::task::future(async move { Message::FileResults(n, rx.await.ok()) })
+        Some(cosmic::task::future(async move {
+            Message::LateResults(n, rx.await.ok())
+        }))
+    }
+
+    fn start_ai(&mut self) -> Task<Message> {
+        let Some(cli) = self.ai_cli else {
+            return Task::none();
+        };
+        self.stop_ai();
+        self.file_search += 1;
+        let n = self.file_search;
+        let (_, question) = crate::engine::scope(&self.query, self.mode);
+        let question = question.trim().to_string();
+        self.ai = Some(AiAnswer {
+            n,
+            question: question.clone(),
+            text: String::new(),
+            done: false,
+            error: None,
+        });
+        use cosmic::iced::futures::StreamExt;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let start = cosmic::iced::futures::stream::once(async move {
+            tokio::spawn(crate::ai::ask(cli, None, question, tx));
+        })
+        .filter_map(|_| async { None::<crate::ai::Event> });
+        let events = cosmic::iced::futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|e| (e, rx))
+        });
+        let stream = start.chain(events).map(move |e| Message::Ai(n, e));
+        let (task, handle) = cosmic::task::stream(stream).abortable();
+        self.ai_task = Some(handle);
+        task
+    }
+
+    /// Dismisses the AI answer and stops its tool.
+    fn stop_ai(&mut self) {
+        if let Some(h) = self.ai_task.take() {
+            h.abort();
+        }
+        self.ai = None;
     }
 
     fn hide(&mut self) -> Task<Message> {
+        self.stop_ai();
         self.pending_show = None;
         match self.surface.take() {
             Some(id) => {
@@ -167,6 +241,8 @@ impl Application for Sextant {
         let rates = crate::providers::answers::RatesSlot::default();
         crate::providers::answers::start_rates(rates.clone());
         let answers = crate::providers::answers::Answers::new(rates);
+        let slow_answers = answers.slow();
+        let ai_cli = crate::ai::installed().first().copied();
         let windows = crate::providers::windows::Windows::start();
         let files = Files::start(
             std::env::var_os("HOME")
@@ -180,6 +256,7 @@ impl Application for Sextant {
                 Box::new(crate::providers::actions::Actions::new()),
                 Box::new(crate::providers::web::Web::new()),
                 Box::new(files.clone()),
+                Box::new(crate::ai::AskRow::new(ai_cli)),
             ],
             Frecency::load(Frecency::default_path()),
         );
@@ -196,6 +273,10 @@ impl Application for Sextant {
             history: History::load(History::default_path()),
             recall: None,
             files,
+            slow_answers,
+            ai_cli,
+            ai: None,
+            ai_task: None,
             modifiers: keyboard::Modifiers::empty(),
             file_search: 0,
             pending_show: None,
@@ -233,11 +314,30 @@ impl Application for Sextant {
                     self.show(sent_us)
                 }
             }
+            Message::Escape if self.ai.is_some() => {
+                self.stop_ai();
+                Task::none()
+            }
             Message::Control(Command::Hide) | Message::Escape => self.hide(),
+            Message::Ai(n, event) => {
+                let Some(ai) = self.ai.as_mut().filter(|a| a.n == n) else {
+                    return Task::none();
+                };
+                match event {
+                    crate::ai::Event::Text(t) => ai.text.push_str(&t),
+                    crate::ai::Event::Finished => ai.done = true,
+                    crate::ai::Event::Failed(e) => {
+                        ai.done = true;
+                        ai.error = Some(e);
+                    }
+                }
+                Task::none()
+            }
             Message::Query(q) => {
                 let started = std::time::Instant::now();
                 self.recall = None;
                 self.query = q;
+                self.stop_ai();
                 let files = self.refresh();
                 if self.trace {
                     let us = started.elapsed().as_micros();
@@ -278,6 +378,23 @@ impl Application for Sextant {
                 Task::none()
             }
             Message::Activate if self.modifiers.control() => self.update(Message::Reveal),
+            Message::Activate if self.ai.is_some() => {
+                // Enter on a finished answer copies it.
+                let Some(ai) = self.ai.as_ref().filter(|a| a.done && a.error.is_none()) else {
+                    return Task::none();
+                };
+                let text = ai.text.trim().to_string();
+                self.history.push(&self.query);
+                Task::batch([run(Outcome::Copy(text)), self.hide()])
+            }
+            Message::Activate
+                if self
+                    .results
+                    .get(self.selected)
+                    .is_some_and(|i| i.kind == Kind::Ask) =>
+            {
+                self.start_ai()
+            }
             Message::Activate => {
                 let Some(item) = self.results.get(self.selected).cloned() else {
                     return Task::none();
@@ -287,14 +404,18 @@ impl Application for Sextant {
                 let act = run(outcome);
                 Task::batch([act, self.hide()])
             }
-            Message::FileResults(n, Some(items))
+            Message::LateResults(n, Some(items))
                 if n == self.file_search && self.surface.is_some() =>
             {
+                // Keep the selection on the row it was on; late rows may land above it.
+                let key = self.results.get(self.selected).map(|i| i.key.clone());
                 self.engine.merge(&mut self.results, items, now_secs());
-                self.selected = self.selected.min(self.results.len().saturating_sub(1));
+                self.selected = key
+                    .and_then(|k| self.results.iter().position(|i| i.key == k))
+                    .unwrap_or(0);
                 Task::none()
             }
-            Message::FileResults(..) => Task::none(),
+            Message::LateResults(..) => Task::none(),
             Message::Reveal | Message::Preview => {
                 let Some(item) = self
                     .results
@@ -367,6 +488,19 @@ impl Application for Sextant {
             .id(search_id())
             .on_input(Message::Query)
             .on_submit(|_| Message::Activate);
+        if let Some(ai) = &self.ai {
+            return widget::container(
+                widget::Column::new()
+                    .spacing(8)
+                    .push(input)
+                    .push(ai_panel(ai)),
+            )
+            .padding(12)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .class(cosmic::style::Container::Background)
+            .into();
+        }
         let first = self.selected.saturating_sub(VISIBLE_ROWS - 1);
         let mut list = widget::Column::new().spacing(2);
         for (i, item) in self
@@ -497,6 +631,26 @@ fn run(outcome: Outcome) -> Task<Message> {
         }),
         Outcome::Done | Outcome::Nothing => Task::none(),
     }
+}
+
+fn ai_panel(ai: &AiAnswer) -> Element<'_, Message> {
+    let body: Element<'_, Message> = match (&ai.error, ai.text.is_empty(), ai.done) {
+        (Some(e), _, _) => widget::text::body(format!("Couldn’t get an answer: {e}")).into(),
+        (None, true, false) => widget::text::body("Thinking…").into(),
+        (None, true, true) => widget::text::body("No answer came back.").into(),
+        (None, false, _) => widget::text::body(ai.text.as_str()).into(),
+    };
+    let hint = if ai.done && ai.error.is_none() {
+        "Enter copies the answer · Escape goes back"
+    } else {
+        "Escape goes back"
+    };
+    widget::Column::new()
+        .spacing(8)
+        .push(widget::text::caption(format!("Asked: {}", ai.question)))
+        .push(widget::scrollable(widget::container(body).padding([4, 10])).height(Length::Fill))
+        .push(widget::text::caption(hint))
+        .into()
 }
 
 fn row(item: &Item, selected: bool) -> Element<'_, Message> {

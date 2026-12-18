@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cosmic::widget::icon;
-use sextant_answers::{Answer, Calculator, Rates, time_answer};
+use sextant_answers::{Answer, Calculator, Eval, Rates, time_answer};
 
 use super::{Item, Kind, Outcome, Provider, ProviderId};
 use crate::ipc::log;
@@ -15,36 +15,74 @@ const ECB_URL: &str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily
 /// The ECB publishes once each working day, around 16:00 CET.
 const REFRESH: Duration = Duration::from_secs(12 * 3600);
 
+/// What a keystroke may spend on math inline, on the UI thread.
+const INLINE_BUDGET: Duration = Duration::from_millis(2);
+/// What a query that ran out of inline time may spend on a worker.
+const SLOW_BUDGET: Duration = Duration::from_millis(250);
+
+/// A query that ran out of inline time, with the calculator to finish it on.
+/// The app takes it after each search and evaluates it off the UI thread.
+#[derive(Clone, Default)]
+pub struct SlowAnswers {
+    pending: Arc<Mutex<Option<(String, Calculator)>>>,
+    icon: Option<icon::Handle>,
+}
+
+impl SlowAnswers {
+    pub fn take(&self) -> Option<(String, Calculator)> {
+        self.pending.lock().ok()?.take()
+    }
+
+    /// Finishes a query on the calling (worker) thread.
+    pub fn finish(&self, query: &str, calc: &Calculator) -> Option<Item> {
+        match calc.evaluate_within(query, SLOW_BUDGET) {
+            Eval::Answer(a) => Some(answer_item(query, a, self.icon.clone())),
+            Eval::NotAnswer | Eval::OutOfTime => None,
+        }
+    }
+}
+
+fn answer_item(query: &str, answer: Answer, icon: Option<icon::Handle>) -> Item {
+    Item {
+        provider: ProviderId::Answers,
+        key: format!("answer:{query}"),
+        title: answer.value,
+        subtitle: answer.detail,
+        icon,
+        score: 0,
+        kind: Kind::Answer,
+    }
+}
+
 /// New rates waiting for the provider to pick up on its next query.
 pub type RatesSlot = Arc<Mutex<Option<Rates>>>;
 
 pub struct Answers {
     calc: Calculator,
     rates: RatesSlot,
+    slow: SlowAnswers,
     calc_icon: icon::Handle,
     clock_icon: icon::Handle,
 }
 
 impl Answers {
     pub fn new(rates: RatesSlot) -> Answers {
+        let calc_icon = icon::from_name("accessories-calculator").size(32).handle();
         Answers {
             calc: Calculator::new(),
             rates,
-            calc_icon: icon::from_name("accessories-calculator").size(32).handle(),
+            slow: SlowAnswers {
+                pending: Arc::default(),
+                icon: Some(calc_icon.clone()),
+            },
+            calc_icon,
             clock_icon: icon::from_name("preferences-system-time").size(32).handle(),
         }
     }
 
-    fn item(&self, query: &str, answer: Answer, icon: &icon::Handle) -> Item {
-        Item {
-            provider: ProviderId::Answers,
-            key: format!("answer:{query}"),
-            title: answer.value,
-            subtitle: answer.detail,
-            icon: Some(icon.clone()),
-            score: 0,
-            kind: Kind::Answer,
-        }
+    /// The handle the app finishes slow queries through.
+    pub fn slow(&self) -> SlowAnswers {
+        self.slow.clone()
     }
 }
 
@@ -58,12 +96,18 @@ impl Provider for Answers {
             self.calc.set_rates(rates);
         }
         let query = query.trim();
+        let mut pending = self.slow.pending.lock().unwrap();
+        *pending = None;
         if let Some(a) = time_answer(query, chrono::Utc::now(), local_zone()) {
-            return vec![self.item(query, a, &self.clock_icon.clone())];
+            return vec![answer_item(query, a, Some(self.clock_icon.clone()))];
         }
-        match self.calc.evaluate(query) {
-            Some(a) => vec![self.item(query, a, &self.calc_icon.clone())],
-            None => Vec::new(),
+        match self.calc.evaluate_within(query, INLINE_BUDGET) {
+            Eval::Answer(a) => vec![answer_item(query, a, Some(self.calc_icon.clone()))],
+            Eval::OutOfTime => {
+                *pending = Some((query.to_string(), self.calc.clone()));
+                Vec::new()
+            }
+            Eval::NotAnswer => Vec::new(),
         }
     }
 
@@ -160,6 +204,23 @@ fn fetch() -> Result<String, Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn a_query_out_of_inline_time_is_handed_on_and_cleared_by_the_next() {
+        let mut a = Answers::new(RatesSlot::default());
+        let slow = a.slow();
+        // Never finishes, inline or on the worker.
+        assert!(a.query("10^10^10").is_empty());
+        let (q, calc) = slow.take().expect("handed on");
+        assert_eq!(q, "10^10^10");
+        assert!(slow.finish(&q, &calc).is_none());
+        assert!(slow.take().is_none(), "taken once");
+        a.query("10^10^10");
+        a.query("2+2");
+        assert!(slow.take().is_none(), "a newer query clears it");
+        a.query("hello");
+        assert!(slow.take().is_none(), "not math is never handed on");
+    }
 
     #[test]
     fn the_zone_comes_from_tz_then_the_localtime_link() {

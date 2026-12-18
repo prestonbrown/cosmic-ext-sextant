@@ -68,6 +68,7 @@ pub fn parse_kind(query: &str) -> Option<(&'static [ProviderId], &str)> {
         "action" | "actions" => &[ProviderId::Actions],
         "settings" | "setting" | "system settings" => &[ProviderId::Actions],
         "web" => &[ProviderId::Web],
+        "ai" | "ask" => &[ProviderId::Ai],
         "file" | "files" | "folder" | "folders" | "document" | "documents" => &[ProviderId::Files],
         _ => return None,
     };
@@ -132,7 +133,8 @@ impl Engine {
         let tier = |i: &Item| match i.kind {
             Kind::Answer => 0,
             Kind::File => 2,
-            Kind::Web => 3,
+            Kind::Ask => 3,
+            Kind::Web => 4,
             _ => 1,
         };
         items.sort_by(|a, b| {

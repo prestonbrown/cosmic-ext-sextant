@@ -1002,6 +1002,7 @@ dependencies = [
  "libcosmic",
  "memchr",
  "nucleo-matcher",
+ "serde_json",
  "sextant-answers",
  "tokio",
  "ureq",

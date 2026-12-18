@@ -459,7 +459,10 @@ mod tests {
     fn variables_do_not_persist_between_queries() {
         let c = calculator();
         let first = c.evaluate_within("x = 5", PATIENT);
-        assert!(matches!(first, Eval::Answer(ref a) if a.value == "5"), "{first:?}");
+        assert!(
+            matches!(first, Eval::Answer(ref a) if a.value == "5"),
+            "{first:?}"
+        );
         assert_eq!(c.evaluate_within("x + 1", PATIENT), Eval::NotAnswer);
     }
 
@@ -473,7 +476,10 @@ mod tests {
         c.set_rates(rates);
         // 160.5 JPY = 1 EUR, so 1605 JPY = 10 EUR
         let a = c.evaluate_within("1605 jpy to eur", PATIENT);
-        assert!(matches!(a, Eval::Answer(ref a) if a.value == "10 EUR"), "{a:?}");
+        assert!(
+            matches!(a, Eval::Answer(ref a) if a.value == "10 EUR"),
+            "{a:?}"
+        );
         assert!(Rates::from_ecb_xml("<html>nope</html>").is_none());
     }
 }

@@ -19,6 +19,7 @@ pub enum ProviderId {
     Windows,
     Actions,
     Files,
+    Ai,
     Web,
 }
 
@@ -29,6 +30,7 @@ pub enum Kind {
     Window,
     Action,
     File,
+    Ask,
     Web,
 }
 

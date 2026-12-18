@@ -103,7 +103,16 @@ paste into the focused window.
 search; browser handoff rows.
 
 **M6: Ask AI.** CLI discovery, Settings > AI with Check, one-shot streaming answer in the
-preview pane.
+preview pane. Measured on this machine (Claude Code 2.1.352): `claude -p` with
+`--setting-sources ""` (the user's hooks and plugins stay out of launcher questions),
+`--tools ""`, `--strict-mcp-config`, `--no-session-persistence`, a launcher system prompt
+and stream-json answers "capital of France?" with "Paris" in 1.5 s end to end on Haiku
+(2.4 s on Sonnet; 8.3 s with the default model and stdin left open, which the CLI waits
+3 s on). `--bare` is out: it skips OAuth, so a subscription login stops working. Haiku is
+the default; settings override the tool and model. Codex (`codex exec`) and Gemini
+(`gemini -p`) are built from their documented flags and are untested here: neither is
+installed. The row "Ask Claude" sits above the web row; Enter streams the answer into a
+panel under the field, Enter again copies it, Escape goes back to the list.
 
 **M7: settings window, first-run Super offer, .deb.**
 

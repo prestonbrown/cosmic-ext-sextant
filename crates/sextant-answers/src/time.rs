@@ -344,7 +344,8 @@ fn parse_utc_offset(name: &str) -> Option<FixedOffset> {
         Some(_) => return None,
         None => (body, "0"),
     };
-    let all_digits = |s: &str| !s.is_empty() && s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit());
+    let all_digits =
+        |s: &str| !s.is_empty() && s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit());
     if !all_digits(h) || !all_digits(m) {
         return None;
     }

@@ -4,6 +4,7 @@
 //!   cosmic-ext-sextant toggle   show the launcher, or hide it if shown (bind to Super)
 //!   cosmic-ext-sextant show | hide
 
+mod ai;
 mod app;
 mod engine;
 mod frecency;
