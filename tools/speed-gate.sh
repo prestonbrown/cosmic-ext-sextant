@@ -1,9 +1,12 @@
 #!/bin/bash
 # Speed gate: runs the release build in a headless vdesk instance, shows the
-# launcher 20 times and types 32 keys, then checks p95 latencies against the
+# launcher 20 times and types 32 keys (app names that fill the list with icons,
+# each erased with Backspace), then checks p95 latencies against the
 # budgets in docs/PLAN.md. Never touches the live desktop.
 #
 #   tools/speed-gate.sh [BINARY]
+#
+# The log is deleted on a pass unless SEXTANT_GATE_KEEP=1.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -21,9 +24,13 @@ trap cleanup EXIT
 ts() { date '+%H:%M:%S'; }
 echo "$(ts) speed-gate: vdesk $VDESK_NAME, log $log"
 vdesk start 1920x1080 > /dev/null
-vdesk sh env SEXTANT_SOCKET="$sock" SEXTANT_TRACE=1 WAYLAND_DEBUG=1 bash -c "'$bin' serve > '$log' 2>&1 &"
+vdesk sh env SEXTANT_SOCKET="$sock" XDG_STATE_HOME="$work/state" SEXTANT_TRACE=1 WAYLAND_DEBUG=1 bash -c "'$bin' serve > '$log' 2>&1 &"
 for _ in $(seq 100); do [ -S "$sock" ] && break; sleep 0.05; done
 [ -S "$sock" ] || { echo "speed-gate: service did not start; see $log" >&2; exit 2; }
+# Measure a warm service: the first icon lookups build libcosmic's icon-theme
+# cache (about 300 ms), and a show during that waits for it.
+for _ in $(seq 100); do grep -q 'loaded .* apps' "$log" && break; sleep 0.05; done
+grep -q 'loaded .* apps' "$log" || { echo "speed-gate: apps never loaded; see $log" >&2; exit 2; }
 ctl() { vdesk sh env SEXTANT_SOCKET="$sock" "$bin" "$1"; }
 
 for _ in $(seq 20); do
@@ -32,13 +39,14 @@ for _ in $(seq 20); do
 done
 
 ctl show; sleep 0.4
-for c in s e x t a n t l a u n c h e r f i n d s m y f i l e s q u i; do
-  vdesk type "$c"; sleep 0.06
+for word in fire term code libr; do
+  for c in $(echo "$word" | grep -o .); do vdesk type "$c"; sleep 0.06; done
+  for _ in 1 2 3 4; do vdesk key BackSpace; sleep 0.06; done
 done
 sleep 0.3
 ctl hide
 
 status=0
 python3 -I "$here/speed-parse.py" "$log" --show-budget 50 --key-budget 25 || status=$?
-if [ $status -eq 0 ]; then rm -rf "$work"; else echo "$(ts) speed-gate: log kept at $log"; fi
+if [ $status -eq 0 ] && [ -z "${SEXTANT_GATE_KEEP:-}" ]; then rm -rf "$work"; else echo "$(ts) speed-gate: log kept at $log"; fi
 exit $status

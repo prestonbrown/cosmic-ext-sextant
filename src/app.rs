@@ -14,24 +14,48 @@ use cosmic::iced::{Length, Limits, Subscription, window};
 use cosmic::widget::{self, text_input};
 use cosmic::{Application, Element, executor};
 
+use crate::engine::Engine;
+use crate::frecency::Frecency;
 use crate::ipc::{self, Command, log, now_us};
+use crate::providers::{Item, Outcome, Provider, apps::Apps};
 
 pub const APP_ID: &str = "io.github.prestonbrown.cosmic-ext-sextant";
 const WIDTH: u32 = 760;
 const HEIGHT: u32 = 480;
+/// Result rows drawn at once; the list scrolls past them.
+const VISIBLE_ROWS: usize = 8;
 
 #[derive(Debug, Clone)]
 pub enum Message {
     Control(Command),
     Query(String),
+    /// Up and Down move the selection by one, Page keys by a screen.
+    Move(i32),
+    Activate,
     Escape,
     Frame,
+    Done,
+    /// A provider finished loading in the background.
+    Loaded(Loaded),
+}
+
+/// A provider handed from a loading task to the app. Taken once.
+#[derive(Clone)]
+pub struct Loaded(std::sync::Arc<std::sync::Mutex<Option<Box<dyn Provider + Send>>>>);
+
+impl std::fmt::Debug for Loaded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Loaded")
+    }
 }
 
 pub struct Sextant {
     core: Core,
     surface: Option<window::Id>,
     query: String,
+    engine: Engine,
+    results: Vec<Item>,
+    selected: usize,
     /// The client's send time for the show in progress, until its first frame.
     pending_show: Option<u128>,
     /// `SEXTANT_TRACE=1`: log each applied keystroke, for the speed gate. Off by
@@ -53,6 +77,8 @@ impl Sextant {
         self.surface = Some(id);
         self.pending_show = Some(sent_us);
         self.query.clear();
+        self.results.clear();
+        self.selected = 0;
         layer_surface::get_layer_surface(SctkLayerSurfaceSettings {
             id,
             layer: Layer::Overlay,
@@ -96,8 +122,31 @@ impl Application for Sextant {
     fn init(core: Core, _: ()) -> (Self, Task<Message>) {
         log("service ready");
         let trace = std::env::var_os("SEXTANT_TRACE").is_some_and(|v| v == "1");
-        let app = Sextant { core, surface: None, query: String::new(), pending_show: None, trace };
-        (app, Task::none())
+        let engine = Engine::new(Vec::new(), Frecency::load(Frecency::default_path()));
+        let app = Sextant {
+            core,
+            surface: None,
+            query: String::new(),
+            engine,
+            results: Vec::new(),
+            selected: 0,
+            pending_show: None,
+            trace,
+        };
+        let load_apps = cosmic::task::future(async {
+            let apps = tokio::task::spawn_blocking(|| {
+                let started = std::time::Instant::now();
+                let apps = Apps::from_system();
+                log(&format!("loaded {} apps in {:.1} ms", apps.len(), started.elapsed().as_secs_f64() * 1000.0));
+                Box::new(apps) as Box<dyn Provider + Send>
+            })
+            .await;
+            match apps {
+                Ok(p) => Message::Loaded(Loaded(std::sync::Arc::new(std::sync::Mutex::new(Some(p))))),
+                Err(_) => Message::Done,
+            }
+        });
+        (app, load_apps)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -111,7 +160,32 @@ impl Application for Sextant {
                 if self.trace {
                     log(&format!("query applied, {} chars", q.chars().count()));
                 }
+                self.results = self.engine.search(&q, now_secs());
+                self.selected = 0;
                 self.query = q;
+                Task::none()
+            }
+            Message::Move(by) => {
+                if !self.results.is_empty() {
+                    let last = self.results.len() as i32 - 1;
+                    self.selected = (self.selected as i32 + by).clamp(0, last) as usize;
+                }
+                Task::none()
+            }
+            Message::Activate => {
+                let Some(item) = self.results.get(self.selected).cloned() else { return Task::none() };
+                let outcome = self.engine.activate(&item, now_secs());
+                let act = run(outcome);
+                Task::batch([act, self.hide()])
+            }
+            Message::Done => Task::none(),
+            Message::Loaded(Loaded(slot)) => {
+                if let Some(p) = slot.lock().ok().and_then(|mut s| s.take()) {
+                    self.engine.add(p);
+                    if !self.query.is_empty() {
+                        self.results = self.engine.search(&self.query, now_secs());
+                    }
+                }
                 Task::none()
             }
             Message::Frame => {
@@ -143,8 +217,14 @@ impl Application for Sextant {
     fn view_window(&self, _id: window::Id) -> Element<'_, Message> {
         let input = text_input::search_input("Search apps, files, answers…", &self.query)
             .id(search_id())
-            .on_input(Message::Query);
-        widget::container(widget::Column::new().spacing(8).push(input))
+            .on_input(Message::Query)
+            .on_submit(|_| Message::Activate);
+        let first = self.selected.saturating_sub(VISIBLE_ROWS - 1);
+        let mut list = widget::Column::new().spacing(2);
+        for (i, item) in self.results.iter().enumerate().skip(first).take(VISIBLE_ROWS) {
+            list = list.push(row(item, i == self.selected));
+        }
+        widget::container(widget::Column::new().spacing(8).push(input).push(list))
             .padding(12)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -160,6 +240,12 @@ fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Opt
     };
     match key.as_ref() {
         Key::Named(Named::Escape) if modifiers.is_empty() => Some(Message::Escape),
+        Key::Named(Named::ArrowDown) => Some(Message::Move(1)),
+        Key::Named(Named::ArrowUp) => Some(Message::Move(-1)),
+        Key::Named(Named::PageDown) => Some(Message::Move(VISIBLE_ROWS as i32)),
+        Key::Named(Named::PageUp) => Some(Message::Move(-(VISIBLE_ROWS as i32))),
+        Key::Character(c) if modifiers.control() && c == "n" => Some(Message::Move(1)),
+        Key::Character(c) if modifiers.control() && c == "p" => Some(Message::Move(-1)),
         _ => None,
     }
 }
@@ -193,4 +279,36 @@ fn control_socket() -> Subscription<Message> {
             }
         })
     })
+}
+
+fn now_secs() -> u64 {
+    (now_us() / 1_000_000) as u64
+}
+
+/// Carries out what a provider decided Enter does.
+fn run(outcome: Outcome) -> Task<Message> {
+    match outcome {
+        Outcome::Launch { exec, app_id, terminal } => cosmic::task::future(async move {
+            let env: [(&str, &str); 0] = [];
+            cosmic::desktop::spawn_desktop_exec(exec, env, Some(&app_id), terminal).await;
+            Message::Done
+        }),
+        Outcome::Copy(text) => cosmic::iced::clipboard::write(text),
+        Outcome::Nothing => Task::none(),
+    }
+}
+
+fn row(item: &Item, selected: bool) -> Element<'_, Message> {
+    let mut line = widget::Row::new().spacing(12).align_y(cosmic::iced::Alignment::Center);
+    line = match &item.icon {
+        Some(h) => line.push(widget::icon(h.clone()).size(32)),
+        None => line.push(widget::Space::new().width(32).height(32)),
+    };
+    let mut text = widget::Column::new().push(widget::text::body(item.title.as_str()));
+    if let Some(sub) = &item.subtitle {
+        text = text.push(widget::text::caption(sub.as_str()));
+    }
+    line = line.push(text);
+    let style = if selected { cosmic::style::Container::Primary } else { cosmic::style::Container::Transparent };
+    widget::container(line).padding([6, 10]).width(Length::Fill).class(style).into()
 }

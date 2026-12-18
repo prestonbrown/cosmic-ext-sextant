@@ -5,7 +5,10 @@
 //!   cosmic-ext-sextant show | hide
 
 mod app;
+mod engine;
+mod frecency;
 mod ipc;
+mod providers;
 
 use std::io::Write;
 use std::os::unix::net::UnixStream;

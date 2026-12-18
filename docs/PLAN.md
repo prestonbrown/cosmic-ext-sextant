@@ -81,6 +81,9 @@ vdesk and fails over budget. The gate's dataset grows with each milestone.
 **M1: apps, calculator, units, currency, time.** Ranking with frecency. Enter launches or
 copies. Currency rates come from the ECB daily feed, cached, with the rate date shown.
 
+Known gap from M1: a show in the first ~0.5 s after the service starts waits for
+libcosmic's icon-theme cache to build (measured 373 ms). Warm shows take 4–8 ms.
+
 **M2: windows, actions, quick keys, settings pages, web fallback, Ctrl-1..4 modes, Up-arrow
 history, `kind:` and `/type` filters, Tab scoping.**
 

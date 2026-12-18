@@ -110,12 +110,16 @@ def main():
     ap.add_argument("log")
     ap.add_argument("--show-budget", type=float, default=50.0)
     ap.add_argument("--key-budget", type=float, default=25.0)
+    ap.add_argument("--verbose", action="store_true", help="print every latency in order")
     a = ap.parse_args()
     with open(a.log, errors="replace") as f:
         shows, keys = latencies(f)
     if not shows or not keys:
         print(f"no measurements: {len(shows)} shows, {len(keys)} keys", file=sys.stderr)
         return 2
+    if a.verbose:
+        print("shows:", " ".join(f"{x:.1f}" for x in shows))
+        print("keys: ", " ".join(f"{x:.1f}" for x in keys))
     print(summary("show", shows))
     print(summary("key ", keys))
     failed = False
