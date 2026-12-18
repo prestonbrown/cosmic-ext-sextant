@@ -2,7 +2,8 @@
 """Read a Sextant service log taken with WAYLAND_DEBUG=1 and print show and key latencies.
 
   show: from the client's send time (logged by the service as "show, sent at <µs>")
-        to the first wl_surface.attach of a buffer after it.
+        to the first buffer attached to the surface created after it. Other
+        surfaces of the service (its 1×1 anchor) do not count.
   key:  from each key press the service receives to the first attach after the
         service applied the new text ("query applied", SEXTANT_TRACE=1). An attach
         in between (a cursor blink) does not count, and a press repeated on
@@ -20,7 +21,8 @@ import sys
 
 TRACE = re.compile(r"^\[(\d\d):(\d\d):(\d\d)\.(\d{6})\]\s+(.*)$")
 SERVICE = re.compile(r"^\[(\d{13,})\]\s+(.*)$")
-ATTACH = re.compile(r"-> wl_surface#\d+\.attach\(wl_buffer#")
+ATTACH = re.compile(r"-> wl_surface#(\d+)\.attach\(wl_buffer#")
+CREATE = re.compile(r"-> wl_compositor#\d+\.create_surface\(new id wl_surface#(\d+)\)")
 KEY_PRESS = re.compile(r"wl_keyboard#\d+\.key\((\d+), \d+, \d+, 1\)")
 SHOW = re.compile(r"show, sent at (\d+)")
 APPLIED = re.compile(r"query applied")
@@ -54,8 +56,14 @@ def events(lines):
             t -= DAY_US
         last = t
         body = m.group(5)
-        if ATTACH.search(body):
-            yield t, "attach", None
+        a = ATTACH.search(body)
+        if a:
+            yield t, "attach", int(a.group(1))
+            continue
+        c = CREATE.search(body)
+        if c:
+            yield t, "create", int(c.group(1))
+            continue
         else:
             k = KEY_PRESS.search(body)
             if k:
@@ -68,9 +76,20 @@ def latencies(lines):
     waiting_key = None
     applied = False
     last_serial = None
+    launcher = None  # the surface created for the latest show
+    expect_surface = False
     for t, kind, value in events(lines):
+        if kind == "create":
+            if expect_surface:
+                launcher = value
+                expect_surface = False
+            continue
+        if kind == "attach" and value != launcher:
+            continue
         if kind == "show":
-            waiting_show = value
+            expect_surface = True
+            # A client that sent no time ("show 0") is not measured.
+            waiting_show = value or None
         elif kind == "key":
             # Every wl_keyboard the client holds gets the same press with the
             # same serial: count it once.

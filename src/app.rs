@@ -33,7 +33,8 @@ pub enum Message {
     Move(i32),
     Activate,
     Escape,
-    Frame,
+    /// A surface drew a frame.
+    Frame(window::Id),
     Done,
     /// A provider finished loading in the background.
     Loaded(Loaded),
@@ -51,6 +52,8 @@ impl std::fmt::Debug for Loaded {
 
 pub struct Sextant {
     core: Core,
+    /// A permanent, invisible 1×1 surface; see [`anchor_surface`].
+    anchor: window::Id,
     surface: Option<window::Id>,
     query: String,
     engine: Engine,
@@ -128,8 +131,10 @@ impl Application for Sextant {
         let windows = crate::providers::windows::Windows::start();
         let engine =
             Engine::new(vec![Box::new(answers), Box::new(windows), Box::new(crate::providers::actions::Actions::new())], Frecency::load(Frecency::default_path()));
+        let anchor = window::Id::unique();
         let app = Sextant {
             core,
+            anchor,
             surface: None,
             query: String::new(),
             engine,
@@ -151,7 +156,7 @@ impl Application for Sextant {
                 Err(_) => Message::Done,
             }
         });
-        (app, load_apps)
+        (app, Task::batch([anchor_surface(anchor), load_apps]))
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -162,10 +167,12 @@ impl Application for Sextant {
             }
             Message::Control(Command::Hide) | Message::Escape => self.hide(),
             Message::Query(q) => {
-                if self.trace {
-                    log(&format!("query applied, {} chars", q.chars().count()));
-                }
+                let started = std::time::Instant::now();
                 self.results = self.engine.search(&q, now_secs());
+                if self.trace {
+                    let us = started.elapsed().as_micros();
+                    log(&format!("query applied, {} chars, search {us} µs", q.chars().count()));
+                }
                 self.selected = 0;
                 self.query = q;
                 Task::none()
@@ -193,7 +200,11 @@ impl Application for Sextant {
                 }
                 Task::none()
             }
-            Message::Frame => {
+            Message::Frame(id) => {
+                // Only the launcher's own first frame: the anchor surface draws too.
+                if Some(id) != self.surface {
+                    return Task::none();
+                }
                 let Some(sent) = self.pending_show.take() else { return Task::none() };
                 let ms = now_us().saturating_sub(sent) as f64 / 1000.0;
                 log(&format!("first frame {ms:.2} ms after the client sent show"));
@@ -210,7 +221,7 @@ impl Application for Sextant {
             subs.push(event::listen_with(key_message));
         }
         if self.pending_show.is_some() {
-            subs.push(window::frames().map(|_| Message::Frame));
+            subs.push(window::frames().map(|(id, _)| Message::Frame(id)));
         }
         Subscription::batch(subs)
     }
@@ -219,7 +230,10 @@ impl Application for Sextant {
         widget::text("").into()
     }
 
-    fn view_window(&self, _id: window::Id) -> Element<'_, Message> {
+    fn view_window(&self, id: window::Id) -> Element<'_, Message> {
+        if id == self.anchor {
+            return widget::Space::new().into();
+        }
         let input = text_input::search_input("Search apps, files, answers…", &self.query)
             .id(search_id())
             .on_input(Message::Query)
@@ -326,4 +340,26 @@ fn row(item: &Item, selected: bool) -> Element<'_, Message> {
     line = line.push(text);
     let style = if selected { cosmic::style::Container::Primary } else { cosmic::style::Container::Transparent };
     widget::container(line).padding([6, 10]).width(Length::Fill).class(style).into()
+}
+
+/// iced connects the clipboard to the first surface that exists and drops it
+/// with that surface. Without a lasting surface, every show connects a new
+/// clipboard and every hide drops it: an answer copied with Enter vanishes when
+/// the launcher closes, and a hide right after a show races the dropped
+/// clipboard's Wayland objects and crashes the service. This 1×1 transparent
+/// surface takes no input and keeps one clipboard for the service's lifetime.
+fn anchor_surface(id: window::Id) -> Task<Message> {
+    layer_surface::get_layer_surface(SctkLayerSurfaceSettings {
+        id,
+        layer: Layer::Background,
+        keyboard_interactivity: KeyboardInteractivity::None,
+        input_zone: Some(Vec::new()),
+        anchor: Anchor::TOP | Anchor::LEFT,
+        output: IcedOutput::Active,
+        namespace: format!("{APP_ID}.anchor"),
+        margin: IcedMargin::default(),
+        size: Some((Some(1), Some(1))),
+        exclusive_zone: 0,
+        size_limits: Limits::NONE,
+    })
 }

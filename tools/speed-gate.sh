@@ -46,6 +46,23 @@ done
 sleep 0.3
 ctl hide
 
+# Rapid toggling (Super pressed twice quickly) must not crash the service:
+# 150 shows each followed at once by a hide, in one write.
+python3 -I - "$sock" <<'EOF'
+import socket, sys, time
+for _ in range(150):
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(sys.argv[1])
+    s.sendall(b"show 0\nhide\n")
+    s.close()
+    time.sleep(0.05)
+EOF
+sleep 0.5
+if ! vdesk sh env SEXTANT_SOCKET="$sock" "$bin" hide 2> /dev/null; then
+  echo "$(ts) speed-gate: FAIL service died during rapid show/hide; log kept at $log"
+  exit 1
+fi
+
 status=0
 python3 -I "$here/speed-parse.py" "$log" --show-budget 50 --key-budget 25 || status=$?
 if [ $status -eq 0 ] && [ -z "${SEXTANT_GATE_KEEP:-}" ]; then rm -rf "$work"; else echo "$(ts) speed-gate: log kept at $log"; fi

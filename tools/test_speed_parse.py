@@ -21,6 +21,7 @@ class Latencies(unittest.TestCase):
     def test_show_runs_from_client_send_to_first_attach(self):
         log = [
             svc(0, "show, sent at %d" % (BASE - 1000)),           # sent 1 ms before the log line
+            "[04:00:00.000500]  -> wl_compositor#31.create_surface(new id wl_surface#47)",
             "[04:00:00.004000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",
             "[04:00:00.020000]  -> wl_surface#47.attach(wl_buffer#55, 0, 0)",
         ]
@@ -28,9 +29,18 @@ class Latencies(unittest.TestCase):
         self.assertEqual(shows, [5.0])
         self.assertEqual(keys, [])
 
+    def test_a_show_without_a_send_time_is_not_measured(self):
+        log = [
+            svc(0, "show, sent at 0"),
+            "[04:00:00.000500]  -> wl_compositor#31.create_surface(new id wl_surface#47)",
+            "[04:00:00.004000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",
+        ]
+        self.assertEqual(sp.latencies(log)[0], [])
+
     def test_key_ignores_an_attach_before_the_text_was_applied(self):
         log = [
-            svc(0, "service ready"),
+            svc(0, "show, sent at 0"),
+            "[04:00:00.000500]  -> wl_compositor#31.create_surface(new id wl_surface#47)",
             "[04:00:01.000000] wl_keyboard#20.key(31, 1000, 30, 1)",
             "[04:00:01.002000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",  # cursor blink
             svc(1_003000, "query applied, 1 chars"),
@@ -41,7 +51,8 @@ class Latencies(unittest.TestCase):
 
     def test_a_key_release_is_not_a_press(self):
         log = [
-            svc(0, "service ready"),
+            svc(0, "show, sent at 0"),
+            "[04:00:00.000500]  -> wl_compositor#31.create_surface(new id wl_surface#47)",
             "[04:00:01.000000] wl_keyboard#20.key(31, 1000, 30, 0)",
             svc(1_001000, "query applied, 1 chars"),
             "[04:00:01.004000]  -> wl_surface#47.attach(wl_buffer#55, 0, 0)",
@@ -50,7 +61,8 @@ class Latencies(unittest.TestCase):
 
     def test_one_press_seen_by_several_keyboards_counts_once(self):
         log = [
-            svc(0, "service ready"),
+            svc(0, "show, sent at 0"),
+            "[04:00:00.000500]  -> wl_compositor#31.create_surface(new id wl_surface#47)",
             "[04:00:01.000000] wl_keyboard#21.key(40, 1000, 30, 1)",
             "[04:00:01.000500] wl_keyboard#45.key(40, 1000, 30, 1)",
             svc(1_001000, "query applied, 1 chars"),
@@ -64,7 +76,8 @@ class Latencies(unittest.TestCase):
 
     def test_a_press_that_changes_no_text_is_not_charged_to_the_next(self):
         log = [
-            svc(0, "service ready"),
+            svc(0, "show, sent at 0"),
+            "[04:00:00.000500]  -> wl_compositor#31.create_surface(new id wl_surface#47)",
             "[04:00:01.000000] wl_keyboard#21.key(50, 1000, 42, 1)",   # Shift: no text change
             "[04:00:01.002000]  -> wl_surface#47.attach(wl_buffer#55, 0, 0)",
             "[04:00:01.080000] wl_keyboard#21.key(52, 1080, 30, 1)",
@@ -77,9 +90,19 @@ class Latencies(unittest.TestCase):
         before_midnight = BASE - 4 * 3600 * 1_000_000 - 2000   # 23:59:59.998 the day before
         log = [
             f"[{before_midnight}] show, sent at {before_midnight}",
+            "[23:59:59.999000]  -> wl_compositor#31.create_surface(new id wl_surface#47)",
             "[00:00:00.003000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",
         ]
         self.assertEqual(sp.latencies(log)[0], [5.0])
+
+    def test_another_surface_drawing_first_is_not_the_launcher(self):
+        log = [
+            svc(0, "show, sent at %d" % BASE),
+            "[04:00:00.000300]  -> wl_surface#45.attach(wl_buffer#40, 0, 0)",   # the anchor redraws
+            "[04:00:00.000500]  -> wl_compositor#31.create_surface(new id wl_surface#71)",
+            "[04:00:00.006000]  -> wl_surface#71.attach(wl_buffer#57, 0, 0)",
+        ]
+        self.assertEqual(sp.latencies(log)[0], [6.0])
 
     def test_p95_picks_the_high_tail(self):
         self.assertEqual(sp.p95([float(x) for x in range(1, 21)]), 19.0)
