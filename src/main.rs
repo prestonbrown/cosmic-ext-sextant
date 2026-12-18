@@ -23,6 +23,8 @@ mod settings;
 mod store;
 mod superkey;
 mod thumb_image;
+#[cfg(test)]
+mod test_util;
 mod thumbnails;
 mod view;
 
