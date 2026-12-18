@@ -1,7 +1,7 @@
 //! Fuzzy matching shared by every provider that matches names, so all of them
 //! agree on what counts as a match and how a name match outranks the rest.
 
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 /// How close to an exact match a fuzzy match must score, in percent. Typos
@@ -33,17 +33,27 @@ impl Default for Fuzzy {
 }
 
 impl Fuzzy {
-    /// None for a blank query.
+    /// None for a query with nothing to match.
     pub fn prepare(&mut self, query: &str) -> Option<Prepared> {
         let query = query.trim();
         if query.is_empty() {
             return None;
         }
-        let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+        // Plain fuzzy words: `$`, `!`, `^` and `'` are text people type ("$100"),
+        // not nucleo's pattern syntax.
+        let pattern = Pattern::new(
+            query,
+            CaseMatching::Ignore,
+            Normalization::Smart,
+            AtomKind::Fuzzy,
+        );
         // The query matched against itself is the best score possible.
         let perfect = pattern
             .score(Utf32Str::new(query, &mut self.buf), &mut self.matcher)
             .unwrap_or(0);
+        if perfect == 0 {
+            return None;
+        }
         Some(Prepared {
             pattern,
             lower: query.to_lowercase(),
@@ -69,5 +79,31 @@ impl Fuzzy {
             0
         };
         Some(s * 2 + prefix)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pattern_syntax_characters_are_plain_text() {
+        let mut f = Fuzzy::default();
+        for q in ["$", "!", "^", "'", "!fire", "$100"] {
+            let p = f.prepare(q);
+            let hit = p.as_ref().and_then(|p| f.score(p, "Firefox"));
+            assert!(hit.is_none(), "{q:?} matched Firefox");
+        }
+        let p = f.prepare("$").unwrap();
+        assert!(f.score(&p, "Pay $5").is_some());
+    }
+
+    #[test]
+    fn a_name_prefix_gets_the_bonus() {
+        let mut f = Fuzzy::default();
+        let p = f.prepare("fire").unwrap();
+        let prefix = f.name_score(&p, "Firefox").unwrap();
+        let inside = f.name_score(&p, "Open Firefox").unwrap();
+        assert!(prefix >= inside + PREFIX_BONUS);
     }
 }

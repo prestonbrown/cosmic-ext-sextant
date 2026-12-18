@@ -2,6 +2,7 @@
 """Tests for speed-parse.py on hand-written logs. Run: python3 -I tools/test_speed_parse.py"""
 import importlib.util
 import pathlib
+import math
 import unittest
 
 spec = importlib.util.spec_from_file_location(
@@ -103,6 +104,34 @@ class Latencies(unittest.TestCase):
             "[04:00:00.006000]  -> wl_surface#71.attach(wl_buffer#57, 0, 0)",
         ]
         self.assertEqual(sp.latencies(log)[0], [6.0])
+
+    def test_a_show_that_never_draws_counts_as_infinitely_slow(self):
+        log = [
+            svc(0, "show, sent at %d" % BASE),
+            "[04:00:00.000500]  -> wl_compositor#31.create_surface(new id wl_surface#71)",
+            svc(400_000, "show, sent at %d" % (BASE + 400_000)),
+            "[04:00:00.400500]  -> wl_compositor#31.create_surface(new id wl_surface#72)",
+            "[04:00:00.406000]  -> wl_surface#72.attach(wl_buffer#57, 0, 0)",
+            svc(900_000, "show, sent at %d" % (BASE + 900_000)),
+        ]
+        shows, _ = sp.latencies(log)
+        self.assertEqual(shows, [math.inf, 6.0, math.inf])
+
+    def test_an_applied_line_split_by_a_trace_line_still_counts(self):
+        log = [
+            svc(0, "show, sent at 0"),
+            "[04:00:00.000500]  -> wl_compositor#31.create_surface(new id wl_surface#47)",
+            "[04:00:00.010000] wl_keyboard#21.key(30, 0, 30, 1)",
+            "[1797566400012",
+            "[04:00:00.012500]  -> wl_surface#47.damage_buffer(0, 0, 10, 10)",
+            "000] query applied, 1 chars, search 100 µs",
+            "[04:00:00.014000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",
+        ]
+        self.assertEqual(sp.latencies(log)[1], [4.0])
+
+    def test_search_times_are_read_from_applied_lines(self):
+        log = [svc(0, "query applied, 3 chars, search 120 µs"), "000] query applied, 5 chars, search 20131 µs"]
+        self.assertEqual(sp.search_times(log), [0.12, 20.131])
 
     def test_p95_picks_the_high_tail(self):
         self.assertEqual(sp.p95([float(x) for x in range(1, 21)]), 19.0)

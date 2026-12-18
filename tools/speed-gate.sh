@@ -1,8 +1,9 @@
 #!/bin/bash
 # Speed gate: runs the release build in a headless vdesk instance, shows the
-# launcher 20 times and types 32 keys (app names that fill the list with icons,
-# each erased with Backspace), then checks p95 latencies against the
-# budgets in docs/PLAN.md. Never touches the live desktop.
+# launcher 20 times and types 52 keys (app names that fill the list with icons,
+# a sum, and a power tower that is expensive to evaluate, each erased with
+# Backspace), then checks p95 latencies against the budgets in docs/PLAN.md.
+# Every show and key must be measured. Never touches the live desktop.
 #
 #   tools/speed-gate.sh [BINARY]
 #
@@ -39,9 +40,12 @@ for _ in $(seq 20); do
 done
 
 ctl show; sleep 0.4
-for word in fire term code libr; do
-  for c in $(echo "$word" | grep -o .); do vdesk type "$c"; sleep 0.06; done
-  for _ in 1 2 3 4; do vdesk key BackSpace; sleep 0.06; done
+words=(fire term code libr '12*34' '9^9^9')
+keys=0
+for word in "${words[@]}"; do
+  for ((i = 0; i < ${#word}; i++)); do vdesk type "${word:i:1}"; sleep 0.06; done
+  for ((i = 0; i < ${#word}; i++)); do vdesk key BackSpace; sleep 0.06; done
+  keys=$((keys + 2 * ${#word}))
 done
 sleep 0.3
 ctl hide
@@ -64,6 +68,7 @@ if ! vdesk sh env SEXTANT_SOCKET="$sock" "$bin" hide 2> /dev/null; then
 fi
 
 status=0
-python3 -I "$here/speed-parse.py" "$log" --show-budget 50 --key-budget 25 || status=$?
+python3 -I "$here/speed-parse.py" "$log" --show-budget 50 --key-budget 25 \
+  --search-budget 5 --expect-shows 20 --expect-keys "$keys" || status=$?
 if [ $status -eq 0 ] && [ -z "${SEXTANT_GATE_KEEP:-}" ]; then rm -rf "$work"; else echo "$(ts) speed-gate: log kept at $log"; fi
 exit $status

@@ -136,8 +136,7 @@ impl Application for Sextant {
         let trace = std::env::var_os("SEXTANT_TRACE").is_some_and(|v| v == "1");
         let rates = crate::providers::answers::RatesSlot::default();
         crate::providers::answers::start_rates(rates.clone());
-        let answers =
-            crate::providers::answers::Answers::new(crate::providers::answers::local_zone(), rates);
+        let answers = crate::providers::answers::Answers::new(rates);
         let windows = crate::providers::windows::Windows::start();
         let engine = Engine::new(
             vec![
@@ -363,12 +362,16 @@ fn control_socket() -> Subscription<Message> {
     struct Socket;
     Subscription::run_with(std::any::TypeId::of::<Socket>(), |_| {
         cosmic::iced::stream::channel(8, |mut output: Sender<Message>| async move {
-            let path = ipc::socket_path();
-            let _ = std::fs::remove_file(&path);
-            let listener = match tokio::net::UnixListener::bind(&path) {
+            let listener = ipc::take_listener()
+                .ok_or_else(|| std::io::Error::other("no claimed socket"))
+                .and_then(|l| {
+                    l.set_nonblocking(true)?;
+                    tokio::net::UnixListener::from_std(l)
+                });
+            let listener = match listener {
                 Ok(l) => l,
                 Err(e) => {
-                    log(&format!("cannot bind {}: {e}", path.display()));
+                    log(&format!("control socket unavailable: {e}"));
                     return;
                 }
             };

@@ -16,6 +16,7 @@ Usage: speed-parse.py LOG [--show-budget MS] [--key-budget MS]
 Exits 1 when a p95 is over its budget, 2 when the log holds no measurements.
 """
 import argparse
+import math
 import re
 import sys
 
@@ -26,6 +27,12 @@ CREATE = re.compile(r"-> wl_compositor#\d+\.create_surface\(new id wl_surface#(\
 KEY_PRESS = re.compile(r"wl_keyboard#\d+\.key\((\d+), \d+, \d+, 1\)")
 SHOW = re.compile(r"show, sent at (\d+)")
 APPLIED = re.compile(r"query applied")
+SEARCH_US = re.compile(r"query applied, \d+ chars, search (\d+) µs")
+
+
+def search_times(lines):
+    """The UI thread's search time per applied keystroke, in ms."""
+    return [int(m.group(1)) / 1000 for line in lines if (m := SEARCH_US.search(line))]
 DAY_US = 86_400_000_000
 
 
@@ -33,6 +40,12 @@ def events(lines):
     """Yields (epoch_us, kind, value) in log order."""
     last = None  # the latest epoch µs seen, from either kind of line
     for line in lines:
+        # The service and libwayland share stderr, so a trace line can split a
+        # service line and strip its timestamp. "Applied" needs no time of its own.
+        if APPLIED.search(line) and not SERVICE.match(line):
+            if last is not None:
+                yield last, "applied", None
+            continue
         m = SERVICE.match(line)
         if m:
             t = int(m.group(1))
@@ -87,6 +100,9 @@ def latencies(lines):
         if kind == "attach" and value != launcher:
             continue
         if kind == "show":
+            if waiting_show is not None:
+                # The previous show never drew: as slow as it gets.
+                shows.append(math.inf)
             expect_surface = True
             # A client that sent no time ("show 0") is not measured.
             waiting_show = value or None
@@ -110,6 +126,8 @@ def latencies(lines):
             if waiting_key is not None and applied:
                 keys.append((t - waiting_key) / 1000)
                 waiting_key = None
+    if waiting_show is not None:
+        shows.append(math.inf)
     return shows, keys
 
 
@@ -129,12 +147,20 @@ def main():
     ap.add_argument("log")
     ap.add_argument("--show-budget", type=float, default=50.0)
     ap.add_argument("--key-budget", type=float, default=25.0)
+    ap.add_argument("--search-budget", type=float, default=5.0, help="max ms of search for any keystroke")
     ap.add_argument("--verbose", action="store_true", help="print every latency in order")
+    ap.add_argument("--expect-shows", type=int, default=1, help="fail on fewer measured shows")
+    ap.add_argument("--expect-keys", type=int, default=1, help="fail on fewer measured keys")
     a = ap.parse_args()
     with open(a.log, errors="replace") as f:
-        shows, keys = latencies(f)
-    if not shows or not keys:
-        print(f"no measurements: {len(shows)} shows, {len(keys)} keys", file=sys.stderr)
+        lines = f.readlines()
+    shows, keys = latencies(lines)
+    searches = search_times(lines)
+    if len(shows) < a.expect_shows or len(keys) < a.expect_keys:
+        print(
+            f"FAIL measured {len(shows)} of {a.expect_shows} shows, {len(keys)} of {a.expect_keys} keys",
+            file=sys.stderr,
+        )
         return 2
     if a.verbose:
         print("shows:", " ".join(f"{x:.1f}" for x in shows))
@@ -147,6 +173,9 @@ def main():
         failed = True
     if p95(keys) > a.key_budget:
         print(f"FAIL key p95 over {a.key_budget} ms")
+        failed = True
+    if searches and max(searches) > a.search_budget:
+        print(f"FAIL a keystroke's search took {max(searches):.1f} ms, over {a.search_budget} ms")
         failed = True
     return 1 if failed else 0
 

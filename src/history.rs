@@ -42,7 +42,9 @@ impl History {
         if self.entries.len() > MAX {
             self.entries.drain(..self.entries.len() - MAX);
         }
-        self.save();
+        if let Some(path) = &self.path {
+            crate::store::save(path.clone(), self.entries.join("\n") + "\n");
+        }
     }
 
     /// The entry `back` steps from the newest (0 = newest).
@@ -53,17 +55,6 @@ impl History {
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
-    }
-
-    fn save(&self) {
-        let Some(path) = &self.path else { return };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, self.entries.join("\n") + "\n").is_ok() {
-            let _ = std::fs::rename(tmp, path);
-        }
     }
 }
 
@@ -105,6 +96,7 @@ mod tests {
         let mut h = History::load(path.clone());
         h.push("time in paris");
         h.push("gh libcosmic");
+        crate::store::flush();
         let again = History::load(path.clone());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         assert_eq!(

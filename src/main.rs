@@ -11,6 +11,7 @@ mod fuzzy;
 mod history;
 mod ipc;
 mod providers;
+mod store;
 
 use std::io::Write;
 use std::os::unix::net::UnixStream;
@@ -38,10 +39,13 @@ fn main() {
 }
 
 fn serve() -> Result<(), Box<dyn std::error::Error>> {
-    if UnixStream::connect(ipc::socket_path()).is_ok() {
+    // Claim the socket before the UI starts: a second `serve` (autostart and a
+    // Super press racing at login) exits here instead of orphaning the first.
+    let Some((_claim, listener)) = ipc::claim(&ipc::socket_path())? else {
         log("a service is already running");
         return Ok(());
-    }
+    };
+    ipc::set_listener(listener);
     let settings = cosmic::app::Settings::default()
         .no_main_window(true)
         .exit_on_close(false);

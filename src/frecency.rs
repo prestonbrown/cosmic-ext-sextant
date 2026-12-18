@@ -65,19 +65,13 @@ impl Frecency {
 
     fn save(&self) {
         let Some(path) = &self.path else { return };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
         let mut out = String::new();
         for (k, (c, t)) in &self.picks {
             if !k.contains(['\t', '\n']) {
                 out.push_str(&format!("{k}\t{c}\t{t}\n"));
             }
         }
-        let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, out).is_ok() {
-            let _ = std::fs::rename(tmp, path);
-        }
+        crate::store::save(path.clone(), out);
     }
 }
 
@@ -120,6 +114,7 @@ mod tests {
         let mut f = Frecency::load(path.clone());
         f.record("app:firefox", NOW);
         f.record("app:firefox", NOW);
+        crate::store::flush();
         let again = Frecency::load(path.clone());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         assert_eq!(again.boost("app:firefox", NOW), f.boost("app:firefox", NOW));

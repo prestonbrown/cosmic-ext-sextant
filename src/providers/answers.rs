@@ -20,17 +20,15 @@ pub type RatesSlot = Arc<Mutex<Option<Rates>>>;
 
 pub struct Answers {
     calc: Calculator,
-    local: chrono_tz::Tz,
     rates: RatesSlot,
     calc_icon: icon::Handle,
     clock_icon: icon::Handle,
 }
 
 impl Answers {
-    pub fn new(local: chrono_tz::Tz, rates: RatesSlot) -> Answers {
+    pub fn new(rates: RatesSlot) -> Answers {
         Answers {
             calc: Calculator::new(),
-            local,
             rates,
             calc_icon: icon::from_name("accessories-calculator").size(32).handle(),
             clock_icon: icon::from_name("preferences-system-time").size(32).handle(),
@@ -60,7 +58,7 @@ impl Provider for Answers {
             self.calc.set_rates(rates);
         }
         let query = query.trim();
-        if let Some(a) = time_answer(query, chrono::Utc::now(), self.local) {
+        if let Some(a) = time_answer(query, chrono::Utc::now(), local_zone()) {
             return vec![self.item(query, a, &self.clock_icon.clone())];
         }
         match self.calc.evaluate(query) {
@@ -74,14 +72,23 @@ impl Provider for Answers {
     }
 }
 
-/// The user's zone from `$TZ` or the `/etc/localtime` link; UTC if neither names one.
+/// The user's zone from `$TZ` or the `/etc/localtime` link; UTC if neither
+/// names one. Read on every time query: the service outlives zone changes.
 pub fn local_zone() -> chrono_tz::Tz {
-    let from_tz = std::env::var("TZ")
-        .ok()
-        .map(|t| t.trim_start_matches(':').to_string());
-    let from_link = std::fs::read_link("/etc/localtime").ok().and_then(|p| {
+    let link = std::fs::read_link("/etc/localtime").ok();
+    zone_from(std::env::var("TZ").ok().as_deref(), link.as_deref())
+}
+
+fn zone_from(tz: Option<&str>, link: Option<&std::path::Path>) -> chrono_tz::Tz {
+    let from_tz = tz.map(|t| t.trim_start_matches(':').to_string());
+    let from_link = link.and_then(|p| {
         let s = p.to_string_lossy().into_owned();
-        s.split_once("zoneinfo/").map(|(_, name)| name.to_string())
+        let (_, name) = s.split_once("zoneinfo/")?;
+        let name = name
+            .strip_prefix("posix/")
+            .or_else(|| name.strip_prefix("right/"))
+            .unwrap_or(name);
+        Some(name.to_string())
     });
     from_tz
         .into_iter()
@@ -147,4 +154,39 @@ fn fetch() -> Result<String, Box<dyn std::error::Error>> {
         .build()
         .new_agent();
     Ok(agent.get(ECB_URL).call()?.body_mut().read_to_string()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn the_zone_comes_from_tz_then_the_localtime_link() {
+        let link = Path::new("/usr/share/zoneinfo/Europe/Berlin");
+        assert_eq!(
+            zone_from(Some(":America/Denver"), Some(link)),
+            chrono_tz::America::Denver
+        );
+        assert_eq!(zone_from(None, Some(link)), chrono_tz::Europe::Berlin);
+        assert_eq!(
+            zone_from(Some("nonsense"), Some(link)),
+            chrono_tz::Europe::Berlin
+        );
+        assert_eq!(zone_from(None, None), chrono_tz::UTC);
+    }
+
+    #[test]
+    fn posix_and_right_zone_links_resolve() {
+        for l in [
+            "/usr/share/zoneinfo/posix/Europe/Berlin",
+            "../usr/share/zoneinfo/right/Europe/Berlin",
+        ] {
+            assert_eq!(
+                zone_from(None, Some(Path::new(l))),
+                chrono_tz::Europe::Berlin,
+                "{l}"
+            );
+        }
+    }
 }

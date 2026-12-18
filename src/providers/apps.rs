@@ -45,6 +45,10 @@ impl App {
         {
             return None;
         }
+        // A TryExec program that isn't installed means the app isn't (Desktop Entry spec).
+        if de.try_exec().is_some_and(|t| !on_path(t)) {
+            return None;
+        }
         let exec = de.exec()?.to_string();
         let name = de.name(locales)?.to_string();
         let mut aliases = Vec::new();
@@ -54,11 +58,7 @@ impl App {
         for k in de.keywords(locales).unwrap_or_default() {
             aliases.push(k.to_string());
         }
-        if let Some(bin) = exec
-            .split_whitespace()
-            .next()
-            .and_then(|p| p.rsplit('/').next())
-        {
+        if let Some(bin) = program_name(&exec) {
             aliases.push(bin.to_string());
         }
         Some(App {
@@ -218,6 +218,39 @@ impl Provider for Apps {
     }
 }
 
+/// The name people know a program by, from an Exec line: the binary, past an
+/// `env VAR=value` prefix; for `flatpak run`, the app ID's last part.
+fn program_name(exec: &str) -> Option<&str> {
+    let mut words = exec.split_whitespace().peekable();
+    let mut first = words.next()?;
+    if first.rsplit('/').next() == Some("env") {
+        while words
+            .peek()
+            .is_some_and(|w| w.contains('=') || w.starts_with('-'))
+        {
+            words.next();
+        }
+        first = words.next()?;
+    }
+    let name = first.rsplit('/').next()?;
+    if name == "flatpak" {
+        let app_id = words
+            .filter(|w| !w.starts_with('-') && !w.starts_with('%') && *w != "run")
+            .next()?;
+        return app_id.rsplit('.').next();
+    }
+    Some(name)
+}
+
+/// Whether `program` is an existing absolute path or a file in a `$PATH` directory.
+fn on_path(program: &str) -> bool {
+    if program.contains('/') {
+        return std::path::Path::new(program).is_file();
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,6 +267,41 @@ mod tests {
 
     fn app(id: &str, body: &str) -> App {
         App::from_entry(&entry(id, body), &[], &["COSMIC".to_string()]).unwrap()
+    }
+
+    #[test]
+    fn the_program_name_skips_env_and_flatpak_wrappers() {
+        assert_eq!(
+            program_name(
+                "env BAMF_DESKTOP_FILE_HINT=/var/lib/snapd/x.desktop /snap/bin/firefox %u"
+            ),
+            Some("firefox")
+        );
+        assert_eq!(
+            program_name(
+                "/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=obsidian md.obsidian.Obsidian %U"
+            ),
+            Some("Obsidian")
+        );
+        assert_eq!(program_name("/usr/bin/gimp %U"), Some("gimp"));
+        assert_eq!(program_name(""), None);
+    }
+
+    #[test]
+    fn an_app_whose_try_exec_is_missing_is_not_listed() {
+        let missing = "Name=Gone\nExec=gone\nTryExec=/nonexistent/sextant-test-binary";
+        assert!(App::from_entry(&entry("gone", missing), &[], &[]).is_none());
+        assert!(
+            App::from_entry(&entry("sh", "Name=Shell\nExec=sh\nTryExec=sh"), &[], &[]).is_some()
+        );
+        assert!(
+            App::from_entry(
+                &entry("sh2", "Name=Shell\nExec=sh\nTryExec=/bin/sh"),
+                &[],
+                &[]
+            )
+            .is_some()
+        );
     }
 
     #[test]
