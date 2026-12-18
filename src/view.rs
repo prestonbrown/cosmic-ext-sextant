@@ -32,12 +32,18 @@ const SELECTION_BAR_INSET: f32 = 8.0;
 const ICON_SIZE: u16 = 32;
 const SMALL_ICON_SIZE: u16 = 24;
 const FIELD_TEXT_SIZE: f32 = 20.0;
-const ANSWER_TEXT_SIZE: f32 = 32.0;
+const ANSWER_TEXT_SIZE: f32 = 34.0;
+const HEADER_TEXT_SIZE: f32 = 11.0;
+/// The panel's corner radius, rounder than the theme's.
+const PANEL_RADIUS: [f32; 4] = [14.0; 4];
+/// Larger than any chip is tall: fully rounded ends.
+const PILL_RADIUS: [f32; 4] = [100.0; 4];
 
 /// The theme's colors and corner radii, read once per frame.
 #[derive(Clone, Copy)]
 pub struct Palette {
     accent: Color,
+    text: Color,
     accent_soft: Color,
     accent_border: Color,
     muted: Color,
@@ -48,7 +54,6 @@ pub struct Palette {
     radius_panel: [f32; 4],
     radius_card: [f32; 4],
     radius_row: [f32; 4],
-    radius_pill: [f32; 4],
 }
 
 fn with_alpha(c: Color, a: f32) -> Color {
@@ -63,17 +68,17 @@ impl Palette {
         let text: Color = c.on_bg_color().into();
         Palette {
             accent,
+            text,
             accent_soft: with_alpha(accent, ACCENT_SOFT_ALPHA),
             accent_border: with_alpha(accent, ACCENT_BORDER_ALPHA),
             muted: with_alpha(text, MUTED_ALPHA),
             faint: with_alpha(text, FAINT_ALPHA),
             line: c.bg_divider().into(),
             background: c.bg_color().into(),
-            chip: c.bg_component_color().into(),
-            radius_panel: c.corner_radii.radius_l,
+            chip: c.primary(false).base.into(),
+            radius_panel: PANEL_RADIUS,
             radius_card: c.corner_radii.radius_m,
             radius_row: c.corner_radii.radius_s,
-            radius_pill: c.corner_radii.radius_xl,
         }
     }
 }
@@ -106,18 +111,23 @@ pub fn panel<'a>(
     height: u32,
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let body = widget::container(content)
+    // The hairline is a line-colored rounded fill with the panel's fill
+    // inset by its width; the renderer's own border draws square corners.
+    let inner = widget::container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .class(fill(
+            pal.background,
+            pal.radius_panel.map(|r| r - BORDER_WIDTH),
+        ));
+    let body = widget::container(inner)
+        .padding(BORDER_WIDTH)
         .width(Length::Fixed(layout::PANEL_WIDTH as f32))
         .height(Length::Fixed(height as f32))
-        .class(cosmic::style::Container::custom(move |_: &Theme| {
-            container::Style {
-                background: Some(pal.background.into()),
-                border: border::rounded(rounded(pal.radius_panel))
-                    .color(pal.line)
-                    .width(BORDER_WIDTH),
-                ..container::Style::default()
-            }
-        }));
+        .class(fill(pal.line, pal.radius_panel));
+    // Under the rounded corners the shadow continues.
+    let body =
+        widget::container(body).class(fill(with_alpha(Color::BLACK, SHADOW_PEAK_ALPHA), [0.0; 4]));
     let reach = layout::SHADOW_PAD as f32;
     let (w, h) = (layout::PANEL_WIDTH as f32, height as f32);
     // Angles point away from the panel's side that the strip lies along: a
@@ -212,6 +222,43 @@ pub fn field<'a>(input: impl Into<Element<'a, Message>>) -> Element<'a, Message>
         .into()
 }
 
+/// The search field: no box, muted glyph, the theme accent for the selection.
+pub fn field_style(pal: Palette) -> cosmic::theme::TextInput {
+    let look = move |_: &Theme| widget::text_input::Appearance {
+        background: Color::TRANSPARENT.into(),
+        border_radius: [0.0; 4].into(),
+        border_offset: None,
+        border_width: 0.0,
+        border_color: Color::TRANSPARENT,
+        label_color: pal.muted,
+        placeholder_color: pal.faint,
+        selected_text_color: pal.background,
+        icon_color: Some(pal.muted),
+        text_color: Some(pal.text),
+        selected_fill: pal.accent,
+    };
+    cosmic::theme::TextInput::Custom {
+        active: Box::new(look),
+        error: Box::new(look),
+        hovered: Box::new(look),
+        focused: Box::new(look),
+        disabled: Box::new(look),
+    }
+}
+
+/// The magnifier before the search text, in the muted color.
+pub fn search_glyph<'a>(pal: Palette) -> Element<'a, Message> {
+    widget::container(widget::icon::from_name("system-search-symbolic").size(18))
+        .padding(8)
+        .class(cosmic::style::Container::custom(move |_: &Theme| {
+            container::Style {
+                icon_color: Some(pal.muted),
+                ..container::Style::default()
+            }
+        }))
+        .into()
+}
+
 pub fn field_text_size() -> f32 {
     FIELD_TEXT_SIZE
 }
@@ -241,7 +288,7 @@ pub fn chips<'a>(pal: Palette, active: Mode) -> Element<'a, Message> {
         }
         let chip = widget::container(content).padding([3, 10]).class(fill(
             if on { pal.accent_soft } else { pal.chip },
-            pal.radius_pill,
+            PILL_RADIUS,
         ));
         row = row.push(widget::mouse_area(chip).on_press(Message::SetMode(mode)));
     }
@@ -296,12 +343,16 @@ pub fn list<'a>(
 }
 
 fn header<'a>(pal: Palette, label: &str) -> Element<'a, Message> {
-    widget::container(widget::text::caption(label.to_uppercase()).class(text_color(pal.faint)))
-        .padding([0, 12, 4, 12])
-        .width(Length::Fill)
-        .height(Length::Fixed(layout::HEADER_HEIGHT as f32))
-        .align_y(Alignment::End)
-        .into()
+    widget::container(
+        widget::text(label.to_uppercase())
+            .size(HEADER_TEXT_SIZE)
+            .class(text_color(pal.faint)),
+    )
+    .padding([0, 12, 4, 12])
+    .width(Length::Fill)
+    .height(Length::Fixed(layout::HEADER_HEIGHT as f32))
+    .align_y(Alignment::End)
+    .into()
 }
 
 fn row<'a>(pal: Palette, item: &'a Item, selected: bool) -> Element<'a, Message> {
@@ -311,9 +362,13 @@ fn row<'a>(pal: Palette, item: &'a Item, selected: bool) -> Element<'a, Message>
         Some(h) => widget::icon(h.clone()).size(size).into(),
         None => widget::Space::new().width(size).height(size).into(),
     };
-    let mut text = widget::Column::new().push(widget::text::body(item.title.as_str()));
-    if let Some(sub) = &item.subtitle {
-        text = text.push(widget::text::caption(sub.as_str()).class(text_color(pal.muted)));
+    let (title, subtitle) = match layout::short_web(&item.title).filter(|_| small) {
+        Some((name, quoted)) => (name, Some(quoted)),
+        None => (item.title.as_str(), item.subtitle.as_deref()),
+    };
+    let mut text = widget::Column::new().push(widget::text::body(title));
+    if let Some(sub) = subtitle {
+        text = text.push(widget::text::caption(sub).class(text_color(pal.muted)));
     }
     let mut line = widget::Row::new()
         .spacing(12)
@@ -382,16 +437,18 @@ fn selectable<'a>(
 /// at the right of the bottom line.
 fn card<'a>(pal: Palette, item: &'a Item, query: &'a str, selected: bool) -> Element<'a, Message> {
     let mut footer = widget::Row::new().align_y(Alignment::Center);
-    if let Some(sub) = &item.subtitle {
-        footer = footer.push(widget::text::caption(sub.as_str()).class(text_color(pal.muted)));
-    }
+    let label = item
+        .subtitle
+        .as_deref()
+        .unwrap_or_else(|| layout::answer_label(query));
+    footer = footer.push(widget::text::caption(label).class(text_color(pal.muted)));
     footer = footer.push(widget::Space::new().width(Length::Fill));
     if selected && let Some(hint) = layout::enter_hint(item) {
         footer = footer.push(hint_text(pal, hint));
     }
     let content = widget::Column::new()
         .spacing(2)
-        .push(widget::text::caption(format!("{} =", query.trim())).class(text_color(pal.muted)))
+        .push(widget::text::caption(layout::question_lead(query)).class(text_color(pal.muted)))
         .push(
             widget::text(item.title.as_str())
                 .size(ANSWER_TEXT_SIZE)

@@ -16,9 +16,9 @@ pub const SEPARATOR_HEIGHT: u32 = 1;
 /// Space above and below the list, inside the panel.
 pub const LIST_PAD_TOP: u32 = 6;
 pub const LIST_PAD_BOTTOM: u32 = 8;
-pub const ROW_HEIGHT: u32 = 48;
+pub const ROW_HEIGHT: u32 = 52;
 pub const HEADER_HEIGHT: u32 = 28;
-pub const CARD_HEIGHT: u32 = 112;
+pub const CARD_HEIGHT: u32 = 128;
 /// The list never grows past this; it scrolls instead.
 pub const LIST_MAX: u32 = 416;
 /// The AI answer takes the panel's full height.
@@ -96,6 +96,42 @@ pub fn enter_hint(item: &Item) -> Option<&'static str> {
         Kind::Web => "Search",
         Kind::Ask => "Ask",
     })
+}
+
+/// A Web or Ask row's title split into a short title and the quoted query:
+/// `Search Google for “fire”` becomes `Search Google` and `“fire”`.
+pub fn short_web(title: &str) -> Option<(&str, &str)> {
+    let at = title.find('“')?;
+    let head = title[..at].trim_end();
+    let head = head
+        .strip_suffix(':')
+        .or_else(|| head.strip_suffix(" for"))
+        .unwrap_or(head)
+        .trim_end();
+    (!head.is_empty()).then(|| (head, &title[at..]))
+}
+
+/// Where a conversion's question ends: " in " or " to ".
+fn connector(query: &str) -> Option<usize> {
+    let lower = query.to_ascii_lowercase();
+    [" in ", " to "].iter().filter_map(|c| lower.find(c)).min()
+}
+
+/// The line above an answer's value: the question's left side, as in
+/// `5 miles =` for `5 miles in km`.
+pub fn question_lead(query: &str) -> String {
+    let query = query.trim();
+    let left = connector(query).map_or(query, |at| query[..at].trim_end());
+    format!("{left} =")
+}
+
+/// What kind of answer a query without a detail line gets.
+pub fn answer_label(query: &str) -> &'static str {
+    if connector(query).is_some() {
+        "Unit conversion"
+    } else {
+        "Calculation"
+    }
 }
 
 /// One line of the list as drawn.
@@ -245,6 +281,29 @@ mod tests {
                 Entry::Row(3),
             ]
         );
+    }
+
+    #[test]
+    fn web_and_ask_titles_split_into_name_and_quoted_query() {
+        assert_eq!(
+            short_web("Ask Claude: “what is a sextant”"),
+            Some(("Ask Claude", "“what is a sextant”"))
+        );
+        assert_eq!(
+            short_web("Search Google for “rust lifetimes”"),
+            Some(("Search Google", "“rust lifetimes”"))
+        );
+        assert_eq!(short_web("Open example.com"), None);
+        assert_eq!(short_web("“quoted first”"), None);
+    }
+
+    #[test]
+    fn the_question_lead_is_the_left_side_of_a_conversion() {
+        assert_eq!(question_lead("5 miles in km"), "5 miles =");
+        assert_eq!(question_lead("100 USD TO eur"), "100 USD =");
+        assert_eq!(question_lead(" 12*34 "), "12*34 =");
+        assert_eq!(answer_label("5 miles in km"), "Unit conversion");
+        assert_eq!(answer_label("12*34"), "Calculation");
     }
 
     #[test]

@@ -673,9 +673,11 @@ impl Sextant {
             return widget::Space::new().into();
         }
         let pal = view::Palette::current();
-        let input = text_input::search_input("Search apps, files, answers…", &self.query)
+        let input = text_input::text_input("Search apps, files, answers…", &self.query)
+            .padding([0, 8])
+            .leading_icon(view::search_glyph(pal))
             .id(search_id())
-            .style(cosmic::theme::TextInput::Inline)
+            .style(view::field_style(pal))
             .size(view::field_text_size())
             // Enter is read from the key event (key_message), which knows
             // whether Ctrl was held at that moment.
