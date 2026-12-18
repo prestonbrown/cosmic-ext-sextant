@@ -1,0 +1,299 @@
+//! What the launcher window shows, as pure functions: which section each row
+//! belongs to, the order the sections appear in, what Enter will do, and how
+//! tall the panel is. The view draws exactly these sizes, so the surface can be
+//! resized to the content before the content is drawn.
+
+use crate::providers::{Item, Kind};
+
+/// Logical pixels. Every drawn row has a fixed height so the panel's height
+/// is known from the rows alone.
+pub const PANEL_WIDTH: u32 = 760;
+/// Transparent border around the panel; the drop shadow is drawn into it.
+pub const SHADOW_PAD: u32 = 40;
+pub const FIELD_HEIGHT: u32 = 60;
+pub const CHIPS_HEIGHT: u32 = 40;
+pub const SEPARATOR_HEIGHT: u32 = 1;
+/// Space above and below the list, inside the panel.
+pub const LIST_PAD_TOP: u32 = 6;
+pub const LIST_PAD_BOTTOM: u32 = 8;
+pub const ROW_HEIGHT: u32 = 48;
+pub const HEADER_HEIGHT: u32 = 28;
+pub const CARD_HEIGHT: u32 = 112;
+/// The list never grows past this; it scrolls instead.
+pub const LIST_MAX: u32 = 416;
+/// The AI answer takes the panel's full height.
+pub const AI_LIST_HEIGHT: u32 = LIST_MAX;
+/// Rows one Page key moves.
+pub const PAGE_ROWS: i32 = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Apps,
+    Windows,
+    Actions,
+    Files,
+    Clipboard,
+    People,
+    Events,
+    Web,
+}
+
+impl Section {
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Apps => "Apps",
+            Section::Windows => "Windows",
+            Section::Actions => "Actions",
+            Section::Files => "Files",
+            Section::Clipboard => "Clipboard",
+            Section::People => "People",
+            Section::Events => "Events",
+            Section::Web => "Web",
+        }
+    }
+}
+
+/// The section a row is listed under; answers stand alone, as a card.
+pub fn section(kind: Kind) -> Option<Section> {
+    match kind {
+        Kind::App => Some(Section::Apps),
+        Kind::Answer => None,
+        Kind::Window => Some(Section::Windows),
+        Kind::Action => Some(Section::Actions),
+        Kind::File => Some(Section::Files),
+        Kind::Clip => Some(Section::Clipboard),
+        Kind::Contact => Some(Section::People),
+        Kind::Event => Some(Section::Events),
+        Kind::Ask | Kind::Web => Some(Section::Web),
+    }
+}
+
+/// Groups ranked rows by section. Groups come in the order of their
+/// best-ranked row; rows keep their rank order inside a group.
+pub fn group(items: Vec<Item>) -> Vec<Item> {
+    let mut groups: Vec<(Option<Section>, Vec<Item>)> = Vec::new();
+    for item in items {
+        let s = section(item.kind);
+        match groups.iter_mut().find(|(g, _)| *g == s) {
+            Some((_, rows)) => rows.push(item),
+            None => groups.push((s, vec![item])),
+        }
+    }
+    groups.into_iter().flat_map(|(_, rows)| rows).collect()
+}
+
+/// What Enter does with a row, for the hint at its right edge. None for rows
+/// Enter does nothing on.
+pub fn enter_hint(item: &Item) -> Option<&'static str> {
+    if item.key.starts_with("hint:") && item.key != crate::accounts::SIGN_IN_KEY {
+        return None;
+    }
+    Some(match item.kind {
+        Kind::App | Kind::File | Kind::Event => "Open",
+        Kind::Answer | Kind::Clip | Kind::Contact => "Copy",
+        Kind::Window => "Switch",
+        Kind::Action => "Run",
+        Kind::Web => "Search",
+        Kind::Ask => "Ask",
+    })
+}
+
+/// One line of the list as drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    Header(Section),
+    /// Index into the results.
+    Row(usize),
+}
+
+/// The list's lines for grouped rows: a header where the section changes.
+pub fn entries(items: &[Item]) -> Vec<Entry> {
+    let mut out = Vec::with_capacity(items.len() + 4);
+    let mut last = None;
+    for (i, item) in items.iter().enumerate() {
+        let s = section(item.kind);
+        if s != last {
+            if let Some(s) = s {
+                out.push(Entry::Header(s));
+            }
+            last = s;
+        }
+        out.push(Entry::Row(i));
+    }
+    out
+}
+
+pub fn entry_height(items: &[Item], entry: Entry) -> u32 {
+    match entry {
+        Entry::Header(_) => HEADER_HEIGHT,
+        Entry::Row(i) if items[i].kind == Kind::Answer => CARD_HEIGHT,
+        Entry::Row(_) => ROW_HEIGHT,
+    }
+}
+
+/// Height of the list area: all the lines, up to [`LIST_MAX`].
+pub fn list_height(heights: &[u32]) -> u32 {
+    heights.iter().sum::<u32>().min(LIST_MAX)
+}
+
+/// The panel's height for a list area of `list` pixels (0 for no rows).
+pub fn panel_height(list: u32) -> u32 {
+    let chrome = FIELD_HEIGHT + CHIPS_HEIGHT;
+    if list == 0 {
+        chrome
+    } else {
+        chrome + SEPARATOR_HEIGHT + LIST_PAD_TOP + list + LIST_PAD_BOTTOM
+    }
+}
+
+/// The layer surface's height: the panel and its shadow border.
+pub fn surface_height(panel: u32) -> u32 {
+    panel + 2 * SHADOW_PAD
+}
+
+/// The first line to draw so that lines `first..=last` are fully inside
+/// `avail` pixels, moving `top` as little as possible.
+pub fn keep_visible(heights: &[u32], top: usize, first: usize, last: usize, avail: u32) -> usize {
+    if first < top {
+        return first;
+    }
+    let mut top = top;
+    while top < first && heights[top..=last].iter().sum::<u32>() > avail {
+        top += 1;
+    }
+    top
+}
+
+/// The line of `entries` holding results row `row`.
+pub fn entry_of_row(entries: &[Entry], row: usize) -> Option<usize> {
+    entries.iter().position(|e| *e == Entry::Row(row))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::ProviderId;
+
+    fn item(kind: Kind, title: &str) -> Item {
+        Item {
+            provider: ProviderId::Web,
+            key: title.to_string(),
+            title: title.to_string(),
+            subtitle: None,
+            icon: None,
+            score: 0,
+            kind,
+        }
+    }
+
+    fn titles(items: &[Item]) -> Vec<&str> {
+        items.iter().map(|i| i.title.as_str()).collect()
+    }
+
+    #[test]
+    fn groups_follow_their_best_row_and_keep_rank_order_inside() {
+        let ranked = vec![
+            item(Kind::App, "a1"),
+            item(Kind::File, "f1"),
+            item(Kind::App, "a2"),
+            item(Kind::Ask, "ask"),
+            item(Kind::File, "f2"),
+            item(Kind::Web, "web"),
+        ];
+        let grouped = group(ranked);
+        assert_eq!(titles(&grouped), ["a1", "a2", "f1", "f2", "ask", "web"]);
+    }
+
+    #[test]
+    fn ask_and_web_share_one_group_placed_by_the_better_of_the_two() {
+        let grouped = group(vec![
+            item(Kind::Clip, "c"),
+            item(Kind::Web, "web"),
+            item(Kind::App, "a"),
+            item(Kind::Ask, "ask"),
+        ]);
+        assert_eq!(titles(&grouped), ["c", "web", "ask", "a"]);
+    }
+
+    #[test]
+    fn answers_get_no_header_and_stay_first() {
+        let grouped = group(vec![item(Kind::Answer, "8 km"), item(Kind::Web, "web")]);
+        let lines = entries(&grouped);
+        assert_eq!(
+            lines,
+            [Entry::Row(0), Entry::Header(Section::Web), Entry::Row(1)]
+        );
+    }
+
+    #[test]
+    fn a_header_comes_before_each_new_section() {
+        let rows = vec![
+            item(Kind::App, "a1"),
+            item(Kind::App, "a2"),
+            item(Kind::Contact, "p"),
+            item(Kind::Event, "e"),
+        ];
+        assert_eq!(
+            entries(&rows),
+            [
+                Entry::Header(Section::Apps),
+                Entry::Row(0),
+                Entry::Row(1),
+                Entry::Header(Section::People),
+                Entry::Row(2),
+                Entry::Header(Section::Events),
+                Entry::Row(3),
+            ]
+        );
+    }
+
+    #[test]
+    fn enter_hints_name_what_enter_does() {
+        let hint = |k| enter_hint(&item(k, "x"));
+        assert_eq!(hint(Kind::App), Some("Open"));
+        assert_eq!(hint(Kind::File), Some("Open"));
+        assert_eq!(hint(Kind::Answer), Some("Copy"));
+        assert_eq!(hint(Kind::Clip), Some("Copy"));
+        assert_eq!(hint(Kind::Window), Some("Switch"));
+        assert_eq!(hint(Kind::Action), Some("Run"));
+        assert_eq!(hint(Kind::Web), Some("Search"));
+        assert_eq!(hint(Kind::Ask), Some("Ask"));
+    }
+
+    #[test]
+    fn rows_enter_does_nothing_on_have_no_hint_but_the_sign_in_row_does() {
+        let mut super_hint = item(Kind::Action, "Super");
+        super_hint.key = "hint:super".to_string();
+        assert_eq!(enter_hint(&super_hint), None);
+        let mut sign_in = item(Kind::Action, "Sign in");
+        sign_in.key = crate::accounts::SIGN_IN_KEY.to_string();
+        assert_eq!(enter_hint(&sign_in), Some("Run"));
+    }
+
+    #[test]
+    fn panel_height_follows_the_list_up_to_the_cap() {
+        // No rows: field and chips only.
+        assert_eq!(panel_height(0), 100);
+        // Three rows: chrome 100 + separator 1 + pads 6 + 8 + rows 144.
+        assert_eq!(panel_height(list_height(&[48, 48, 48])), 259);
+        // Many rows stop at the cap.
+        assert_eq!(list_height(&[48; 30]), 416);
+        assert_eq!(panel_height(416), 531);
+        assert_eq!(surface_height(259), 339);
+    }
+
+    #[test]
+    fn scrolling_keeps_the_target_lines_in_view() {
+        let h = [28, 48, 48, 48, 28, 48, 48];
+        // Lines 0..=3 are 172 px and fit exactly: stays put.
+        assert_eq!(keep_visible(&h, 0, 3, 3, 172), 0);
+        // One pixel less and line 0 scrolls away.
+        assert_eq!(keep_visible(&h, 0, 3, 3, 171), 1);
+        // Line 6 needs lines 4..=6 (124 px) to fit in 150.
+        assert_eq!(keep_visible(&h, 0, 6, 6, 150), 4);
+        // Moving up past the top pulls the top back.
+        assert_eq!(keep_visible(&h, 5, 4, 4, 150), 4);
+        // A header (4) and its row (5) must both be in view with row 6 below.
+        assert_eq!(keep_visible(&h, 0, 4, 5, 76), 4);
+    }
+}

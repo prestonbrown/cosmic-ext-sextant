@@ -15,10 +15,12 @@ mod frecency;
 mod fuzzy;
 mod history;
 mod ipc;
+mod layout;
 mod providers;
 mod settings;
 mod store;
 mod superkey;
+mod view;
 
 use std::io::Write;
 use std::os::unix::net::UnixStream;

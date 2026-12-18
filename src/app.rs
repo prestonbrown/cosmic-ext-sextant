@@ -18,14 +18,14 @@ use crate::engine::{Engine, Mode};
 use crate::frecency::Frecency;
 use crate::history::History;
 use crate::ipc::{self, Command, log, now_us};
+use crate::layout::{self, Entry};
 use crate::providers::files::Files;
 use crate::providers::{Item, Kind, Outcome, Provider, ProviderId, apps::Apps};
+use crate::view;
 
 pub const APP_ID: &str = "io.github.prestonbrown.cosmic-ext-sextant";
-const WIDTH: u32 = 760;
-const HEIGHT: u32 = 480;
-/// Result rows drawn at once; the list scrolls past them.
-const VISIBLE_ROWS: usize = 8;
+/// Where the panel's top edge sits below the top of the screen.
+const PANEL_TOP: i32 = 140;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -109,6 +109,10 @@ pub struct Sextant {
     file_search: u64,
     /// The client's send time for the show in progress, until its first frame.
     pending_show: Option<u128>,
+    /// The first list line drawn; the list scrolls to keep the selection in view.
+    list_top: usize,
+    /// The shown surface's height, so it is resized only when the content changes.
+    surface_height: u32,
     /// `SEXTANT_TRACE=1`: log each applied keystroke, for the speed gate. Off by
     /// default so queries never reach a log file.
     trace: bool,
@@ -147,16 +151,22 @@ impl Sextant {
         {
             self.results.insert(0, crate::accounts::sign_in_row(&stuck));
         }
+        self.results = layout::group(std::mem::take(&mut self.results));
+        self.list_top = 0;
+        self.surface_height = self.wanted_surface_height();
         layer_surface::get_layer_surface(SctkLayerSurfaceSettings {
             id,
             layer: Layer::Overlay,
             keyboard_interactivity: KeyboardInteractivity::Exclusive,
             input_zone: None,
-            anchor: Anchor::empty(),
+            anchor: Anchor::TOP,
             output: IcedOutput::Active,
             namespace: APP_ID.to_string(),
-            margin: IcedMargin::default(),
-            size: Some((Some(WIDTH), Some(HEIGHT))),
+            margin: IcedMargin {
+                top: PANEL_TOP - layout::SHADOW_PAD as i32,
+                ..IcedMargin::default()
+            },
+            size: Some((Some(surface_width()), Some(self.surface_height))),
             exclusive_zone: 0,
             size_limits: Limits::NONE,
         })
@@ -164,8 +174,17 @@ impl Sextant {
 
     /// Runs the current query: instant rows now, file rows when the worker answers.
     fn refresh(&mut self) -> Task<Message> {
-        self.results = self.engine.search(&self.query, self.mode, now_secs());
-        self.selected = default_selection(&self.results);
+        let ranked = self.engine.search(&self.query, self.mode, now_secs());
+        // The row Enter acts on is chosen from the ranking, then found again
+        // among the grouped rows.
+        let default = ranked
+            .get(default_selection(&ranked))
+            .map(|i| i.key.clone());
+        self.results = layout::group(ranked);
+        self.selected = default
+            .and_then(|k| self.results.iter().position(|i| i.key == k))
+            .unwrap_or(0);
+        self.list_top = 0;
         self.file_search += 1;
         let n = self.file_search;
         let slow = self.slow_answers.clone();
@@ -337,6 +356,8 @@ impl Application for Sextant {
             ai_task: None,
             file_search: 0,
             pending_show: None,
+            list_top: 0,
+            surface_height: 0,
             trace,
         };
         app.apply_config(config);
@@ -363,6 +384,25 @@ impl Application for Sextant {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        Task::batch([task, self.fit_surface()])
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        self.subscriptions()
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        widget::text("").into()
+    }
+
+    fn view_window(&self, id: window::Id) -> Element<'_, Message> {
+        self.window_view(id)
+    }
+}
+
+impl Sextant {
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Control(Command::Show { sent_us }) => self.show(sent_us),
             Message::Control(Command::Toggle { sent_us }) => {
@@ -503,6 +543,7 @@ impl Application for Sextant {
                 // Keep the selection on the row it was on; late rows may land above it.
                 let key = self.results.get(self.selected).map(|i| i.key.clone());
                 self.engine.merge(&mut self.results, items, now_secs());
+                self.results = layout::group(std::mem::take(&mut self.results));
                 self.selected = key
                     .and_then(|k| self.results.iter().position(|i| i.key == k))
                     .unwrap_or(0);
@@ -516,7 +557,7 @@ impl Application for Sextant {
                     .filter(|i| i.kind == Kind::File)
                 else {
                     if matches!(message, Message::Reveal) {
-                        return self.update(Message::Activate);
+                        return self.handle(Message::Activate);
                     }
                     return Task::none();
                 };
@@ -561,7 +602,7 @@ impl Application for Sextant {
         }
     }
 
-    fn subscription(&self) -> Subscription<Message> {
+    fn subscriptions(&self) -> Subscription<Message> {
         let mut subs = vec![
             control_socket(),
             self.core()
@@ -577,66 +618,100 @@ impl Application for Sextant {
         Subscription::batch(subs)
     }
 
-    fn view(&self) -> Element<'_, Message> {
-        widget::text("").into()
+    /// The surface's height for what is listed now.
+    fn wanted_surface_height(&self) -> u32 {
+        let list = if self.ai.is_some() {
+            layout::AI_LIST_HEIGHT
+        } else {
+            let (_, heights) = self.lines();
+            layout::list_height(&heights)
+        };
+        layout::surface_height(layout::panel_height(list))
     }
 
-    fn view_window(&self, id: window::Id) -> Element<'_, Message> {
+    /// The list's lines and their heights.
+    fn lines(&self) -> (Vec<Entry>, Vec<u32>) {
+        let entries = layout::entries(&self.results);
+        let heights = entries
+            .iter()
+            .map(|e| layout::entry_height(&self.results, *e))
+            .collect();
+        (entries, heights)
+    }
+
+    /// After a change: scroll the list to the selection and resize the
+    /// surface if the content's height changed.
+    fn fit_surface(&mut self) -> Task<Message> {
+        let Some(id) = self.surface else {
+            return Task::none();
+        };
+        if self.ai.is_none() && !self.results.is_empty() {
+            let (entries, heights) = self.lines();
+            let selected = self.selected.min(self.results.len() - 1);
+            if let Some(row) = layout::entry_of_row(&entries, selected) {
+                // A section's first row scrolls its header into view too.
+                let first = match row.checked_sub(1).map(|h| entries[h]) {
+                    Some(Entry::Header(_)) => row - 1,
+                    _ => row,
+                };
+                let avail = layout::list_height(&heights);
+                self.list_top = layout::keep_visible(&heights, self.list_top, first, row, avail);
+            }
+        } else {
+            self.list_top = 0;
+        }
+        let wanted = self.wanted_surface_height();
+        if wanted == self.surface_height {
+            return Task::none();
+        }
+        self.surface_height = wanted;
+        layer_surface::set_size(id, Some(surface_width()), Some(wanted))
+    }
+
+    fn window_view(&self, id: window::Id) -> Element<'_, Message> {
         if id == self.anchor {
             return widget::Space::new().into();
         }
+        let pal = view::Palette::current();
         let input = text_input::search_input("Search apps, files, answers…", &self.query)
             .id(search_id())
+            .style(cosmic::theme::TextInput::Inline)
+            .size(view::field_text_size())
             // Enter is read from the key event (key_message), which knows
             // whether Ctrl was held at that moment.
             .on_input(Message::Query);
-        if let Some(ai) = &self.ai {
-            return widget::container(
-                widget::Column::new()
-                    .spacing(8)
-                    .push(input)
-                    .push(ai_panel(ai)),
-            )
-            .padding(12)
-            .width(Length::Fill)
+        let mut body = widget::Column::new()
             .height(Length::Fill)
-            .class(cosmic::style::Container::Background)
-            .into();
+            .push(view::field(input));
+        if let Some(ai) = &self.ai {
+            let height = layout::panel_height(layout::AI_LIST_HEIGHT);
+            body = body.push(view::separator(pal)).push(
+                widget::container(ai_panel(ai))
+                    .padding([layout::LIST_PAD_TOP as u16, 16])
+                    .height(Length::Fill),
+            );
+            return view::panel(pal, height, body);
         }
-        let first = self.selected.saturating_sub(VISIBLE_ROWS - 1);
-        let mut list = widget::Column::new().spacing(2);
-        for (i, item) in self
-            .results
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take(VISIBLE_ROWS)
-        {
-            list = list.push(row(item, i == self.selected));
+        let (entries, heights) = self.lines();
+        let list = layout::list_height(&heights);
+        body = body.push(view::chips(pal, self.mode));
+        if list > 0 {
+            body = body.push(view::separator(pal)).push(view::list(
+                pal,
+                &self.results,
+                &entries,
+                self.list_top,
+                list,
+                self.selected,
+                &self.query,
+            ));
         }
-        let mut modes = widget::Row::new().spacing(6);
-        for (n, m) in Mode::BROWSE.into_iter().enumerate() {
-            let label = format!("{}  Ctrl {}", m.label(), n + 1);
-            let b = if self.mode == m {
-                widget::button::suggested(label)
-            } else {
-                widget::button::text(label)
-            };
-            modes = modes.push(b.on_press(Message::SetMode(m)));
-        }
-        widget::container(
-            widget::Column::new()
-                .spacing(8)
-                .push(input)
-                .push(modes)
-                .push(list),
-        )
-        .padding(12)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .class(cosmic::style::Container::Background)
-        .into()
+        view::panel(pal, layout::panel_height(list), body)
     }
+}
+
+fn surface_width() -> u32 {
+    layout::PANEL_WIDTH + 2 * layout::SHADOW_PAD
 }
 
 /// Keys the launcher handles whether or not the search field consumed them.
@@ -648,8 +723,8 @@ fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Opt
         Key::Named(Named::Escape) if modifiers.is_empty() => Some(Message::Escape),
         Key::Named(Named::ArrowDown) => Some(Message::Move(1)),
         Key::Named(Named::ArrowUp) => Some(Message::Move(-1)),
-        Key::Named(Named::PageDown) => Some(Message::Move(VISIBLE_ROWS as i32)),
-        Key::Named(Named::PageUp) => Some(Message::Move(-(VISIBLE_ROWS as i32))),
+        Key::Named(Named::PageDown) => Some(Message::Move(layout::PAGE_ROWS)),
+        Key::Named(Named::PageUp) => Some(Message::Move(-layout::PAGE_ROWS)),
         Key::Character(c) if modifiers.control() && c == "n" => Some(Message::Move(1)),
         Key::Character(c) if modifiers.control() && c == "y" => Some(Message::Preview),
         Key::Named(Named::Enter) if modifiers.control() => Some(Message::Reveal),
@@ -771,31 +846,6 @@ fn ai_panel(ai: &AiAnswer) -> Element<'_, Message> {
         .push(widget::text::caption(format!("Asked: {}", ai.question)))
         .push(widget::scrollable(widget::container(body).padding([4, 10])).height(Length::Fill))
         .push(widget::text::caption(hint))
-        .into()
-}
-
-fn row(item: &Item, selected: bool) -> Element<'_, Message> {
-    let mut line = widget::Row::new()
-        .spacing(12)
-        .align_y(cosmic::iced::Alignment::Center);
-    line = match &item.icon {
-        Some(h) => line.push(widget::icon(h.clone()).size(32)),
-        None => line.push(widget::Space::new().width(32).height(32)),
-    };
-    let mut text = widget::Column::new().push(widget::text::body(item.title.as_str()));
-    if let Some(sub) = &item.subtitle {
-        text = text.push(widget::text::caption(sub.as_str()));
-    }
-    line = line.push(text);
-    let style = if selected {
-        cosmic::style::Container::Primary
-    } else {
-        cosmic::style::Container::Transparent
-    };
-    widget::container(line)
-        .padding([6, 10])
-        .width(Length::Fill)
-        .class(style)
         .into()
 }
 
