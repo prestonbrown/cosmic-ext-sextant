@@ -9,3 +9,4 @@ Icon=io.github.prestonbrown.cosmic-ext-sextant
 Terminal=false
 Categories=Utility;
 StartupNotify=false
+X-COSMIC-Launcher=true
