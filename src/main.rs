@@ -6,6 +6,7 @@
 
 mod ai;
 mod app;
+mod clipboard;
 mod engine;
 mod frecency;
 mod fuzzy;
