@@ -28,8 +28,40 @@ pub const PILL_RADIUS: f32 = 100.0;
 pub const LIST_MAX: u32 = 416;
 /// The AI answer takes the panel's full height.
 pub const AI_LIST_HEIGHT: u32 = LIST_MAX;
-/// Rows one Page key moves.
-pub const PAGE_ROWS: i32 = 8;
+/// Horizontal padding of the search field's row.
+pub const FIELD_PAD_X: u16 = 18;
+/// Padding left and right of the text inside the search input.
+pub const INPUT_PAD_X: u16 = 8;
+pub const SEARCH_GLYPH_SIZE: u16 = 18;
+pub const SEARCH_GLYPH_PAD: u16 = 8;
+/// Gap between mode chips, and between a chip's label and its key.
+pub const CHIP_GAP: u16 = 6;
+pub const CHIP_INNER_GAP: u16 = 4;
+pub const CHIP_PAD_Y: u16 = 3;
+pub const CHIP_PAD_X: u16 = 10;
+pub const CHIPS_PAD_X: u16 = 16;
+/// Space left and right of the list, inside the panel.
+pub const LIST_PAD_X: u16 = 8;
+pub const HEADER_PAD_X: u16 = 12;
+pub const HEADER_PAD_BOTTOM: u16 = 4;
+/// Gap between a row's icon and its text.
+pub const ROW_GAP: u16 = 12;
+pub const ROW_PAD_LEFT: u16 = 9;
+pub const ROW_PAD_RIGHT: u16 = 12;
+pub const CARD_PAD_X: u16 = 20;
+pub const CARD_PAD_Y: u16 = 14;
+/// Space above and below the card inside its fixed height.
+pub const CARD_MARGIN_Y: u16 = 4;
+pub const CARD_LINE_GAP: u16 = 2;
+/// The answer card's corner radius, a little inside the panel's.
+pub const CARD_RADIUS: f32 = PANEL_RADIUS - 2.0;
+/// Horizontal padding of the AI answer panel.
+pub const AI_PAD_X: u16 = 16;
+/// The answer value's size, and the smallest it shrinks to.
+pub const ANSWER_SIZE: f32 = 34.0;
+pub const ANSWER_SIZE_MIN: f32 = 14.0;
+/// Characters of the answer value that fit the card at `ANSWER_SIZE`.
+pub const ANSWER_FIT_CHARS: usize = 34;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -103,6 +135,23 @@ pub fn enter_hint(item: &Item) -> Option<&'static str> {
     })
 }
 
+/// Text size for an answer value of `chars` characters: full size while it
+/// fits the card's width, smaller for longer values, never below the minimum.
+pub fn answer_size(chars: usize) -> f32 {
+    if chars <= ANSWER_FIT_CHARS {
+        return ANSWER_SIZE;
+    }
+    (ANSWER_SIZE * ANSWER_FIT_CHARS as f32 / chars as f32).max(ANSWER_SIZE_MIN)
+}
+
+/// The subtitle of a Web or Ask row. An Ask row says nothing has been sent.
+pub fn web_subtitle(kind: Kind, quoted: &str) -> String {
+    match kind {
+        Kind::Ask => format!("{quoted} · sent only when you press Enter"),
+        _ => quoted.to_string(),
+    }
+}
+
 /// A Web or Ask row's title split into a short title and the quoted query:
 /// `Search Google for “fire”` becomes `Search Google` and `“fire”`.
 pub fn short_web(title: &str) -> Option<(&str, &str)> {
@@ -116,10 +165,13 @@ pub fn short_web(title: &str) -> Option<(&str, &str)> {
     (!head.is_empty()).then(|| (head, &title[at..]))
 }
 
-/// Where a conversion's question ends: " in " or " to ".
+/// Where a conversion's question ends: " in ", " to " or " as ".
 fn connector(query: &str) -> Option<usize> {
     let lower = query.to_ascii_lowercase();
-    [" in ", " to "].iter().filter_map(|c| lower.find(c)).min()
+    [" in ", " to ", " as "]
+        .iter()
+        .filter_map(|c| lower.find(c))
+        .min()
 }
 
 /// The line above an answer's value: the question's left side, as in
@@ -175,6 +227,23 @@ pub fn entry_height(items: &[Item], entry: Entry) -> u32 {
 /// Height of the list area: all the lines, up to [`LIST_MAX`].
 pub fn list_height(heights: &[u32]) -> u32 {
     heights.iter().sum::<u32>().min(LIST_MAX)
+}
+
+/// How many rows (not headers) are drawn whole from line `top` within `avail`
+/// pixels; at least one, so a page key always moves.
+pub fn rows_in_view(entries: &[Entry], heights: &[u32], top: usize, avail: u32) -> usize {
+    let mut used = 0;
+    let mut rows = 0;
+    for (entry, h) in entries.iter().zip(heights).skip(top) {
+        if used + h > avail {
+            break;
+        }
+        used += h;
+        if matches!(entry, Entry::Row(_)) {
+            rows += 1;
+        }
+    }
+    rows.max(1)
 }
 
 /// The panel's height for a list area of `list` pixels (0 for no rows).
@@ -303,12 +372,59 @@ mod tests {
     }
 
     #[test]
+    fn a_page_is_the_rows_that_fit_without_the_headers() {
+        let entries = [
+            Entry::Header(Section::Apps),
+            Entry::Row(0),
+            Entry::Row(1),
+            Entry::Header(Section::Files),
+            Entry::Row(2),
+            Entry::Row(3),
+        ];
+        let heights = [
+            HEADER_HEIGHT,
+            ROW_HEIGHT,
+            ROW_HEIGHT,
+            HEADER_HEIGHT,
+            ROW_HEIGHT,
+            ROW_HEIGHT,
+        ];
+        let all = heights.iter().sum();
+        assert_eq!(rows_in_view(&entries, &heights, 0, all), 4);
+        assert_eq!(
+            rows_in_view(&entries, &heights, 0, HEADER_HEIGHT + 2 * ROW_HEIGHT),
+            2
+        );
+        assert_eq!(rows_in_view(&entries, &heights, 0, 5), 1);
+    }
+
+    #[test]
+    fn long_answers_shrink_to_fit_the_card() {
+        assert_eq!(answer_size(5), ANSWER_SIZE);
+        assert_eq!(answer_size(ANSWER_FIT_CHARS), ANSWER_SIZE);
+        assert!(answer_size(61) < ANSWER_SIZE);
+        assert!(answer_size(61) >= ANSWER_SIZE_MIN);
+        assert_eq!(answer_size(10_000), ANSWER_SIZE_MIN);
+    }
+
+    #[test]
+    fn an_ask_row_says_nothing_is_sent_yet() {
+        assert_eq!(
+            web_subtitle(Kind::Ask, "“tips”"),
+            "“tips” · sent only when you press Enter"
+        );
+        assert_eq!(web_subtitle(Kind::Web, "“tips”"), "“tips”");
+    }
+
+    #[test]
     fn the_question_lead_is_the_left_side_of_a_conversion() {
         assert_eq!(question_lead("5 miles in km"), "5 miles =");
         assert_eq!(question_lead("100 USD TO eur"), "100 USD =");
         assert_eq!(question_lead(" 12*34 "), "12*34 =");
         assert_eq!(answer_label("5 miles in km"), "Unit conversion");
         assert_eq!(answer_label("12*34"), "Calculation");
+        assert_eq!(question_lead("5 miles as km"), "5 miles =");
+        assert_eq!(answer_label("5 miles as km"), "Unit conversion");
     }
 
     #[test]
@@ -338,10 +454,11 @@ mod tests {
     fn panel_height_follows_the_list_up_to_the_cap() {
         // No rows: field and chips only.
         assert_eq!(panel_height(0), 100);
-        // Three rows: chrome 100 + separator 1 + pads 6 + 8 + rows 144.
-        assert_eq!(panel_height(list_height(&[48, 48, 48])), 259);
+        // Three rows: chrome 100 + separator 1 + pads 6 + 8 + three rows.
+        let rows = 3 * ROW_HEIGHT;
+        assert_eq!(panel_height(list_height(&[ROW_HEIGHT; 3])), 115 + rows);
         // Many rows stop at the cap.
-        assert_eq!(list_height(&[48; 30]), 416);
+        assert_eq!(list_height(&[ROW_HEIGHT; 30]), 416);
         assert_eq!(panel_height(416), 531);
         assert_eq!(surface_height(259), 339);
     }

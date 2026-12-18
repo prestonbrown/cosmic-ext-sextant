@@ -4,6 +4,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
+use cosmic::iced::advanced::text::{Ellipsize, EllipsizeHeightLimit, Wrapping};
 use cosmic::iced::{Alignment, Background, Color, Gradient, Length, Padding, border, gradient};
 use cosmic::widget::{self, container};
 use cosmic::{Element, Theme};
@@ -13,7 +14,7 @@ use crate::engine::Mode;
 use crate::layout::{self, Entry};
 use crate::providers::{Item, Kind};
 
-/// Alpha of the accent behind the selected row, the active chip and the answer card.
+/// Alpha of the accent behind the selected row and the answer card.
 const ACCENT_SOFT_ALPHA: f32 = 0.16;
 const ACCENT_BORDER_ALPHA: f32 = 0.35;
 /// Alpha of the text color for secondary and tertiary text.
@@ -32,11 +33,10 @@ const SELECTION_BAR_INSET: f32 = 8.0;
 const ICON_SIZE: u16 = 32;
 const SMALL_ICON_SIZE: u16 = 24;
 const FIELD_TEXT_SIZE: f32 = 20.0;
-const ANSWER_TEXT_SIZE: f32 = 34.0;
 const HEADER_TEXT_SIZE: f32 = 11.0;
 const CHIP_ACTIVE_ALPHA: f32 = 0.18;
 
-/// The theme's colors and corner radii, read once per frame.
+/// The theme's colors and Sextant's own corner radii, read once per frame.
 #[derive(Clone, Copy)]
 pub struct Palette {
     accent: Color,
@@ -76,7 +76,7 @@ impl Palette {
             background: c.bg_color().into(),
             chip: c.primary(false).base.into(),
             radius_panel: [layout::PANEL_RADIUS; 4],
-            radius_card: [layout::PANEL_RADIUS - 2.0; 4],
+            radius_card: [layout::CARD_RADIUS; 4],
             radius_row: [layout::ROW_RADIUS; 4],
         }
     }
@@ -125,7 +125,8 @@ pub fn panel<'a>(
         .height(Length::Fixed(height as f32))
         .class(fill(pal.line, pal.radius_panel));
     // Under the rounded corners the shadow continues: four small squares
-    // beneath the panel, rather than a fill of its whole area.
+    // beneath the panel. A fill of the panel's whole area would repaint all of
+    // it every frame.
     let corner_size = layout::PANEL_RADIUS;
     let square = || {
         widget::container(widget::Space::new())
@@ -237,7 +238,7 @@ fn shadow_corner<'a>(rows: &[usize], columns: &[usize]) -> Element<'a, Message> 
 /// The search field's row.
 pub fn field<'a>(input: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     widget::container(input)
-        .padding([0, 18])
+        .padding([0, layout::FIELD_PAD_X])
         .width(Length::Fill)
         .height(Length::Fixed(layout::FIELD_HEIGHT as f32))
         .align_y(Alignment::Center)
@@ -270,15 +271,17 @@ pub fn field_style(pal: Palette) -> cosmic::theme::TextInput {
 
 /// The magnifier before the search text, in the muted color.
 pub fn search_glyph<'a>(pal: Palette) -> Element<'a, Message> {
-    widget::container(widget::icon::from_name("system-search-symbolic").size(18))
-        .padding(8)
-        .class(cosmic::style::Container::custom(move |_: &Theme| {
-            container::Style {
-                icon_color: Some(pal.muted),
-                ..container::Style::default()
-            }
-        }))
-        .into()
+    widget::container(
+        widget::icon::from_name("system-search-symbolic").size(layout::SEARCH_GLYPH_SIZE),
+    )
+    .padding(layout::SEARCH_GLYPH_PAD)
+    .class(cosmic::style::Container::custom(move |_: &Theme| {
+        container::Style {
+            icon_color: Some(pal.muted),
+            ..container::Style::default()
+        }
+    }))
+    .into()
 }
 
 pub fn field_text_size() -> f32 {
@@ -296,26 +299,30 @@ pub fn separator<'a>(pal: Palette) -> Element<'a, Message> {
 
 /// The mode chips: All, then one per browse mode with its Ctrl key.
 pub fn chips<'a>(pal: Palette, active: Mode) -> Element<'a, Message> {
-    let mut row = widget::Row::new().spacing(6).align_y(Alignment::Center);
+    let mut row = widget::Row::new()
+        .spacing(layout::CHIP_GAP)
+        .align_y(Alignment::Center);
     for (n, mode) in std::iter::once(Mode::All).chain(Mode::BROWSE).enumerate() {
         let on = mode == active;
         let label = if on { pal.accent } else { pal.muted };
         let mut content = widget::Row::new()
-            .spacing(4)
+            .spacing(layout::CHIP_INNER_GAP)
             .align_y(Alignment::Center)
             .push(widget::text::caption(mode.label()).class(text_color(label)));
         if n > 0 {
             content =
                 content.push(widget::text::caption(format!("⌃{n}")).class(text_color(pal.faint)));
         }
-        let chip = widget::container(content).padding([3, 10]).class(fill(
-            if on { pal.chip_active } else { pal.chip },
-            [layout::PILL_RADIUS; 4],
-        ));
+        let chip = widget::container(content)
+            .padding([layout::CHIP_PAD_Y, layout::CHIP_PAD_X])
+            .class(fill(
+                if on { pal.chip_active } else { pal.chip },
+                [layout::PILL_RADIUS; 4],
+            ));
         row = row.push(widget::mouse_area(chip).on_press(Message::SetMode(mode)));
     }
     widget::container(row)
-        .padding([0, 16])
+        .padding([0, layout::CHIPS_PAD_X])
         .width(Length::Fill)
         .height(Length::Fixed(layout::CHIPS_HEIGHT as f32))
         .align_y(Alignment::Start)
@@ -359,8 +366,8 @@ pub fn list<'a>(
     .padding(Padding {
         top: layout::LIST_PAD_TOP as f32,
         bottom: layout::LIST_PAD_BOTTOM as f32,
-        left: 8.0,
-        right: 8.0,
+        left: layout::LIST_PAD_X as f32,
+        right: layout::LIST_PAD_X as f32,
     })
     .width(Length::Fill)
     .into()
@@ -372,7 +379,12 @@ fn header<'a>(pal: Palette, label: &str) -> Element<'a, Message> {
             .size(HEADER_TEXT_SIZE)
             .class(text_color(pal.faint)),
     )
-    .padding([0, 12, 4, 12])
+    .padding([
+        0,
+        layout::HEADER_PAD_X,
+        layout::HEADER_PAD_BOTTOM,
+        layout::HEADER_PAD_X,
+    ])
     .width(Length::Fill)
     .height(Length::Fixed(layout::HEADER_HEIGHT as f32))
     .align_y(Alignment::End)
@@ -387,27 +399,36 @@ fn row<'a>(pal: Palette, item: &'a Item, selected: bool) -> Element<'a, Message>
         None => widget::Space::new().width(size).height(size).into(),
     };
     let (title, subtitle) = match layout::short_web(&item.title).filter(|_| small) {
-        Some((name, quoted)) => (name, Some(quoted)),
-        None => (item.title.as_str(), item.subtitle.as_deref()),
+        Some((name, quoted)) => (name, Some(layout::web_subtitle(item.kind, quoted))),
+        None => (item.title.as_str(), item.subtitle.clone()),
     };
-    let mut text = widget::Column::new().push(widget::text::body(title));
+    let mut text = widget::Column::new()
+        .width(Length::Fill)
+        .push(one_line(widget::text::body(title)));
     if let Some(sub) = subtitle {
-        text = text.push(widget::text::caption(sub).class(text_color(pal.muted)));
+        text = text.push(one_line(
+            widget::text::caption(sub).class(text_color(pal.muted)),
+        ));
     }
     let mut line = widget::Row::new()
-        .spacing(12)
+        .spacing(layout::ROW_GAP)
         .align_y(Alignment::Center)
         .push(
             widget::container(icon)
                 .width(Length::Fixed(ICON_SIZE as f32))
                 .align_x(Alignment::Center),
         )
-        .push(text)
-        .push(widget::Space::new().width(Length::Fill));
+        .push(text);
     if selected && let Some(hint) = layout::enter_hint(item) {
         line = line.push(hint_text(pal, hint));
     }
     selectable(pal, line.into(), selected)
+}
+
+/// Text on a single line, cut with an ellipsis at the end of its width.
+fn one_line<'a>(text: widget::Text<'a, Theme>) -> widget::Text<'a, Theme> {
+    text.wrapping(Wrapping::None)
+        .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
 }
 
 fn hint_text<'a>(pal: Palette, hint: &str) -> Element<'a, Message> {
@@ -439,13 +460,14 @@ fn selectable<'a>(
         .push(bar)
         .push(
             widget::container(content)
-                .padding([0, 12, 0, 9])
+                .padding([0, layout::ROW_PAD_RIGHT, 0, layout::ROW_PAD_LEFT])
                 .width(Length::Fill),
         );
     widget::container(inner)
         .width(Length::Fill)
         .height(Length::Fixed(layout::ROW_HEIGHT as f32))
         .align_y(Alignment::Center)
+        .clip(true)
         .class(fill(
             if selected {
                 pal.accent_soft
@@ -471,18 +493,21 @@ fn card<'a>(pal: Palette, item: &'a Item, query: &'a str, selected: bool) -> Ele
         footer = footer.push(hint_text(pal, hint));
     }
     let content = widget::Column::new()
-        .spacing(2)
-        .push(widget::text::caption(layout::question_lead(query)).class(text_color(pal.muted)))
-        .push(
+        .spacing(layout::CARD_LINE_GAP)
+        .push(one_line(
+            widget::text::caption(layout::question_lead(query)).class(text_color(pal.muted)),
+        ))
+        .push(one_line(
             widget::text(item.title.as_str())
-                .size(ANSWER_TEXT_SIZE)
+                .size(layout::answer_size(item.title.chars().count()))
                 .font(cosmic::font::semibold()),
-        )
+        ))
         .push(footer);
     let inner = widget::container(content)
-        .padding([14, 20])
+        .padding([layout::CARD_PAD_Y, layout::CARD_PAD_X])
         .width(Length::Fill)
         .height(Length::Fill)
+        .align_y(Alignment::Center)
         .class(cosmic::style::Container::custom(move |_: &Theme| {
             container::Style {
                 background: Some(pal.accent_soft.into()),
@@ -493,8 +518,9 @@ fn card<'a>(pal: Palette, item: &'a Item, query: &'a str, selected: bool) -> Ele
             }
         }));
     widget::container(inner)
-        .padding([4, 0])
+        .padding([layout::CARD_MARGIN_Y, 0])
         .width(Length::Fill)
         .height(Length::Fixed(layout::CARD_HEIGHT as f32))
+        .clip(true)
         .into()
 }

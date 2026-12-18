@@ -35,6 +35,8 @@ pub enum Message {
     Query(String),
     /// Up and Down move the selection by one, Page keys by a screen.
     Move(i32),
+    /// A page up (-1) or down (1): as many rows as are in view.
+    Page(i32),
     Activate,
     /// Ctrl-Enter: a file's folder, a contact's address copied; any other row
     /// activates as with Enter.
@@ -507,6 +509,12 @@ impl Sextant {
                 }
                 Task::none()
             }
+            Message::Page(dir) => {
+                let (entries, heights) = self.lines();
+                let avail = layout::list_height(&heights);
+                let rows = layout::rows_in_view(&entries, &heights, self.list_top, avail);
+                self.handle(Message::Move(dir * rows as i32))
+            }
             Message::Activate if self.ai.is_some() => {
                 // Enter on a finished answer copies it.
                 let Some(ai) = self.ai.as_ref().filter(|a| a.done && a.error.is_none()) else {
@@ -546,7 +554,11 @@ impl Sextant {
                 // among the grouped rows.
                 let target = self
                     .results
-                    .get(selection_after_late_rows(&self.results, key.as_deref(), self.moved))
+                    .get(selection_after_late_rows(
+                        &self.results,
+                        key.as_deref(),
+                        self.moved,
+                    ))
                     .map(|i| i.key.clone());
                 self.results = layout::group(std::mem::take(&mut self.results));
                 self.selected = target
@@ -688,7 +700,7 @@ impl Sextant {
         }
         let pal = view::Palette::current();
         let input = text_input::text_input("Search apps, files, answers…", &self.query)
-            .padding([0, 8])
+            .padding([0, layout::INPUT_PAD_X])
             .leading_icon(view::search_glyph(pal))
             .id(search_id())
             .style(view::field_style(pal))
@@ -703,7 +715,7 @@ impl Sextant {
             let height = layout::panel_height(layout::AI_LIST_HEIGHT);
             body = body.push(view::separator(pal)).push(
                 widget::container(ai_panel(ai))
-                    .padding([layout::LIST_PAD_TOP as u16, 16])
+                    .padding([layout::LIST_PAD_TOP as u16, layout::AI_PAD_X])
                     .height(Length::Fill),
             );
             return view::panel(pal, height, body);
@@ -739,8 +751,8 @@ fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Opt
         Key::Named(Named::Escape) if modifiers.is_empty() => Some(Message::Escape),
         Key::Named(Named::ArrowDown) => Some(Message::Move(1)),
         Key::Named(Named::ArrowUp) => Some(Message::Move(-1)),
-        Key::Named(Named::PageDown) => Some(Message::Move(layout::PAGE_ROWS)),
-        Key::Named(Named::PageUp) => Some(Message::Move(-layout::PAGE_ROWS)),
+        Key::Named(Named::PageDown) => Some(Message::Page(1)),
+        Key::Named(Named::PageUp) => Some(Message::Page(-1)),
         Key::Character(c) if modifiers.control() && c == "n" => Some(Message::Move(1)),
         Key::Character(c) if modifiers.control() && c == "y" => Some(Message::Preview),
         Key::Named(Named::Enter) if modifiers.control() => Some(Message::Reveal),
