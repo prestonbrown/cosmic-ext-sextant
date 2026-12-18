@@ -151,9 +151,6 @@ back to back. Show is unchanged; key p95 rises by about 7 ms:
 | 2.0 | 13.5 / 14.3 ms | 20.9 / 28.3 ms | 4.0 ms |
 | 15–18 | 12.6 / 14.9 ms | 21.6 / 29.2 ms | n/a |
 
-The pane's content is not the cost: a build drawing an empty pane measured the same as
-the full one (20.7 ms at load 14), and so did one without the 340 px minimum height.
-
 The cost was the panel's two full-size rounded fills (hairline and background). The
 renderer redraws only damaged regions, but tiny-skia rasterizes a filled shape over its
 whole area and masks the result, so every damaged region redrew about 900 × 535 px twice.
@@ -171,6 +168,11 @@ bands it touches. Back to back, A B C order:
 
 In the instrumented runs, the slowest key frame's draw (p95) went from 16–18 ms to
 8.1–8.6 ms; drawing no panel fill at all gives 4.9–6.0 ms, the floor for this layout.
+
+The merged branch (pane, review fixes and banded panel) against base, `tools/speed-gate.sh`
+back to back: key p95 12.3 ms (load 63) and 12.6 ms (load 40) against base 16.0 ms
+(load 51); show p95 6–7 ms. One run of each failed in a load burst (search itself took
+49 ms), so the gate still reads high load, not the change.
 
 ## Test cases (hand-written expected values)
 
