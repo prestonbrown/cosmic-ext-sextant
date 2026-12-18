@@ -25,7 +25,10 @@ pub struct Prepared {
 
 impl Default for Fuzzy {
     fn default() -> Fuzzy {
-        Fuzzy { matcher: Matcher::new(Config::DEFAULT), buf: Vec::new() }
+        Fuzzy {
+            matcher: Matcher::new(Config::DEFAULT),
+            buf: Vec::new(),
+        }
     }
 }
 
@@ -38,13 +41,21 @@ impl Fuzzy {
         }
         let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
         // The query matched against itself is the best score possible.
-        let perfect = pattern.score(Utf32Str::new(query, &mut self.buf), &mut self.matcher).unwrap_or(0);
-        Some(Prepared { pattern, lower: query.to_lowercase(), floor: perfect * FLOOR_PERCENT / 100 })
+        let perfect = pattern
+            .score(Utf32Str::new(query, &mut self.buf), &mut self.matcher)
+            .unwrap_or(0);
+        Some(Prepared {
+            pattern,
+            lower: query.to_lowercase(),
+            floor: perfect * FLOOR_PERCENT / 100,
+        })
     }
 
     /// The match score of `text`, or None when it doesn't match well enough.
     pub fn score(&mut self, q: &Prepared, text: &str) -> Option<u32> {
-        let s = q.pattern.score(Utf32Str::new(text, &mut self.buf), &mut self.matcher)?;
+        let s = q
+            .pattern
+            .score(Utf32Str::new(text, &mut self.buf), &mut self.matcher)?;
         (s >= q.floor).then_some(s)
     }
 
@@ -52,7 +63,11 @@ impl Fuzzy {
     /// [`PREFIX_BONUS`] when the name starts with the query.
     pub fn name_score(&mut self, q: &Prepared, name: &str) -> Option<u32> {
         let s = self.score(q, name)?;
-        let prefix = if name.to_lowercase().starts_with(&q.lower) { PREFIX_BONUS } else { 0 };
+        let prefix = if name.to_lowercase().starts_with(&q.lower) {
+            PREFIX_BONUS
+        } else {
+            0
+        };
         Some(s * 2 + prefix)
     }
 }

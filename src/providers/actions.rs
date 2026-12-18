@@ -108,32 +108,68 @@ const SYSTEM: &[Action] = &[
 
 /// COSMIC Settings pages: (`cosmic-settings` command, title, extra keywords).
 const SETTINGS_PAGES: &[(&str, &str, &[&str])] = &[
-    ("accessibility", "Accessibility", &["a11y", "screen reader", "contrast"]),
+    (
+        "accessibility",
+        "Accessibility",
+        &["a11y", "screen reader", "contrast"],
+    ),
     ("about", "About", &["version", "hardware", "system info"]),
-    ("appearance", "Appearance", &["theme", "dark", "accent", "font", "icons"]),
+    (
+        "appearance",
+        "Appearance",
+        &["theme", "dark", "accent", "font", "icons"],
+    ),
     ("applications", "Applications", &[]),
     ("bluetooth", "Bluetooth", &["pair", "headphones"]),
     ("date-time", "Date & Time", &["clock", "timezone"]),
-    ("default-apps", "Default Applications", &["browser", "open with"]),
+    (
+        "default-apps",
+        "Default Applications",
+        &["browser", "open with"],
+    ),
     ("desktop", "Desktop", &[]),
-    ("displays", "Displays", &["monitor", "resolution", "scale", "night light"]),
+    (
+        "displays",
+        "Displays",
+        &["monitor", "resolution", "scale", "night light"],
+    ),
     ("dock", "Dock", &[]),
     ("input", "Input Devices", &[]),
-    ("keyboard", "Keyboard", &["shortcuts", "layout", "keybindings"]),
+    (
+        "keyboard",
+        "Keyboard",
+        &["shortcuts", "layout", "keybindings"],
+    ),
     ("mouse", "Mouse", &["pointer", "cursor speed"]),
     ("network", "Network", &["internet", "proxy"]),
     ("os-updates", "OS Updates", &["upgrade", "updates"]),
     ("panel", "Panel", &["top bar", "applets"]),
     ("power", "Power", &["battery", "power profile"]),
-    ("region-language", "Region & Language", &["locale", "language", "formats"]),
-    ("sound", "Sound", &["audio", "volume", "speaker", "microphone"]),
-    ("startup-apps", "Startup Applications", &["autostart", "login items"]),
+    (
+        "region-language",
+        "Region & Language",
+        &["locale", "language", "formats"],
+    ),
+    (
+        "sound",
+        "Sound",
+        &["audio", "volume", "speaker", "microphone"],
+    ),
+    (
+        "startup-apps",
+        "Startup Applications",
+        &["autostart", "login items"],
+    ),
     ("system", "System & Accounts", &[]),
     ("touchpad", "Touchpad", &["trackpad", "gestures"]),
     ("users", "Users", &["accounts", "password"]),
     ("vpn", "VPN", &["wireguard"]),
     ("wallpaper", "Wallpaper", &["background"]),
-    ("window-management", "Window Management", &["tiling", "focus"]),
+    (
+        "window-management",
+        "Window Management",
+        &["tiling", "focus"],
+    ),
     ("wired", "Wired", &["ethernet"]),
     ("wireless", "Wi-Fi", &["wifi", "wireless"]),
     ("workspaces", "Workspaces", &[]),
@@ -149,8 +185,13 @@ impl Actions {
     pub fn new() -> Actions {
         Actions {
             fuzzy: Fuzzy::default(),
-            action_icons: SYSTEM.iter().map(|a| icon::from_name(a.icon).size(32).handle()).collect(),
-            settings_icon: icon::from_name("com.system76.CosmicSettings").size(32).handle(),
+            action_icons: SYSTEM
+                .iter()
+                .map(|a| icon::from_name(a.icon).size(32).handle())
+                .collect(),
+            settings_icon: icon::from_name("com.system76.CosmicSettings")
+                .size(32)
+                .handle(),
         }
     }
 
@@ -169,7 +210,9 @@ impl Provider for Actions {
     }
 
     fn query(&mut self, query: &str) -> Vec<Item> {
-        let Some(q) = self.fuzzy.prepare(query) else { return Vec::new() };
+        let Some(q) = self.fuzzy.prepare(query) else {
+            return Vec::new();
+        };
         let mut items = Vec::new();
         for (i, a) in SYSTEM.iter().enumerate() {
             if let Some(score) = self.score(&q, a.title, a.keywords) {
@@ -208,7 +251,9 @@ impl Provider for Actions {
         }
         let id = item.key.strip_prefix("action:").unwrap_or_default();
         match SYSTEM.iter().find(|a| a.id == id).map(|a| a.run) {
-            Some(Run::Command(argv)) => Outcome::Spawn(argv.iter().map(|s| s.to_string()).collect()),
+            Some(Run::Command(argv)) => {
+                Outcome::Spawn(argv.iter().map(|s| s.to_string()).collect())
+            }
             Some(Run::Toggle(config, version, key)) => {
                 toggle(config, version, key);
                 Outcome::Done
@@ -267,19 +312,56 @@ mod tests {
     #[test]
     fn a_settings_page_opens_cosmic_settings_at_that_page() {
         let mut p = Actions::new();
-        let item = p.query("bluetooth").into_iter().find(|i| i.title == "Bluetooth Settings").unwrap();
-        assert_eq!(p.activate(&item), Outcome::Spawn(vec!["cosmic-settings".into(), "bluetooth".into()]));
+        let item = p
+            .query("bluetooth")
+            .into_iter()
+            .find(|i| i.title == "Bluetooth Settings")
+            .unwrap();
+        assert_eq!(
+            p.activate(&item),
+            Outcome::Spawn(vec!["cosmic-settings".into(), "bluetooth".into()])
+        );
     }
 
     #[test]
     fn every_settings_page_is_one_cosmic_settings_knows() {
         // From `cosmic-settings --help` (COSMIC Epoch 1.12).
         let known = [
-            "accessibility", "accessibility-magnifier", "accessibility-osk", "about", "appearance",
-            "applications", "bluetooth", "date-time", "default-apps", "desktop", "displays", "dock",
-            "dock-applet", "input", "keyboard", "legacy-applications", "mouse", "network", "os-updates",
-            "panel", "panel-applet", "power", "region-language", "sound", "startup-apps", "system", "time",
-            "touchpad", "users", "vpn", "wallpaper", "window-management", "wired", "wireless", "workspaces",
+            "accessibility",
+            "accessibility-magnifier",
+            "accessibility-osk",
+            "about",
+            "appearance",
+            "applications",
+            "bluetooth",
+            "date-time",
+            "default-apps",
+            "desktop",
+            "displays",
+            "dock",
+            "dock-applet",
+            "input",
+            "keyboard",
+            "legacy-applications",
+            "mouse",
+            "network",
+            "os-updates",
+            "panel",
+            "panel-applet",
+            "power",
+            "region-language",
+            "sound",
+            "startup-apps",
+            "system",
+            "time",
+            "touchpad",
+            "users",
+            "vpn",
+            "wallpaper",
+            "window-management",
+            "wired",
+            "wireless",
+            "workspaces",
         ];
         for (page, _, _) in SETTINGS_PAGES {
             assert!(known.contains(page), "{page}");

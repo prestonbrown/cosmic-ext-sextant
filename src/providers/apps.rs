@@ -26,14 +26,23 @@ pub struct App {
 impl App {
     /// None for entries a launcher must not show: hidden, NoDisplay, no Exec, or
     /// limited to other desktops.
-    pub fn from_entry(de: &fde::DesktopEntry, locales: &[String], desktops: &[String]) -> Option<App> {
+    pub fn from_entry(
+        de: &fde::DesktopEntry,
+        locales: &[String],
+        desktops: &[String],
+    ) -> Option<App> {
         if de.hidden() || de.no_display() {
             return None;
         }
         let shown_here = |list: Option<Vec<&str>>| {
-            list.map(|l| l.iter().any(|d| desktops.iter().any(|c| c.eq_ignore_ascii_case(d))))
+            list.map(|l| {
+                l.iter()
+                    .any(|d| desktops.iter().any(|c| c.eq_ignore_ascii_case(d)))
+            })
         };
-        if shown_here(de.only_show_in()) == Some(false) || shown_here(de.not_show_in()) == Some(true) {
+        if shown_here(de.only_show_in()) == Some(false)
+            || shown_here(de.not_show_in()) == Some(true)
+        {
             return None;
         }
         let exec = de.exec()?.to_string();
@@ -45,7 +54,11 @@ impl App {
         for k in de.keywords(locales).unwrap_or_default() {
             aliases.push(k.to_string());
         }
-        if let Some(bin) = exec.split_whitespace().next().and_then(|p| p.rsplit('/').next()) {
+        if let Some(bin) = exec
+            .split_whitespace()
+            .next()
+            .and_then(|p| p.rsplit('/').next())
+        {
             aliases.push(bin.to_string());
         }
         Some(App {
@@ -63,11 +76,17 @@ impl App {
 
 /// Reads every application in `dirs`. An ID found in an earlier directory hides
 /// later ones, so `~/.local/share/applications` overrides the system copy.
-pub fn load(dirs: impl Iterator<Item = PathBuf>, locales: &[String], desktops: &[String]) -> Vec<App> {
+pub fn load(
+    dirs: impl Iterator<Item = PathBuf>,
+    locales: &[String],
+    desktops: &[String],
+) -> Vec<App> {
     let mut seen = HashSet::new();
     let mut apps = Vec::new();
     for path in fde::Iter::new(dirs) {
-        let Ok(de) = fde::DesktopEntry::from_path(path, Some(locales)) else { continue };
+        let Ok(de) = fde::DesktopEntry::from_path(path, Some(locales)) else {
+            continue;
+        };
         if !seen.insert(de.appid.to_string()) {
             continue;
         }
@@ -118,8 +137,15 @@ pub struct Apps {
 
 impl Apps {
     pub fn new(apps: Vec<App>) -> Apps {
-        let icons = apps.iter().map(|a| a.icon.as_deref().map(icon_handle)).collect();
-        Apps { apps, icons, fuzzy: Fuzzy::default() }
+        let icons = apps
+            .iter()
+            .map(|a| a.icon.as_deref().map(icon_handle))
+            .collect();
+        Apps {
+            apps,
+            icons,
+            fuzzy: Fuzzy::default(),
+        }
     }
 
     pub fn from_system() -> Apps {
@@ -157,10 +183,14 @@ impl Provider for Apps {
     }
 
     fn query(&mut self, query: &str) -> Vec<Item> {
-        let Some(q) = self.fuzzy.prepare(query) else { return Vec::new() };
+        let Some(q) = self.fuzzy.prepare(query) else {
+            return Vec::new();
+        };
         let mut items = Vec::new();
         for i in 0..self.apps.len() {
-            let Some(score) = self.score(&q, i) else { continue };
+            let Some(score) = self.score(&q, i) else {
+                continue;
+            };
             let app = &self.apps[i];
             items.push(Item {
                 provider: ProviderId::Apps,
@@ -178,7 +208,11 @@ impl Provider for Apps {
     fn activate(&self, item: &Item) -> Outcome {
         let id = item.key.strip_prefix("app:").unwrap_or(&item.key);
         match self.apps.iter().find(|a| a.id == id) {
-            Some(app) => Outcome::Launch { exec: app.exec.clone(), app_id: app.id.clone(), terminal: app.terminal },
+            Some(app) => Outcome::Launch {
+                exec: app.exec.clone(),
+                app_id: app.id.clone(),
+                terminal: app.terminal,
+            },
             None => Outcome::Nothing,
         }
     }
@@ -190,7 +224,12 @@ mod tests {
 
     fn entry(id: &str, body: &str) -> fde::DesktopEntry {
         let text = format!("[Desktop Entry]\nType=Application\n{body}");
-        fde::DesktopEntry::from_str(PathBuf::from(format!("/x/{id}.desktop")), &text, None::<&[&str]>).unwrap()
+        fde::DesktopEntry::from_str(
+            PathBuf::from(format!("/x/{id}.desktop")),
+            &text,
+            None::<&[&str]>,
+        )
+        .unwrap()
     }
 
     fn app(id: &str, body: &str) -> App {
@@ -200,14 +239,26 @@ mod tests {
     #[test]
     fn same_named_installs_say_where_they_come_from() {
         let mut apps = vec![
-            app("ghostty_ghostty", "Name=Ghostty\nComment=A terminal emulator\nExec=/snap/bin/ghostty --gtk-single-instance=true"),
-            app("com.mitchellh.ghostty", "Name=Ghostty\nComment=A terminal emulator\nExec=/usr/local/bin/ghostty"),
-            app("org.gnome.Calculator", "Name=Calculator\nExec=flatpak run org.gnome.Calculator"),
+            app(
+                "ghostty_ghostty",
+                "Name=Ghostty\nComment=A terminal emulator\nExec=/snap/bin/ghostty --gtk-single-instance=true",
+            ),
+            app(
+                "com.mitchellh.ghostty",
+                "Name=Ghostty\nComment=A terminal emulator\nExec=/usr/local/bin/ghostty",
+            ),
+            app(
+                "org.gnome.Calculator",
+                "Name=Calculator\nExec=flatpak run org.gnome.Calculator",
+            ),
             app("calc", "Name=Calculator\nExec=gnome-calculator"),
             app("ff", "Name=Firefox\nComment=Browser\nExec=firefox"),
         ];
         label_same_names(&mut apps);
-        let comments: Vec<_> = apps.iter().map(|a| a.comment.clone().unwrap_or_default()).collect();
+        let comments: Vec<_> = apps
+            .iter()
+            .map(|a| a.comment.clone().unwrap_or_default())
+            .collect();
         assert_eq!(
             comments,
             vec![
@@ -242,7 +293,10 @@ mod tests {
         let mut p = Apps::new(vec![
             app("fe", "Name=File Explorer\nExec=fe"),
             app("ff", "Name=Firefox\nExec=firefox"),
-            app("fl", "Name=Flameshot\nExec=flameshot\nKeywords=fire;screenshot;"),
+            app(
+                "fl",
+                "Name=Flameshot\nExec=flameshot\nKeywords=fire;screenshot;",
+            ),
         ]);
         assert_eq!(titles(&mut p, "fire")[0], "Firefox");
     }
@@ -253,7 +307,10 @@ mod tests {
             app("ff", "Name=Firefox\nExec=firefox"),
             app("im", "Name=LibreOffice Impress\nExec=libreoffice --impress"),
             app("ob", "Name=Openbox Configuration Manager\nExec=obconf"),
-            app("rm", "Name=Remmina\nExec=remmina\nGenericName=Remote Desktop Client"),
+            app(
+                "rm",
+                "Name=Remmina\nExec=remmina\nGenericName=Remote Desktop Client",
+            ),
             app("fw", "Name=Firmware Manager\nExec=fwm"),
         ]);
         // "Firmware" keeps f-i-r in order and scores like a typo would: it may
@@ -264,7 +321,10 @@ mod tests {
 
     #[test]
     fn a_dropped_letter_still_finds_the_app() {
-        let mut p = Apps::new(vec![app("ff", "Name=Firefox\nExec=firefox"), app("th", "Name=Thunderbird\nExec=thunderbird")]);
+        let mut p = Apps::new(vec![
+            app("ff", "Name=Firefox\nExec=firefox"),
+            app("th", "Name=Thunderbird\nExec=thunderbird"),
+        ]);
         assert_eq!(titles(&mut p, "firfox"), vec!["Firefox"]);
         assert_eq!(titles(&mut p, "thunderbrd"), vec!["Thunderbird"]);
     }
@@ -289,11 +349,18 @@ mod tests {
 
     #[test]
     fn enter_launches_the_entry_exec() {
-        let mut p = Apps::new(vec![app("ff", "Name=Firefox\nExec=firefox %u\nTerminal=false")]);
+        let mut p = Apps::new(vec![app(
+            "ff",
+            "Name=Firefox\nExec=firefox %u\nTerminal=false",
+        )]);
         let item = p.query("firefox").remove(0);
         assert_eq!(
             p.activate(&item),
-            Outcome::Launch { exec: "firefox %u".into(), app_id: "ff".into(), terminal: false }
+            Outcome::Launch {
+                exec: "firefox %u".into(),
+                app_id: "ff".into(),
+                terminal: false
+            }
         );
     }
 
@@ -303,11 +370,21 @@ mod tests {
         let (user, system) = (dir.join("user"), dir.join("system"));
         std::fs::create_dir_all(&user).unwrap();
         std::fs::create_dir_all(&system).unwrap();
-        std::fs::write(user.join("ed.desktop"), "[Desktop Entry]\nType=Application\nName=Mine\nExec=ed\n").unwrap();
-        std::fs::write(system.join("ed.desktop"), "[Desktop Entry]\nType=Application\nName=Theirs\nExec=ed\n").unwrap();
+        std::fs::write(
+            user.join("ed.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Mine\nExec=ed\n",
+        )
+        .unwrap();
+        std::fs::write(
+            system.join("ed.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Theirs\nExec=ed\n",
+        )
+        .unwrap();
         let apps = load([user, system].into_iter(), &[], &[]);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(apps.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), vec!["Mine"]);
+        assert_eq!(
+            apps.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+            vec!["Mine"]
+        );
     }
 }
-

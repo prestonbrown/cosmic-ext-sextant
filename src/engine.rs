@@ -1,7 +1,61 @@
 //! Runs a query through every provider and ranks the merged results.
 
 use crate::frecency::Frecency;
-use crate::providers::{Item, Kind, Outcome, Provider};
+use crate::providers::{Item, Kind, Outcome, Provider, ProviderId};
+
+/// Spotlight's browse modes, Ctrl-1 to Ctrl-4 here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    All,
+    Apps,
+    Files,
+    Actions,
+    Clipboard,
+}
+
+impl Mode {
+    pub const BROWSE: [Mode; 4] = [Mode::Apps, Mode::Files, Mode::Actions, Mode::Clipboard];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::All => "All",
+            Mode::Apps => "Apps",
+            Mode::Files => "Files",
+            Mode::Actions => "Actions",
+            Mode::Clipboard => "Clipboard",
+        }
+    }
+
+    /// The providers a mode searches; None means all of them.
+    fn providers(self) -> Option<&'static [ProviderId]> {
+        match self {
+            Mode::All => None,
+            Mode::Apps => Some(&[ProviderId::Apps, ProviderId::Windows]),
+            Mode::Actions => Some(&[ProviderId::Actions]),
+            // Filled in by the file and clipboard milestones.
+            Mode::Files | Mode::Clipboard => Some(&[]),
+        }
+    }
+}
+
+/// A `kind:` filter at the start of a query ("kind:app fire", also "/app fire"):
+/// the providers it keeps and the rest of the query. None when the query has no
+/// filter or names a kind Sextant doesn't know.
+pub fn parse_kind(query: &str) -> Option<(&'static [ProviderId], &str)> {
+    let q = query.trim_start();
+    let body = q.strip_prefix("kind:").or_else(|| q.strip_prefix('/'))?;
+    let (word, rest) = body.split_once(' ').unwrap_or((body, ""));
+    let kinds: &[ProviderId] = match word.to_ascii_lowercase().as_str() {
+        "app" | "apps" | "application" | "applications" => &[ProviderId::Apps],
+        "window" | "windows" => &[ProviderId::Windows],
+        "action" | "actions" => &[ProviderId::Actions],
+        "settings" | "setting" | "system settings" => &[ProviderId::Actions],
+        "web" => &[ProviderId::Web],
+        _ => return None,
+    };
+    Some((kinds, rest))
+}
 
 /// Rows kept for the list; nobody scrolls past this in a launcher.
 const MAX_RESULTS: usize = 50;
@@ -13,7 +67,10 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(providers: Vec<Box<dyn Provider + Send>>, frecency: Frecency) -> Engine {
-        Engine { providers, frecency }
+        Engine {
+            providers,
+            frecency,
+        }
     }
 
     pub fn add(&mut self, provider: Box<dyn Provider + Send>) {
@@ -21,15 +78,34 @@ impl Engine {
     }
 
     /// Ranked results: a quick answer first when the query is one, then
-    /// everything else by match score plus frecency.
-    pub fn search(&mut self, query: &str, now: u64) -> Vec<Item> {
-        let mut items: Vec<Item> = self.providers.iter_mut().flat_map(|p| p.query(query)).collect();
+    /// everything else by match score plus frecency, and the web search last.
+    pub fn search(&mut self, query: &str, mode: Mode, now: u64) -> Vec<Item> {
+        let (only, query) = match parse_kind(query) {
+            Some((kinds, rest)) => (Some(kinds), rest),
+            None => (mode.providers(), query),
+        };
+        let mut items: Vec<Item> = self
+            .providers
+            .iter_mut()
+            .filter(|p| only.is_none_or(|ids| ids.contains(&p.id())))
+            .flat_map(|p| p.query(query))
+            .collect();
         for item in &mut items {
-            item.score = item.score.saturating_add(self.frecency.boost(&item.key, now));
+            item.score = item
+                .score
+                .saturating_add(self.frecency.boost(&item.key, now));
         }
+        // Answers first, web search last, the rest by score.
+        let tier = |i: &Item| match i.kind {
+            Kind::Answer => 0,
+            Kind::Web => 2,
+            _ => 1,
+        };
         items.sort_by(|a, b| {
-            let answer = |i: &Item| i.kind == Kind::Answer;
-            answer(b).cmp(&answer(a)).then(b.score.cmp(&a.score)).then(a.title.cmp(&b.title))
+            tier(a)
+                .cmp(&tier(b))
+                .then(b.score.cmp(&a.score))
+                .then(a.title.cmp(&b.title))
         });
         items.truncate(MAX_RESULTS);
         items
@@ -83,14 +159,20 @@ mod tests {
     const NOW: u64 = 1_797_566_400;
 
     fn titles(e: &mut Engine, q: &str) -> Vec<String> {
-        e.search(q, NOW).into_iter().map(|i| i.title).collect()
+        e.search(q, Mode::All, NOW)
+            .into_iter()
+            .map(|i| i.title)
+            .collect()
     }
 
     #[test]
     fn an_answer_ranks_above_a_better_scored_match() {
         let mut e = Engine::new(
             vec![
-                Box::new(Fixed(ProviderId::Apps, vec![("Calculator 2", 5000, Kind::App)])),
+                Box::new(Fixed(
+                    ProviderId::Apps,
+                    vec![("Calculator 2", 5000, Kind::App)],
+                )),
                 Box::new(Fixed(ProviderId::Answers, vec![("2", 1, Kind::Answer)])),
             ],
             Frecency::default(),
@@ -101,11 +183,18 @@ mod tests {
     #[test]
     fn picking_an_item_lifts_it_over_an_equal_match() {
         let mut e = Engine::new(
-            vec![Box::new(Fixed(ProviderId::Apps, vec![("Fire A", 100, Kind::App), ("Fire B", 100, Kind::App)]))],
+            vec![Box::new(Fixed(
+                ProviderId::Apps,
+                vec![("Fire A", 100, Kind::App), ("Fire B", 100, Kind::App)],
+            ))],
             Frecency::default(),
         );
         assert_eq!(titles(&mut e, "fire"), vec!["Fire A", "Fire B"]);
-        let b = e.search("fire", NOW).into_iter().find(|i| i.title == "Fire B").unwrap();
+        let b = e
+            .search("fire", Mode::All, NOW)
+            .into_iter()
+            .find(|i| i.title == "Fire B")
+            .unwrap();
         assert_eq!(e.activate(&b, NOW), Outcome::Copy("Fire B".into()));
         assert_eq!(titles(&mut e, "fire"), vec!["Fire B", "Fire A"]);
     }
@@ -114,21 +203,93 @@ mod tests {
     fn frecency_does_not_lift_a_fuzzy_match_over_a_prefix_match() {
         // Apps score a name-prefix match about 1000 above a fuzzy one.
         let mut e = Engine::new(
-            vec![Box::new(Fixed(ProviderId::Apps, vec![("Firefox", 1200, Kind::App), ("Fire-ish", 150, Kind::App)]))],
+            vec![Box::new(Fixed(
+                ProviderId::Apps,
+                vec![("Firefox", 1200, Kind::App), ("Fire-ish", 150, Kind::App)],
+            ))],
             Frecency::default(),
         );
-        let fuzzy = e.search("fire", NOW).into_iter().find(|i| i.title == "Fire-ish").unwrap();
+        let fuzzy = e
+            .search("fire", Mode::All, NOW)
+            .into_iter()
+            .find(|i| i.title == "Fire-ish")
+            .unwrap();
         for _ in 0..100 {
             e.activate(&fuzzy, NOW);
         }
         assert_eq!(titles(&mut e, "fire")[0], "Firefox");
     }
 
+    fn engine() -> Engine {
+        Engine::new(
+            vec![
+                Box::new(Fixed(ProviderId::Apps, vec![("Files", 900, Kind::App)])),
+                Box::new(Fixed(
+                    ProviderId::Actions,
+                    vec![("Files Settings", 950, Kind::Action)],
+                )),
+                Box::new(Fixed(ProviderId::Web, vec![("Files", 0, Kind::Web)])),
+            ],
+            Frecency::default(),
+        )
+    }
+
+    #[test]
+    fn the_web_row_comes_last_and_answers_first() {
+        let mut e = engine();
+        let kinds: Vec<Kind> = e
+            .search("files", Mode::All, NOW)
+            .into_iter()
+            .map(|i| i.kind)
+            .collect();
+        assert_eq!(kinds, vec![Kind::Action, Kind::App, Kind::Web]);
+    }
+
+    #[test]
+    fn a_mode_keeps_only_its_providers() {
+        let mut e = engine();
+        let kinds = |e: &mut Engine, m| {
+            e.search("files", m, NOW)
+                .into_iter()
+                .map(|i| i.kind)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(&mut e, Mode::Apps), vec![Kind::App]);
+        assert_eq!(kinds(&mut e, Mode::Actions), vec![Kind::Action]);
+        assert!(kinds(&mut e, Mode::Clipboard).is_empty());
+    }
+
+    #[test]
+    fn a_kind_filter_narrows_and_is_not_searched_for() {
+        let mut e = engine();
+        let found = e.search("kind:app files", Mode::All, NOW);
+        assert_eq!(
+            found.iter().map(|i| i.kind).collect::<Vec<_>>(),
+            vec![Kind::App]
+        );
+        assert_eq!(
+            e.search("/settings files", Mode::All, NOW)[0].title,
+            "Files Settings"
+        );
+    }
+
+    #[test]
+    fn an_unknown_kind_is_part_of_the_query() {
+        assert!(parse_kind("kind:spaceship x").is_none());
+        assert!(parse_kind("/usr/bin").is_none());
+        assert!(parse_kind("fire").is_none());
+        assert_eq!(parse_kind("kind:app").map(|(_, rest)| rest), Some(""));
+    }
+
     #[test]
     fn results_are_capped() {
-        let many: Vec<(&'static str, u32, Kind)> =
-            (0..80).map(|i| (&*Box::leak(format!("x{i}").into_boxed_str()), i, Kind::App)).collect();
-        let mut e = Engine::new(vec![Box::new(Fixed(ProviderId::Apps, many))], Frecency::default());
-        assert_eq!(e.search("x", NOW).len(), MAX_RESULTS);
+        let many: Vec<(&'static str, u32, Kind)> = (0..80)
+            .map(|i| (&*Box::leak(format!("x{i}").into_boxed_str()), i, Kind::App))
+            .collect();
+        let mut e = Engine::new(
+            vec![Box::new(Fixed(ProviderId::Apps, many))],
+            Frecency::default(),
+        );
+        assert_eq!(e.search("x", Mode::All, NOW).len(), MAX_RESULTS);
     }
 }

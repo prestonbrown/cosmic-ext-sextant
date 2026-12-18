@@ -76,7 +76,9 @@ impl Provider for Answers {
 
 /// The user's zone from `$TZ` or the `/etc/localtime` link; UTC if neither names one.
 pub fn local_zone() -> chrono_tz::Tz {
-    let from_tz = std::env::var("TZ").ok().map(|t| t.trim_start_matches(':').to_string());
+    let from_tz = std::env::var("TZ")
+        .ok()
+        .map(|t| t.trim_start_matches(':').to_string());
     let from_link = std::fs::read_link("/etc/localtime").ok().and_then(|p| {
         let s = p.to_string_lossy().into_owned();
         s.split_once("zoneinfo/").map(|(_, name)| name.to_string())
@@ -91,7 +93,9 @@ pub fn local_zone() -> chrono_tz::Tz {
 fn cache_path() -> PathBuf {
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")
+        });
     cache.join("cosmic-ext-sextant/eurofxref-daily.xml")
 }
 
@@ -102,12 +106,18 @@ pub fn start_rates(slot: RatesSlot) {
         .name("rates".into())
         .spawn(move || {
             let path = cache_path();
-            if let Some(r) = std::fs::read_to_string(&path).ok().and_then(|x| Rates::from_ecb_xml(&x)) {
+            if let Some(r) = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|x| Rates::from_ecb_xml(&x))
+            {
                 log(&format!("cached exchange rates from {}", r.date()));
                 *slot.lock().unwrap() = Some(r);
             }
             loop {
-                let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+                let age = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok());
                 if age.is_none_or(|a| a >= REFRESH) {
                     match fetch() {
                         Ok(xml) => match Rates::from_ecb_xml(&xml) {
@@ -132,6 +142,9 @@ pub fn start_rates(slot: RatesSlot) {
 }
 
 fn fetch() -> Result<String, Box<dyn std::error::Error>> {
-    let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).build().new_agent();
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(20)))
+        .build()
+        .new_agent();
     Ok(agent.get(ECB_URL).call()?.body_mut().read_to_string()?)
 }

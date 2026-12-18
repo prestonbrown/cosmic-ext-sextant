@@ -6,6 +6,7 @@
 pub mod actions;
 pub mod answers;
 pub mod apps;
+pub mod web;
 pub mod windows;
 
 use cosmic::widget::icon;
@@ -16,6 +17,7 @@ pub enum ProviderId {
     Answers,
     Windows,
     Actions,
+    Web,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +26,7 @@ pub enum Kind {
     Answer,
     Window,
     Action,
+    Web,
 }
 
 #[derive(Debug, Clone)]
@@ -41,7 +44,11 @@ pub struct Item {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
-    Launch { exec: String, app_id: String, terminal: bool },
+    Launch {
+        exec: String,
+        app_id: String,
+        terminal: bool,
+    },
     Copy(String),
     /// Starts a program (argv), detached.
     Spawn(Vec<String>),

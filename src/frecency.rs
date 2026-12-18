@@ -30,19 +30,26 @@ impl Frecency {
                 }
             }
         }
-        Frecency { picks, path: Some(path) }
+        Frecency {
+            picks,
+            path: Some(path),
+        }
     }
 
     /// `$XDG_STATE_HOME/cosmic-ext-sextant/picks.tsv`.
     pub fn default_path() -> PathBuf {
         let state = std::env::var_os("XDG_STATE_HOME")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state"));
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
+            });
         state.join("cosmic-ext-sextant/picks.tsv")
     }
 
     pub fn boost(&self, key: &str, now: u64) -> u32 {
-        let Some(&(count, last)) = self.picks.get(key) else { return 0 };
+        let Some(&(count, last)) = self.picks.get(key) else {
+            return 0;
+        };
         let age = now.saturating_sub(last) as f64;
         let weight = f64::from(count) * 0.5f64.powf(age / HALF_LIFE_SECS);
         // Diminishing returns: the tenth pick adds less than the first.
@@ -108,7 +115,8 @@ mod tests {
 
     #[test]
     fn picks_survive_a_reload() {
-        let path = std::env::temp_dir().join(format!("sextant-frecency-{}/picks.tsv", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("sextant-frecency-{}/picks.tsv", std::process::id()));
         let mut f = Frecency::load(path.clone());
         f.record("app:firefox", NOW);
         f.record("app:firefox", NOW);

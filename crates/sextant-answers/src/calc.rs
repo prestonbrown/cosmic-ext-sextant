@@ -39,7 +39,10 @@ impl Rates {
             return None;
         }
         per_eur.insert("EUR".into(), 1.0);
-        Some(Rates { date: date.to_string(), per_eur })
+        Some(Rates {
+            date: date.to_string(),
+            per_eur,
+        })
     }
 
     /// The date the rates are for, e.g. "2026-12-17".
@@ -49,10 +52,15 @@ impl Rates {
 
     /// For tests and a cached copy: (ISO code, units per 1 EUR).
     pub fn from_pairs(date: &str, pairs: &[(&str, f64)]) -> Rates {
-        let mut per_eur: HashMap<String, f64> =
-            pairs.iter().map(|(c, r)| (c.to_ascii_uppercase(), *r)).collect();
+        let mut per_eur: HashMap<String, f64> = pairs
+            .iter()
+            .map(|(c, r)| (c.to_ascii_uppercase(), *r))
+            .collect();
         per_eur.insert("EUR".into(), 1.0);
-        Rates { date: date.to_string(), per_eur }
+        Rates {
+            date: date.to_string(),
+            per_eur,
+        }
     }
 }
 
@@ -137,9 +145,12 @@ impl Calculator {
         let input = self.normalize_currency(trimmed);
         self.rates_used.store(false, Ordering::Relaxed);
         let deadline = Deadline(Instant::now() + EVAL_BUDGET);
-        let result = fend_core::evaluate_with_interrupt(&input, &mut self.context, &deadline).ok()?;
+        let result =
+            fend_core::evaluate_with_interrupt(&input, &mut self.context, &deadline).ok()?;
         let text = result.get_main_result().trim();
-        if text.is_empty() || text.eq_ignore_ascii_case(&input) || text.eq_ignore_ascii_case(trimmed)
+        if text.is_empty()
+            || text.eq_ignore_ascii_case(&input)
+            || text.eq_ignore_ascii_case(trimmed)
         {
             return None;
         }
@@ -308,7 +319,10 @@ mod tests {
         let a = calculator().evaluate("100 usd to eur").unwrap();
         assert_eq!(a.value, "90.9091 EUR");
         assert_eq!(a.detail.as_deref(), Some("Rates from 2026-12-17"));
-        assert_eq!(value("300 krone in euros").as_deref(), Some("40.2145 euros"));
+        assert_eq!(
+            value("300 krone in euros").as_deref(),
+            Some("40.2145 euros")
+        );
         assert_eq!(value("300 DKK in EUR").as_deref(), Some("40.2145 EUR"));
         assert_eq!(value("€50 in usd").as_deref(), Some("55 USD"));
     }
@@ -328,7 +342,18 @@ mod tests {
 
     #[test]
     fn non_math_is_none() {
-        for q in ["firef", "sextant launcher", "2 +", "previewer.rs", "hello", "42", "25 lbs", "pi", "", "   "] {
+        for q in [
+            "firef",
+            "sextant launcher",
+            "2 +",
+            "previewer.rs",
+            "hello",
+            "42",
+            "25 lbs",
+            "pi",
+            "",
+            "   ",
+        ] {
             assert_eq!(value(q), None, "{q:?}");
         }
     }

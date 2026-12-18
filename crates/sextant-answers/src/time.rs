@@ -75,7 +75,9 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     for tz in chrono_tz::TZ_VARIANTS {
         let name = tz.name();
         if let Some(city) = name.rsplit('/').next().filter(|_| name.contains('/')) {
-            places.entry(city.replace('_', " ").to_lowercase()).or_insert(tz);
+            places
+                .entry(city.replace('_', " ").to_lowercase())
+                .or_insert(tz);
         }
     }
     // Country -> first zone listed for it in zone1970.tab.
@@ -113,7 +115,8 @@ pub fn time_answer(query: &str, now: DateTime<Utc>, local: Tz) -> Option<Answer>
     }
     let lower = q.to_lowercase();
     // Cheap rejection before any table work: a time word or a clock-like token.
-    let has_time_word = lower.contains("time") || lower.contains("noon") || lower.contains("midnight");
+    let has_time_word =
+        lower.contains("time") || lower.contains("noon") || lower.contains("midnight");
     if !has_time_word && !lower.bytes().any(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -213,17 +216,27 @@ fn convert_clock(clock: NaiveTime, rest: &[&str], now: DateTime<Utc>, local: Tz)
         Some(i) => {
             let dest = rest[i + 1..].join(" ");
             let source = rest[..i].join(" ");
-            let source = if source.is_empty() { None } else { Some(source) };
+            let source = if source.is_empty() {
+                None
+            } else {
+                Some(source)
+            };
             (source, dest)
         }
         None => (Some(rest.join(" ")), String::new()),
     };
     let source = match source {
         Some(s) => place_for(&s)?,
-        None => Place { zone: Zone::Named(local), label: String::new() },
+        None => Place {
+            zone: Zone::Named(local),
+            label: String::new(),
+        },
     };
     let dest = if dest.is_empty() {
-        Place { zone: Zone::Named(local), label: String::new() }
+        Place {
+            zone: Zone::Named(local),
+            label: String::new(),
+        }
     } else {
         place_for(&dest)?
     };
@@ -246,7 +259,10 @@ fn from_local(zone: Zone, naive: chrono::NaiveDateTime) -> Option<DateTime<Utc>>
             LocalResult::Ambiguous(t, _) => Some(t.with_timezone(&Utc)),
             LocalResult::None => None,
         },
-        Zone::Fixed(off, _) => off.from_local_datetime(&naive).single().map(|t| t.with_timezone(&Utc)),
+        Zone::Fixed(off, _) => off
+            .from_local_datetime(&naive)
+            .single()
+            .map(|t| t.with_timezone(&Utc)),
     }
 }
 
@@ -255,20 +271,31 @@ fn place_for(name: &str) -> Option<Place> {
     let name = name.trim().replace(['_', '-'], " ");
     if let Some((abbr, minutes)) = FIXED.iter().find(|(a, _)| *a == name) {
         let offset = FixedOffset::east_opt(minutes * 60)?;
-        return Some(Place { zone: Zone::Fixed(offset, abbr), label: String::new() });
+        return Some(Place {
+            zone: Zone::Fixed(offset, abbr),
+            label: String::new(),
+        });
     }
     if let Some((_, tz)) = FLOATING.iter().find(|(a, _)| *a == name) {
-        return Some(Place { zone: Zone::Named(*tz), label: name.to_uppercase() });
+        return Some(Place {
+            zone: Zone::Named(*tz),
+            label: name.to_uppercase(),
+        });
     }
     let tz = TABLES.places.get(&name)?;
-    Some(Place { zone: Zone::Named(*tz), label: title_case(&name) })
+    Some(Place {
+        zone: Zone::Named(*tz),
+        label: title_case(&name),
+    })
 }
 
 fn title_case(s: &str) -> String {
     s.split(' ')
         .map(|w| {
             let mut c = w.chars();
-            c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
+            c.next().map_or(String::new(), |f| {
+                f.to_uppercase().collect::<String>() + c.as_str()
+            })
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -279,15 +306,30 @@ fn render(instant: DateTime<Utc>, dest: &Place) -> Answer {
     let (clock, day, abbr) = match dest.zone {
         Zone::Named(tz) => {
             let t = instant.with_timezone(&tz);
-            (t.format("%H:%M").to_string(), t.format("%A, %B %-d").to_string(), t.format("%Z").to_string())
+            (
+                t.format("%H:%M").to_string(),
+                t.format("%A, %B %-d").to_string(),
+                t.format("%Z").to_string(),
+            )
         }
         Zone::Fixed(off, name) => {
             let t = instant.with_timezone(&off);
-            (t.format("%H:%M").to_string(), t.format("%A, %B %-d").to_string(), name.to_uppercase())
+            (
+                t.format("%H:%M").to_string(),
+                t.format("%A, %B %-d").to_string(),
+                name.to_uppercase(),
+            )
         }
     };
-    let place = if dest.label.is_empty() { abbr } else { format!("{} ({abbr})", dest.label) };
-    Answer { value: clock, detail: Some(format!("{day} · {place}")) }
+    let place = if dest.label.is_empty() {
+        abbr
+    } else {
+        format!("{} ({abbr})", dest.label)
+    };
+    Answer {
+        value: clock,
+        detail: Some(format!("{day} · {place}")),
+    }
 }
 
 #[cfg(test)]
@@ -307,7 +349,10 @@ mod tests {
         let a = ask(query).unwrap_or_else(|| panic!("no answer for {query:?}"));
         assert_eq!(a.value, value, "{query:?}");
         let d = a.detail.unwrap();
-        assert!(d.starts_with(detail_start), "{query:?}: {d:?} should start with {detail_start:?}");
+        assert!(
+            d.starts_with(detail_start),
+            "{query:?}: {d:?} should start with {detail_start:?}"
+        );
     }
 
     #[test]
@@ -339,7 +384,10 @@ mod tests {
             ask("3pm pst in london").unwrap().detail.as_deref(),
             Some("Thursday, December 17 · London (GMT)")
         );
-        assert_eq!(ask("15:30 utc to est").unwrap().detail.as_deref(), Some("Friday, December 18 · EST"));
+        assert_eq!(
+            ask("15:30 utc to est").unwrap().detail.as_deref(),
+            Some("Friday, December 18 · EST")
+        );
     }
 
     #[test]
@@ -352,7 +400,19 @@ mod tests {
 
     #[test]
     fn everything_else_is_none() {
-        for q in ["firefox", "paris", "timer", "3", "", "time", "time in", "time in narnia", "3pm firefox", "25:00 in paris", "13pm in paris"] {
+        for q in [
+            "firefox",
+            "paris",
+            "timer",
+            "3",
+            "",
+            "time",
+            "time in",
+            "time in narnia",
+            "3pm firefox",
+            "25:00 in paris",
+            "13pm in paris",
+        ] {
             assert!(ask(q).is_none(), "{q:?}");
         }
     }

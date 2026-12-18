@@ -64,11 +64,13 @@ impl Windows {
     pub fn start() -> Windows {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let for_thread = shared.clone();
-        let spawned = std::thread::Builder::new().name("windows".into()).spawn(move || {
-            if let Err(e) = track(for_thread) {
-                log(&format!("window list unavailable: {e}"));
-            }
-        });
+        let spawned = std::thread::Builder::new()
+            .name("windows".into())
+            .spawn(move || {
+                if let Err(e) = track(for_thread) {
+                    log(&format!("window list unavailable: {e}"));
+                }
+            });
         if let Err(e) = spawned {
             log(&format!("cannot start window tracking: {e}"));
         }
@@ -76,7 +78,12 @@ impl Windows {
     }
 
     fn with_shared(shared: Arc<Mutex<Shared>>) -> Windows {
-        Windows { shared, snapshot: Vec::new(), version: 0, fuzzy: Fuzzy::default() }
+        Windows {
+            shared,
+            snapshot: Vec::new(),
+            version: 0,
+            fuzzy: Fuzzy::default(),
+        }
     }
 
     /// Copies the tracker's list if it changed. A lock held by the tracker at
@@ -98,10 +105,15 @@ impl Provider for Windows {
 
     fn query(&mut self, query: &str) -> Vec<Item> {
         self.refresh();
-        let Some(q) = self.fuzzy.prepare(query) else { return Vec::new() };
+        let Some(q) = self.fuzzy.prepare(query) else {
+            return Vec::new();
+        };
         let mut items = Vec::new();
         for w in &self.snapshot {
-            let score = self.fuzzy.name_score(&q, &w.title).max(self.fuzzy.score(&q, &w.app));
+            let score = self
+                .fuzzy
+                .name_score(&q, &w.title)
+                .max(self.fuzzy.score(&q, &w.app));
             let Some(score) = score else { continue };
             items.push(Item {
                 provider: ProviderId::Windows,
@@ -118,12 +130,23 @@ impl Provider for Windows {
 
     fn activate(&self, item: &Item) -> Outcome {
         let id = item.key.strip_prefix("window:").unwrap_or(&item.key);
-        let Some(handle) = self.snapshot.iter().find(|w| w.id == id).and_then(|w| w.handle.clone()) else {
+        let Some(handle) = self
+            .snapshot
+            .iter()
+            .find(|w| w.id == id)
+            .and_then(|w| w.handle.clone())
+        else {
             return Outcome::Nothing;
         };
-        let Ok(shared) = self.shared.lock() else { return Outcome::Nothing };
-        let Some(control) = &shared.control else { return Outcome::Nothing };
-        let Some(seat) = &control.seat else { return Outcome::Nothing };
+        let Ok(shared) = self.shared.lock() else {
+            return Outcome::Nothing;
+        };
+        let Some(control) = &shared.control else {
+            return Outcome::Nothing;
+        };
+        let Some(seat) = &control.seat else {
+            return Outcome::Nothing;
+        };
         control.manager.activate(&handle, seat);
         let _ = control.conn.flush();
         Outcome::Done
@@ -136,7 +159,8 @@ fn track(shared: Arc<Mutex<Shared>>) -> Result<(), Box<dyn std::error::Error>> {
     let (globals, mut queue) = registry_queue_init(&conn)?;
     let qh = queue.handle();
     let registry_state = RegistryState::new(&globals);
-    let info = ToplevelInfoState::try_new(&registry_state, &qh).ok_or("no ext_foreign_toplevel_list_v1")?;
+    let info = ToplevelInfoState::try_new(&registry_state, &qh)
+        .ok_or("no ext_foreign_toplevel_list_v1")?;
     let manager = ToplevelManagerState::try_new(&registry_state, &qh);
     let locales = cosmic::desktop::fde::get_languages_from_env();
     let desktops = cosmic::desktop::fde::current_desktop().unwrap_or_default();
@@ -153,7 +177,11 @@ fn track(shared: Arc<Mutex<Shared>>) -> Result<(), Box<dyn std::error::Error>> {
     queue.roundtrip(&mut state)?;
     if let Some(m) = manager {
         let seat = state.seat_state.seats().next();
-        shared.lock().unwrap().control = Some(Control { conn: conn.clone(), manager: m.manager.clone(), seat });
+        shared.lock().unwrap().control = Some(Control {
+            conn: conn.clone(),
+            manager: m.manager.clone(),
+            seat,
+        });
         state.manager_state = Some(m);
     }
     loop {
@@ -200,15 +228,18 @@ impl Tracker {
 /// The app's name and icon for a window's app ID: the desktop entry with that
 /// ID (or whose program has that name), else the ID itself as an icon name.
 pub fn resolve_app(apps: &[App], app_id: &str) -> (String, Option<icon::Handle>) {
-    let found = apps.iter().find(|a| a.id.eq_ignore_ascii_case(app_id)).or_else(|| {
-        apps.iter().find(|a| {
-            a.exec
-                .split_whitespace()
-                .next()
-                .and_then(|p| p.rsplit('/').next())
-                .is_some_and(|bin| bin.eq_ignore_ascii_case(app_id))
-        })
-    });
+    let found = apps
+        .iter()
+        .find(|a| a.id.eq_ignore_ascii_case(app_id))
+        .or_else(|| {
+            apps.iter().find(|a| {
+                a.exec
+                    .split_whitespace()
+                    .next()
+                    .and_then(|p| p.rsplit('/').next())
+                    .is_some_and(|bin| bin.eq_ignore_ascii_case(app_id))
+            })
+        });
     match found {
         Some(a) => (a.name.clone(), a.icon.as_deref().map(apps::icon_handle)),
         None if app_id.is_empty() => (String::from("Window"), None),
@@ -220,9 +251,26 @@ impl ToplevelInfoHandler for Tracker {
     fn toplevel_info_state(&mut self) -> &mut ToplevelInfoState {
         &mut self.info
     }
-    fn new_toplevel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &ExtForeignToplevelHandleV1) {}
-    fn update_toplevel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &ExtForeignToplevelHandleV1) {}
-    fn toplevel_closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &ExtForeignToplevelHandleV1) {
+    fn new_toplevel(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ExtForeignToplevelHandleV1,
+    ) {
+    }
+    fn update_toplevel(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ExtForeignToplevelHandleV1,
+    ) {
+    }
+    fn toplevel_closed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ExtForeignToplevelHandleV1,
+    ) {
         self.publish();
     }
     fn info_done(&mut self, _: &Connection, _: &QueueHandle<Self>) {
@@ -232,7 +280,9 @@ impl ToplevelInfoHandler for Tracker {
 
 impl ToplevelManagerHandler for Tracker {
     fn toplevel_manager_state(&mut self) -> &mut ToplevelManagerState {
-        self.manager_state.as_mut().expect("manager events arrive only after it is bound")
+        self.manager_state
+            .as_mut()
+            .expect("manager events arrive only after it is bound")
     }
     fn capabilities(
         &mut self,
@@ -248,8 +298,22 @@ impl SeatHandler for Tracker {
         &mut self.seat_state
     }
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-    fn new_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, _: Capability) {}
-    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, _: Capability) {}
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        _: Capability,
+    ) {
+    }
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        _: Capability,
+    ) {
+    }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
 }
 
@@ -280,11 +344,21 @@ mod tests {
     use super::*;
 
     fn window(id: &str, title: &str, app: &str) -> Window {
-        Window { id: id.into(), title: title.into(), app: app.into(), icon: None, handle: None }
+        Window {
+            id: id.into(),
+            title: title.into(),
+            app: app.into(),
+            icon: None,
+            handle: None,
+        }
     }
 
     fn provider(windows: Vec<Window>) -> Windows {
-        let shared = Arc::new(Mutex::new(Shared { windows, version: 1, control: None }));
+        let shared = Arc::new(Mutex::new(Shared {
+            windows,
+            version: 1,
+            control: None,
+        }));
         Windows::with_shared(shared)
     }
 
@@ -294,8 +368,12 @@ mod tests {
             window("1", "Pull request #455 — Mozilla Firefox", "Firefox"),
             window("2", "pbrown@thelio: ~/Code", "Ghostty"),
         ]);
-        let titles = |p: &mut Windows, q| p.query(q).into_iter().map(|i| i.title).collect::<Vec<_>>();
-        assert_eq!(titles(&mut p, "pull request"), vec!["Pull request #455 — Mozilla Firefox"]);
+        let titles =
+            |p: &mut Windows, q| p.query(q).into_iter().map(|i| i.title).collect::<Vec<_>>();
+        assert_eq!(
+            titles(&mut p, "pull request"),
+            vec!["Pull request #455 — Mozilla Firefox"]
+        );
         assert_eq!(titles(&mut p, "ghostty"), vec!["pbrown@thelio: ~/Code"]);
         assert!(titles(&mut p, "zzz").is_empty());
     }
@@ -334,7 +412,10 @@ mod tests {
         };
         let apps = vec![
             entry("org.mozilla.firefox", "Name=Firefox\nExec=firefox %u"),
-            entry("com.mitchellh.ghostty", "Name=Ghostty\nExec=/usr/local/bin/ghostty"),
+            entry(
+                "com.mitchellh.ghostty",
+                "Name=Ghostty\nExec=/usr/local/bin/ghostty",
+            ),
         ];
         assert_eq!(resolve_app(&apps, "org.mozilla.firefox").0, "Firefox");
         assert_eq!(resolve_app(&apps, "ghostty").0, "Ghostty");

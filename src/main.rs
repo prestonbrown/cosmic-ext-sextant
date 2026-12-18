@@ -8,6 +8,7 @@ mod app;
 mod engine;
 mod frecency;
 mod fuzzy;
+mod history;
 mod ipc;
 mod providers;
 
@@ -41,7 +42,9 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         log("a service is already running");
         return Ok(());
     }
-    let settings = cosmic::app::Settings::default().no_main_window(true).exit_on_close(false);
+    let settings = cosmic::app::Settings::default()
+        .no_main_window(true)
+        .exit_on_close(false);
     cosmic::app::run::<app::Sextant>(settings, ())?;
     Ok(())
 }
@@ -72,7 +75,10 @@ fn start_service() -> std::io::Result<()> {
     log("no service running; starting one");
     let exe = std::env::current_exe()?;
     let log_path = ipc::socket_path().with_extension("log");
-    let log_file = std::fs::OpenOptions::new().create(true).append(true).open(log_path)?;
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)?;
     std::process::Command::new(exe)
         .arg("serve")
         .stdin(std::process::Stdio::null())

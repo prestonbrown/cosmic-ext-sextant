@@ -17,7 +17,13 @@ impl Command {
     pub fn parse(line: &str) -> Option<Command> {
         let mut parts = line.split_whitespace();
         let verb = parts.next()?;
-        let sent_us = || parts.clone().next().and_then(|t| t.parse().ok()).unwrap_or(0);
+        let sent_us = || {
+            parts
+                .clone()
+                .next()
+                .and_then(|t| t.parse().ok())
+                .unwrap_or(0)
+        };
         let cmd = match verb {
             "toggle" => Command::Toggle { sent_us: sent_us() },
             "show" => Command::Show { sent_us: sent_us() },
@@ -65,15 +71,29 @@ mod tests {
 
     #[test]
     fn parses_each_command() {
-        assert_eq!(Command::parse("toggle 1734490000123456"), Some(Command::Toggle { sent_us: 1734490000123456 }));
-        assert_eq!(Command::parse("show 42\n"), Some(Command::Show { sent_us: 42 }));
+        assert_eq!(
+            Command::parse("toggle 1734490000123456"),
+            Some(Command::Toggle {
+                sent_us: 1734490000123456
+            })
+        );
+        assert_eq!(
+            Command::parse("show 42\n"),
+            Some(Command::Show { sent_us: 42 })
+        );
         assert_eq!(Command::parse("hide"), Some(Command::Hide));
     }
 
     #[test]
     fn a_missing_or_bad_time_is_zero_not_an_error() {
-        assert_eq!(Command::parse("toggle"), Some(Command::Toggle { sent_us: 0 }));
-        assert_eq!(Command::parse("show soon"), Some(Command::Show { sent_us: 0 }));
+        assert_eq!(
+            Command::parse("toggle"),
+            Some(Command::Toggle { sent_us: 0 })
+        );
+        assert_eq!(
+            Command::parse("show soon"),
+            Some(Command::Show { sent_us: 0 })
+        );
     }
 
     #[test]
@@ -84,7 +104,11 @@ mod tests {
 
     #[test]
     fn a_line_round_trips() {
-        for c in [Command::Toggle { sent_us: 7 }, Command::Show { sent_us: 9 }, Command::Hide] {
+        for c in [
+            Command::Toggle { sent_us: 7 },
+            Command::Show { sent_us: 9 },
+            Command::Hide,
+        ] {
             assert_eq!(Command::parse(&c.to_line()), Some(c));
         }
     }
