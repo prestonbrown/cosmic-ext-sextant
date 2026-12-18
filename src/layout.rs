@@ -16,9 +16,14 @@ pub const SEPARATOR_HEIGHT: u32 = 1;
 /// Space above and below the list, inside the panel.
 pub const LIST_PAD_TOP: u32 = 6;
 pub const LIST_PAD_BOTTOM: u32 = 8;
-pub const ROW_HEIGHT: u32 = 52;
+pub const ROW_HEIGHT: u32 = 46;
 pub const HEADER_HEIGHT: u32 = 28;
 pub const CARD_HEIGHT: u32 = 128;
+/// Sextant's own corner radii, independent of the theme's.
+pub const PANEL_RADIUS: f32 = 14.0;
+pub const ROW_RADIUS: f32 = 8.0;
+/// Larger than any chip is tall: fully rounded ends.
+pub const PILL_RADIUS: f32 = 100.0;
 /// The list never grows past this; it scrolls instead.
 pub const LIST_MAX: u32 = 416;
 /// The AI answer takes the panel's full height.

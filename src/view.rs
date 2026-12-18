@@ -34,10 +34,7 @@ const SMALL_ICON_SIZE: u16 = 24;
 const FIELD_TEXT_SIZE: f32 = 20.0;
 const ANSWER_TEXT_SIZE: f32 = 34.0;
 const HEADER_TEXT_SIZE: f32 = 11.0;
-/// The panel's corner radius, rounder than the theme's.
-const PANEL_RADIUS: [f32; 4] = [14.0; 4];
-/// Larger than any chip is tall: fully rounded ends.
-const PILL_RADIUS: [f32; 4] = [100.0; 4];
+const CHIP_ACTIVE_ALPHA: f32 = 0.18;
 
 /// The theme's colors and corner radii, read once per frame.
 #[derive(Clone, Copy)]
@@ -45,6 +42,7 @@ pub struct Palette {
     accent: Color,
     text: Color,
     accent_soft: Color,
+    chip_active: Color,
     accent_border: Color,
     muted: Color,
     faint: Color,
@@ -70,15 +68,16 @@ impl Palette {
             accent,
             text,
             accent_soft: with_alpha(accent, ACCENT_SOFT_ALPHA),
+            chip_active: with_alpha(accent, CHIP_ACTIVE_ALPHA),
             accent_border: with_alpha(accent, ACCENT_BORDER_ALPHA),
             muted: with_alpha(text, MUTED_ALPHA),
             faint: with_alpha(text, FAINT_ALPHA),
             line: c.bg_divider().into(),
             background: c.bg_color().into(),
             chip: c.primary(false).base.into(),
-            radius_panel: PANEL_RADIUS,
-            radius_card: c.corner_radii.radius_m,
-            radius_row: c.corner_radii.radius_s,
+            radius_panel: [layout::PANEL_RADIUS; 4],
+            radius_card: [layout::PANEL_RADIUS - 2.0; 4],
+            radius_row: [layout::ROW_RADIUS; 4],
         }
     }
 }
@@ -125,9 +124,32 @@ pub fn panel<'a>(
         .width(Length::Fixed(layout::PANEL_WIDTH as f32))
         .height(Length::Fixed(height as f32))
         .class(fill(pal.line, pal.radius_panel));
-    // Under the rounded corners the shadow continues.
-    let body =
-        widget::container(body).class(fill(with_alpha(Color::BLACK, SHADOW_PEAK_ALPHA), [0.0; 4]));
+    // Under the rounded corners the shadow continues: four small squares
+    // beneath the panel, rather than a fill of its whole area.
+    let corner_size = layout::PANEL_RADIUS;
+    let square = || {
+        widget::container(widget::Space::new())
+            .width(Length::Fixed(corner_size))
+            .height(Length::Fixed(corner_size))
+            .class(fill(with_alpha(Color::BLACK, SHADOW_PEAK_ALPHA), [0.0; 4]))
+    };
+    let underlay = widget::Column::new()
+        .width(Length::Fixed(layout::PANEL_WIDTH as f32))
+        .height(Length::Fixed(height as f32))
+        .push(
+            widget::Row::new()
+                .push(square())
+                .push(widget::Space::new().width(Length::Fill))
+                .push(square()),
+        )
+        .push(widget::Space::new().height(Length::Fill))
+        .push(
+            widget::Row::new()
+                .push(square())
+                .push(widget::Space::new().width(Length::Fill))
+                .push(square()),
+        );
+    let body = cosmic::iced::widget::stack![underlay, body];
     let reach = layout::SHADOW_PAD as f32;
     let (w, h) = (layout::PANEL_WIDTH as f32, height as f32);
     // Angles point away from the panel's side that the strip lies along: a
@@ -287,8 +309,8 @@ pub fn chips<'a>(pal: Palette, active: Mode) -> Element<'a, Message> {
                 content.push(widget::text::caption(format!("⌃{n}")).class(text_color(pal.faint)));
         }
         let chip = widget::container(content).padding([3, 10]).class(fill(
-            if on { pal.accent_soft } else { pal.chip },
-            PILL_RADIUS,
+            if on { pal.chip_active } else { pal.chip },
+            [layout::PILL_RADIUS; 4],
         ));
         row = row.push(widget::mouse_area(chip).on_press(Message::SetMode(mode)));
     }
