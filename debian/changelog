@@ -1,6 +1,7 @@
 cosmic-ext-sextant (0.1.0) noble; urgency=medium
 
   * First test build: apps, windows, files, quick answers, actions, settings
-    pages, web search, modes and history.
+    pages, web search, modes and history, clipboard history, Ask AI, and the
+    offer to take the Super key.
 
  -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Fri, 18 Dec 2026 01:27:59 -0500
