@@ -1,0 +1,455 @@
+//! The launcher side: lists and searches the history snapshot the watcher
+//! publishes, and asks the watcher to put an entry back on Enter.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use cosmic::widget::icon;
+
+use super::kit::import;
+use super::kit::mime::Content;
+use super::kit::store::{self, Entry, now_ms};
+use super::kit::watch::{self, Cmd, Handle, Shared};
+use crate::fuzzy::Fuzzy;
+use crate::ipc::log;
+use crate::providers::{Item, Kind, Outcome, Provider, ProviderId};
+
+/// Rows returned for a query.
+const MAX_ROWS: usize = 50;
+/// Longest title, in characters.
+const TITLE_CHARS: usize = 80;
+/// Match score of the newest row; each older row scores one less, so recency
+/// orders the matches.
+const TOP_SCORE: u32 = 10_000;
+/// What an image row matches besides its dimensions.
+const IMAGE_WORDS: &str = "image png screenshot picture";
+
+pub struct Clipboard {
+    handle: Option<Handle>,
+    shared: Option<Arc<Mutex<Shared>>>,
+    /// Newest first.
+    snapshot: Vec<Entry>,
+    version: u64,
+    fuzzy: Fuzzy,
+}
+
+impl Clipboard {
+    /// Starts the watcher on the default store. Without data control the
+    /// provider still lists what was recorded earlier.
+    pub fn start() -> Clipboard {
+        Clipboard::start_in(store::default_dir())
+    }
+
+    pub fn start_in(dir: PathBuf) -> Clipboard {
+        match watch::spawn(dir) {
+            Ok(h) => Clipboard {
+                shared: Some(h.shared.clone()),
+                handle: Some(h),
+                snapshot: Vec::new(),
+                version: 0,
+                fuzzy: Fuzzy::default(),
+            },
+            Err(e) => {
+                log(&format!("clipboard history unavailable: {e}"));
+                Clipboard::with_entries(Vec::new())
+            }
+        }
+    }
+
+    fn with_entries(newest_first: Vec<Entry>) -> Clipboard {
+        Clipboard {
+            handle: None,
+            shared: None,
+            snapshot: newest_first,
+            version: 0,
+            fuzzy: Fuzzy::default(),
+        }
+    }
+
+    /// Imports the clipboard applet's history once, in the background; a no-op
+    /// when it was imported before or the applet's database is not there.
+    pub fn import_applet_once(&self) {
+        let (Some(h), Some(db)) = (&self.handle, import::find_applet_db()) else {
+            return;
+        };
+        h.send(Cmd::Import(db));
+    }
+
+    pub fn pin(&self, key: &str, pinned: bool) {
+        if let (Some(h), Some(id)) = (&self.handle, id_of(key)) {
+            h.send(Cmd::Pin(id, pinned));
+        }
+    }
+
+    pub fn delete(&self, key: &str) {
+        if let (Some(h), Some(id)) = (&self.handle, id_of(key)) {
+            h.send(Cmd::Delete(id));
+        }
+    }
+
+    pub fn clear(&self, keep_pinned: bool) {
+        if let Some(h) = &self.handle {
+            h.send(Cmd::Clear { keep_pinned });
+        }
+    }
+
+    /// Copies the watcher's list if it changed. A lock held by the watcher at
+    /// this instant means one keystroke searches the previous list.
+    fn refresh(&mut self) {
+        let Some(shared) = &self.shared else { return };
+        if let Ok(s) = shared.try_lock() {
+            if s.version != self.version {
+                self.snapshot = s.entries.clone();
+                self.version = s.version;
+            }
+        }
+    }
+
+    fn items(&mut self, query: &str, now: i64) -> Vec<Item> {
+        let q = self.fuzzy.prepare(query);
+        let mut out = Vec::new();
+        for (rank, e) in self.snapshot.iter().enumerate() {
+            if out.len() == MAX_ROWS {
+                break;
+            }
+            if q.is_none() && !query.trim().is_empty() {
+                break;
+            }
+            if let Some(q) = &q {
+                let hay = match e.content {
+                    Content::Image => format!("{} {IMAGE_WORDS}", e.preview),
+                    _ => e.preview.clone(),
+                };
+                if self.fuzzy.score(q, &hay).is_none() {
+                    continue;
+                }
+            }
+            out.push(item(e, TOP_SCORE.saturating_sub(rank as u32), now));
+        }
+        out
+    }
+}
+
+impl Provider for Clipboard {
+    fn id(&self) -> ProviderId {
+        ProviderId::Clipboard
+    }
+
+    fn query(&mut self, query: &str) -> Vec<Item> {
+        self.refresh();
+        self.items(query, now_ms())
+    }
+
+    fn activate(&self, item: &Item) -> Outcome {
+        match (&self.handle, id_of(&item.key)) {
+            (Some(h), Some(id)) => {
+                h.send(Cmd::Restore(id));
+                Outcome::Done
+            }
+            _ => Outcome::Nothing,
+        }
+    }
+}
+
+fn id_of(key: &str) -> Option<u64> {
+    key.strip_prefix("clip:")?.parse().ok()
+}
+
+fn item(e: &Entry, score: u32, now: i64) -> Item {
+    let (icon_name, kind_note) = match e.content {
+        Content::Text => ("edit-paste", lines_note(e)),
+        Content::Image => ("image-x-generic", format_bytes(e.size)),
+        Content::Files => ("folder", files_note(e)),
+    };
+    let pinned = if e.pinned { "Pinned · " } else { "" };
+    Item {
+        provider: ProviderId::Clipboard,
+        key: format!("clip:{}", e.id),
+        title: title(e),
+        subtitle: Some(format!("{pinned}Copied {} · {kind_note}", ago(now, e.time))),
+        icon: Some(icon::from_name(icon_name).size(32).handle()),
+        score,
+        kind: Kind::Clip,
+    }
+}
+
+fn lines_note(e: &Entry) -> String {
+    match e.lines {
+        0 | 1 => plural(e.chars, "character"),
+        n => plural(n, "line"),
+    }
+}
+
+fn files_note(e: &Entry) -> String {
+    plural(uris(&e.preview).count() as u32, "file")
+}
+
+fn plural(n: u32, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
+fn format_bytes(n: u64) -> String {
+    match n {
+        0..=1023 => format!("{n} B"),
+        1024..=1_048_575 => format!("{} KB", n / 1024),
+        _ => format!("{:.1} MB", n as f64 / 1_048_576.0),
+    }
+}
+
+/// "just now", "5 min ago", "3 h ago", "2 d ago".
+pub fn ago(now: i64, then: i64) -> String {
+    let secs = ((now - then) / 1000).max(0);
+    match secs {
+        0..=59 => "just now".to_string(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86_399 => format!("{} h ago", secs / 3600),
+        _ => format!("{} d ago", secs / 86_400),
+    }
+}
+
+fn uris(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The row's title: the first non-blank line, trimmed to [`TITLE_CHARS`], with
+/// a mark when there is more.
+fn title(e: &Entry) -> String {
+    let (first, more) = match e.content {
+        Content::Image => return e.preview.clone(),
+        Content::Text => (
+            e.preview
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or_default()
+                .to_string(),
+            if e.lines > 1 {
+                " ⏎".to_string()
+            } else {
+                String::new()
+            },
+        ),
+        Content::Files => {
+            let first = uris(&e.preview).next().unwrap_or_default();
+            let path = percent_decode(first.strip_prefix("file://").unwrap_or(first));
+            let n = uris(&e.preview).count();
+            (
+                path,
+                if n > 1 {
+                    format!(" +{} more", n - 1)
+                } else {
+                    String::new()
+                },
+            )
+        }
+    };
+    let mut t: String = first.chars().take(TITLE_CHARS).collect();
+    if first.chars().count() > TITLE_CHARS {
+        t.push('…');
+    }
+    t + &more
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::kit::mime::tests::TINY_PNG;
+    use super::super::kit::store::Store;
+    use super::*;
+
+    const T0: i64 = 1_800_000_000_000;
+    const MIN: i64 = 60_000;
+
+    fn clipboard(tag: &str, items: &[(Content, &str, &[u8], i64)]) -> Clipboard {
+        let dir = std::env::temp_dir().join(format!("sextant-prov-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = Store::open(&dir).unwrap();
+        for (c, m, d, t) in items {
+            s.add(*c, m, d, *t).unwrap();
+        }
+        let all = s.newest_first();
+        std::fs::remove_dir_all(&dir).unwrap();
+        Clipboard::with_entries(all)
+    }
+
+    fn text(s: &str, t: i64) -> (Content, &str, &[u8], i64) {
+        (Content::Text, "text/plain", s.as_bytes(), t)
+    }
+
+    fn titles(items: &[Item]) -> Vec<&str> {
+        items.iter().map(|i| i.title.as_str()).collect()
+    }
+
+    #[test]
+    fn an_empty_query_lists_the_newest_first_up_to_fifty() {
+        let rows: Vec<String> = (0..60).map(|i| format!("row {i}")).collect();
+        let items: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| text(r, T0 + i as i64))
+            .collect();
+        let mut c = clipboard("empty", &items);
+        let got = c.items("", T0 + 100);
+        assert_eq!(got.len(), 50);
+        assert_eq!(got[0].title, "row 59");
+        assert_eq!(got[49].title, "row 10");
+        assert!(got.windows(2).all(|w| w[0].score > w[1].score));
+    }
+
+    #[test]
+    fn matches_come_most_recent_first_whatever_their_fuzzy_score() {
+        let mut c = clipboard(
+            "rank",
+            &[
+                text("meeting notes", T0),
+                text("a meeting", T0 + 1),
+                text("unrelated", T0 + 2),
+                text("meet", T0 + 3),
+            ],
+        );
+        assert_eq!(
+            titles(&c.items("meet", T0 + 9)),
+            ["meet", "a meeting", "meeting notes"]
+        );
+        assert!(c.items("zzzz", T0 + 9).is_empty());
+    }
+
+    #[test]
+    fn an_image_matches_image_png_and_screenshot_but_not_other_words() {
+        let mut c = clipboard(
+            "img",
+            &[
+                (Content::Image, "image/png", TINY_PNG, T0),
+                text("hello", T0 + 1),
+            ],
+        );
+        for q in ["image", "png", "screenshot"] {
+            assert_eq!(titles(&c.items(q, T0 + 9)), ["Image 3×2"], "{q}");
+        }
+        assert_eq!(titles(&c.items("hello", T0 + 9)), ["hello"]);
+    }
+
+    #[test]
+    fn rows_say_what_was_copied_and_how_long_ago() {
+        let mut c = clipboard(
+            "rows",
+            &[
+                text("first line\nsecond\nthird", T0),
+                text("one liner", T0 + 1),
+                (
+                    Content::Files,
+                    "text/uri-list",
+                    b"file:///home/a/My%20Doc.txt\nfile:///b.txt\n",
+                    T0 + 2,
+                ),
+                (Content::Image, "image/png", TINY_PNG, T0 + 3),
+            ],
+        );
+        let got = c.items("", T0 + 3 + 5 * MIN);
+        assert_eq!(
+            titles(&got),
+            [
+                "Image 3×2",
+                "/home/a/My Doc.txt +1 more",
+                "one liner",
+                "first line ⏎"
+            ]
+        );
+        let subs: Vec<_> = got.iter().map(|i| i.subtitle.clone().unwrap()).collect();
+        assert_eq!(
+            subs,
+            [
+                "Copied 5 min ago · 73 B",
+                "Copied 5 min ago · 2 files",
+                "Copied 5 min ago · 9 characters",
+                "Copied 5 min ago · 3 lines",
+            ]
+        );
+        assert_eq!(got[2].key, "clip:2");
+        assert!(
+            got.iter()
+                .all(|i| i.kind == Kind::Clip && i.provider == ProviderId::Clipboard)
+        );
+    }
+
+    #[test]
+    fn a_long_title_is_cut_and_a_pinned_row_says_so() {
+        let long = "x".repeat(100);
+        let mut c = clipboard("long", &[text(&long, T0)]);
+        let got = c.items("", T0);
+        assert_eq!(got[0].title, format!("{}…", "x".repeat(80)));
+        c.snapshot[0].pinned = true;
+        assert!(
+            c.items("", T0)[0]
+                .subtitle
+                .as_ref()
+                .unwrap()
+                .starts_with("Pinned · Copied just now")
+        );
+    }
+
+    #[test]
+    fn ages_read_naturally() {
+        let at = |secs: i64| ago(T0 + secs * 1000, T0);
+        assert_eq!(at(0), "just now");
+        assert_eq!(at(59), "just now");
+        assert_eq!(at(60), "1 min ago");
+        assert_eq!(at(3599), "59 min ago");
+        assert_eq!(at(3600), "1 h ago");
+        assert_eq!(at(86_400), "1 d ago");
+        assert_eq!(at(-30), "just now");
+    }
+
+    #[test]
+    fn activating_a_row_without_a_watcher_does_nothing() {
+        let mut c = clipboard("act", &[text("a", T0)]);
+        let it = c.items("", T0).remove(0);
+        assert_eq!(c.activate(&it), Outcome::Nothing);
+    }
+
+    #[test]
+    fn five_hundred_entries_search_in_a_few_milliseconds() {
+        let rows: Vec<String> = (0..500)
+            .map(|i| format!("{i} the quick brown fox jumps over the lazy dog and keeps running across the field"))
+            .collect();
+        let items: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| text(r, T0 + i as i64))
+            .collect();
+        let mut c = clipboard("perf", &items);
+        let start = std::time::Instant::now();
+        let n = (0..20)
+            .map(|_| c.items("lazy fld", T0 + 1000).len())
+            .sum::<usize>();
+        let per = start.elapsed() / 20;
+        eprintln!("500-entry search: {per:?} per query, {} rows", n / 20);
+        assert!(per < std::time::Duration::from_millis(50), "{per:?}");
+    }
+}

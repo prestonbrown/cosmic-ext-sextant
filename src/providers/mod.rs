@@ -20,6 +20,7 @@ pub enum ProviderId {
     Actions,
     Files,
     Web,
+    Clipboard,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +31,7 @@ pub enum Kind {
     Action,
     File,
     Web,
+    Clip,
 }
 
 #[derive(Debug, Clone)]

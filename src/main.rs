@@ -5,6 +5,7 @@
 //!   cosmic-ext-sextant show | hide
 
 mod app;
+mod clipboard;
 mod engine;
 mod frecency;
 mod fuzzy;
