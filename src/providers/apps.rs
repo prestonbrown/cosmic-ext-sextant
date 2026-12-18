@@ -5,10 +5,9 @@ use std::path::PathBuf;
 
 use cosmic::desktop::fde;
 use cosmic::widget::icon;
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 use super::{Item, Kind, Outcome, Provider, ProviderId};
+use crate::fuzzy::{Fuzzy, Prepared};
 
 #[derive(Debug, Clone)]
 pub struct App {
@@ -111,20 +110,16 @@ fn source_label(app: &App) -> String {
     }
 }
 
-/// How close to an exact match a fuzzy match must score, in percent.
-const FUZZY_FLOOR_PERCENT: u32 = 75;
-
 pub struct Apps {
     apps: Vec<App>,
     icons: Vec<Option<icon::Handle>>,
-    matcher: Matcher,
-    buf: Vec<char>,
+    fuzzy: Fuzzy,
 }
 
 impl Apps {
     pub fn new(apps: Vec<App>) -> Apps {
         let icons = apps.iter().map(|a| a.icon.as_deref().map(icon_handle)).collect();
-        Apps { apps, icons, matcher: Matcher::new(Config::DEFAULT), buf: Vec::new() }
+        Apps { apps, icons, fuzzy: Fuzzy::default() }
     }
 
     pub fn from_system() -> Apps {
@@ -137,28 +132,18 @@ impl Apps {
         self.apps.len()
     }
 
-    /// The match score of `query` against one app: the name counts double, and
-    /// a name that starts with the query beats any other kind of match. Matches
-    /// scoring under `floor` (letters scattered across the text) don't count.
-    fn score(&mut self, pattern: &Pattern, query_lower: &str, floor: u32, i: usize) -> Option<u32> {
+    /// The best of the name match and any alias match.
+    fn score(&mut self, q: &Prepared, i: usize) -> Option<u32> {
         let app = &self.apps[i];
-        let mut best: Option<u32> = None;
-        let name_score = pattern.score(Utf32Str::new(&app.name, &mut self.buf), &mut self.matcher);
-        if let Some(s) = name_score.filter(|&s| s >= floor) {
-            let prefix = if app.name.to_lowercase().starts_with(query_lower) { 1000 } else { 0 };
-            best = Some(s * 2 + prefix);
-        }
+        let mut best = self.fuzzy.name_score(q, &app.name);
         for alias in &app.aliases {
-            let alias_score = pattern.score(Utf32Str::new(alias, &mut self.buf), &mut self.matcher);
-            if let Some(s) = alias_score.filter(|&s| s >= floor) {
-                best = best.max(Some(s));
-            }
+            best = best.max(self.fuzzy.score(q, alias));
         }
         best
     }
 }
 
-fn icon_handle(name: &str) -> icon::Handle {
+pub fn icon_handle(name: &str) -> icon::Handle {
     if name.starts_with('/') {
         icon::from_path(PathBuf::from(name))
     } else {
@@ -172,19 +157,10 @@ impl Provider for Apps {
     }
 
     fn query(&mut self, query: &str) -> Vec<Item> {
-        let query = query.trim();
-        if query.is_empty() {
-            return Vec::new();
-        }
-        let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
-        let query_lower = query.to_lowercase();
-        // The score of the query matched against itself is the best possible;
-        // a match must reach FUZZY_FLOOR of it.
-        let perfect = pattern.score(Utf32Str::new(query, &mut self.buf), &mut self.matcher).unwrap_or(0);
-        let floor = perfect * FUZZY_FLOOR_PERCENT / 100;
+        let Some(q) = self.fuzzy.prepare(query) else { return Vec::new() };
         let mut items = Vec::new();
         for i in 0..self.apps.len() {
-            let Some(score) = self.score(&pattern, &query_lower, floor, i) else { continue };
+            let Some(score) = self.score(&q, i) else { continue };
             let app = &self.apps[i];
             items.push(Item {
                 provider: ProviderId::Apps,

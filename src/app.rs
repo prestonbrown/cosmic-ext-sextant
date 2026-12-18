@@ -125,7 +125,9 @@ impl Application for Sextant {
         let rates = crate::providers::answers::RatesSlot::default();
         crate::providers::answers::start_rates(rates.clone());
         let answers = crate::providers::answers::Answers::new(crate::providers::answers::local_zone(), rates);
-        let engine = Engine::new(vec![Box::new(answers)], Frecency::load(Frecency::default_path()));
+        let windows = crate::providers::windows::Windows::start();
+        let engine =
+            Engine::new(vec![Box::new(answers), Box::new(windows), Box::new(crate::providers::actions::Actions::new())], Frecency::load(Frecency::default_path()));
         let app = Sextant {
             core,
             surface: None,
@@ -297,7 +299,17 @@ fn run(outcome: Outcome) -> Task<Message> {
             Message::Done
         }),
         Outcome::Copy(text) => cosmic::iced::clipboard::write(text),
-        Outcome::Nothing => Task::none(),
+        Outcome::Spawn(argv) => cosmic::task::future(async move {
+            if let Some((program, args)) = argv.split_first() {
+                let mut cmd = std::process::Command::new(program);
+                cmd.args(args);
+                if cosmic::process::spawn(cmd).await.is_none() {
+                    log(&format!("could not start {program}"));
+                }
+            }
+            Message::Done
+        }),
+        Outcome::Done | Outcome::Nothing => Task::none(),
     }
 }
 

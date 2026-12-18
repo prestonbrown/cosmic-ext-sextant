@@ -7,6 +7,7 @@
 mod app;
 mod engine;
 mod frecency;
+mod fuzzy;
 mod ipc;
 mod providers;
 

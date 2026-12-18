@@ -3,8 +3,10 @@
 //! they return an [`Outcome`] and the app carries it out, so they test without
 //! a display.
 
+pub mod actions;
 pub mod answers;
 pub mod apps;
+pub mod windows;
 
 use cosmic::widget::icon;
 
@@ -12,12 +14,16 @@ use cosmic::widget::icon;
 pub enum ProviderId {
     Apps,
     Answers,
+    Windows,
+    Actions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     App,
     Answer,
+    Window,
+    Action,
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +43,10 @@ pub struct Item {
 pub enum Outcome {
     Launch { exec: String, app_id: String, terminal: bool },
     Copy(String),
+    /// Starts a program (argv), detached.
+    Spawn(Vec<String>),
+    /// The provider already did it (raised a window, say).
+    Done,
     Nothing,
 }
 
