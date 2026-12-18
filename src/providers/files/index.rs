@@ -47,7 +47,11 @@ pub fn fold(s: &str) -> String {
         .map(|c| {
             let mut lower = c.to_lowercase();
             match (lower.next(), lower.next()) {
+                // Final sigma searches as a plain sigma, as "ΟΔΟΣ" folds to.
+                (Some('ς'), None) => 'σ',
                 (Some(l), None) if l.len_utf8() == c.len_utf8() => l,
+                // Characters whose lower case has another byte length (ẞ, İ,
+                // the Kelvin sign) stay as they are, so offsets line up.
                 _ => c,
             }
         })
@@ -372,6 +376,18 @@ mod tests {
         let hits = ix.search("ärger", 10);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(names(&hits), ["Ärger.jpg"]);
+    }
+
+    #[test]
+    fn greek_final_sigma_matches_either_way() {
+        let (root, ix) = tree(&["ΟΔΟΣ.txt", "οδος.md"]);
+        let (lower, upper) = (ix.search("οδος", 10), ix.search("ΟΔΟΣ", 10));
+        let (mut a, mut b) = (names(&lower), names(&upper));
+        std::fs::remove_dir_all(&root).unwrap();
+        a.sort();
+        b.sort();
+        assert_eq!(a, ["ΟΔΟΣ.txt", "οδος.md"]);
+        assert_eq!(b, a);
     }
 
     #[test]

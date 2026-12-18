@@ -634,7 +634,10 @@ fn control_socket() -> Subscription<Message> {
                     continue;
                 };
                 let mut lines = BufReader::new(stream).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
+                // Clients write their line at once; one that connects and stays
+                // silent is dropped after a second rather than blocking the next.
+                let next = std::time::Duration::from_secs(1);
+                while let Ok(Ok(Some(line))) = tokio::time::timeout(next, lines.next_line()).await {
                     let Some(cmd) = Command::parse(&line) else {
                         continue;
                     };
