@@ -336,10 +336,12 @@ pub fn list<'a>(
     let mut column = widget::Column::new();
     let mut used = 0;
     for entry in &entries[top.min(entries.len())..] {
-        if used >= height {
+        // Only whole lines: a line that would be cut at the bottom is left out.
+        let line = layout::entry_height(results, *entry);
+        if used + line > height {
             break;
         }
-        used += layout::entry_height(results, *entry);
+        used += line;
         column = column.push(match *entry {
             Entry::Header(section) => header(pal, section.label()),
             Entry::Row(i) if results[i].kind == Kind::Answer => {
