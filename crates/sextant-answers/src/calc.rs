@@ -18,7 +18,7 @@ const SIGNIFICANT_DIGITS: i32 = 6;
 #[derive(Debug, Clone)]
 pub struct Rates {
     date: String,
-    per_eur: HashMap<String, f64>,
+    per_eur: Arc<HashMap<String, f64>>,
 }
 
 impl Rates {
@@ -43,7 +43,7 @@ impl Rates {
         per_eur.insert("EUR".into(), 1.0);
         Some(Rates {
             date: date.to_string(),
-            per_eur,
+            per_eur: Arc::new(per_eur),
         })
     }
 
@@ -61,7 +61,7 @@ impl Rates {
         per_eur.insert("EUR".into(), 1.0);
         Rates {
             date: date.to_string(),
-            per_eur,
+            per_eur: Arc::new(per_eur),
         }
     }
 }
@@ -76,7 +76,7 @@ fn attr_after<'a>(s: &'a str, key: &str) -> Option<&'a str> {
 }
 
 struct RateLookup {
-    per_eur: HashMap<String, f64>,
+    per_eur: Arc<HashMap<String, f64>>,
     used: Arc<AtomicBool>,
 }
 
@@ -95,20 +95,38 @@ impl fend_core::ExchangeRateFnV2 for RateLookup {
     }
 }
 
-struct Deadline(Instant);
+/// Interrupts fend at a deadline and remembers that it did.
+struct Deadline {
+    at: Instant,
+    fired: AtomicBool,
+}
 
 impl fend_core::Interrupt for Deadline {
     fn should_interrupt(&self) -> bool {
-        Instant::now() >= self.0
+        let over = Instant::now() >= self.at;
+        if over {
+            self.fired.store(true, Ordering::Relaxed);
+        }
+        over
     }
 }
 
+/// The outcome of one evaluation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Eval {
+    Answer(Answer),
+    /// The query is not math, units or currency (or has no usable result).
+    NotAnswer,
+    /// Evaluation hit the budget before finishing; the query may still be math.
+    OutOfTime,
+}
+
 /// Evaluates math, unit and currency queries.
+#[derive(Clone)]
 pub struct Calculator {
-    /// Holds only the rates handler; every query evaluates on a clone.
+    /// A bare fend context; every query evaluates on a clone of it.
     template: fend_core::Context,
     rates: Option<Rates>,
-    rates_used: Arc<AtomicBool>,
 }
 
 impl Default for Calculator {
@@ -122,63 +140,77 @@ impl Calculator {
         Calculator {
             template: fend_core::Context::new(),
             rates: None,
-            rates_used: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Replaces the rates fend uses for currency conversion.
     pub fn set_rates(&mut self, rates: Rates) {
-        let mut context = fend_core::Context::new();
-        context.set_exchange_rate_handler_v2(RateLookup {
-            per_eur: rates.per_eur.clone(),
-            used: self.rates_used.clone(),
-        });
-        self.template = context;
         self.rates = Some(rates);
     }
 
-    /// The answer for a math, unit or currency query; None for anything else.
+    /// The answer for a math, unit or currency query; None for anything else,
+    /// or when it takes longer than `EVAL_BUDGET`.
     pub fn evaluate(&mut self, query: &str) -> Option<Answer> {
+        match self.evaluate_within(query, EVAL_BUDGET) {
+            Eval::Answer(a) => Some(a),
+            Eval::NotAnswer | Eval::OutOfTime => None,
+        }
+    }
+
+    /// Evaluates `query`, giving up after `budget` (the retry for tiny results shares it).
+    pub fn evaluate_within(&self, query: &str, budget: Duration) -> Eval {
         let trimmed = query.trim();
         // Every real query has a digit; this rejects words like "e" or "pi" cheaply.
         if trimmed.is_empty() || trimmed.len() > 200 || !trimmed.bytes().any(|b| b.is_ascii_digit())
         {
-            return None;
+            return Eval::NotAnswer;
         }
         let input = self.normalize_currency(trimmed);
-        self.rates_used.store(false, Ordering::Relaxed);
-        let deadline = Deadline(Instant::now() + EVAL_BUDGET);
-        let mut context = self.template.clone();
-        let result = fend_core::evaluate_with_interrupt(&input, &mut context, &deadline).ok()?;
-        let mut text = result.get_main_result().trim().to_string();
+        let rates_used = Arc::new(AtomicBool::new(false));
+        let deadline = Deadline {
+            at: Instant::now() + budget,
+            fired: AtomicBool::new(false),
+        };
+        let run = |input: &str| -> Result<String, Eval> {
+            let mut context = self.template.clone();
+            if let Some(rates) = &self.rates {
+                context.set_exchange_rate_handler_v2(RateLookup {
+                    per_eur: rates.per_eur.clone(),
+                    used: rates_used.clone(),
+                });
+            }
+            match fend_core::evaluate_with_interrupt(input, &mut context, &deadline) {
+                Ok(r) => Ok(r.get_main_result().trim().to_string()),
+                Err(_) if deadline.fired.load(Ordering::Relaxed) => Err(Eval::OutOfTime),
+                Err(_) => Err(Eval::NotAnswer),
+            }
+        };
+        let mut text = match run(&input) {
+            Ok(t) => t,
+            Err(e) => return e,
+        };
         // fend prints a tiny approximate value as "approx. 0"; asking for significant
         // figures makes it show the digits.
         if text.starts_with("approx.") && tidy_result(&text).split(' ').next() == Some("0") {
-            let sf_input = format!("({input}) to {SIGNIFICANT_DIGITS} sf");
-            let mut context = self.template.clone();
-            let deadline = Deadline(Instant::now() + EVAL_BUDGET);
-            text = fend_core::evaluate_with_interrupt(&sf_input, &mut context, &deadline)
-                .ok()?
-                .get_main_result()
-                .trim()
-                .to_string();
+            text = match run(&format!("({input}) to {SIGNIFICANT_DIGITS} sf")) {
+                Ok(t) => t,
+                Err(e) => return e,
+            };
         }
-        let text = text.as_str();
         if text.is_empty()
             || text.len() > MAX_RESULT_LEN
             || text.eq_ignore_ascii_case(&input)
             || text.eq_ignore_ascii_case(trimmed)
         {
-            return None;
+            return Eval::NotAnswer;
         }
-        let value = tidy_result(text);
-        let detail = self
-            .rates_used
+        let value = tidy_result(&text);
+        let detail = rates_used
             .load(Ordering::Relaxed)
             .then(|| self.rates.as_ref())
             .flatten()
             .map(|r| format!("Rates from {}", r.date()));
-        Some(Answer { value, detail })
+        Eval::Answer(Answer { value, detail })
     }
 
     /// Rewrites currency symbols and names fend does not know to ISO codes,
@@ -310,8 +342,19 @@ mod tests {
         c
     }
 
+    /// Generous budget so a loaded machine cannot fail a correctness test.
+    const PATIENT: Duration = Duration::from_secs(5);
+
+    fn answer(query: &str) -> Option<Answer> {
+        match calculator().evaluate_within(query, PATIENT) {
+            Eval::Answer(a) => Some(a),
+            Eval::NotAnswer => None,
+            Eval::OutOfTime => panic!("{query:?} ran out of {PATIENT:?}"),
+        }
+    }
+
     fn value(query: &str) -> Option<String> {
-        calculator().evaluate(query).map(|a| a.value)
+        answer(query).map(|a| a.value)
     }
 
     #[test]
@@ -337,7 +380,7 @@ mod tests {
 
     #[test]
     fn currency_uses_the_given_rates_and_names_their_date() {
-        let a = calculator().evaluate("100 usd to eur").unwrap();
+        let a = answer("100 usd to eur").unwrap();
         assert_eq!(a.value, "90.9091 EUR");
         assert_eq!(a.detail.as_deref(), Some("Rates from 2026-12-17"));
         assert_eq!(
@@ -358,7 +401,7 @@ mod tests {
 
     #[test]
     fn plain_math_has_no_rates_detail() {
-        assert_eq!(calculator().evaluate("5 miles in km").unwrap().detail, None);
+        assert_eq!(answer("5 miles in km").unwrap().detail, None);
     }
 
     #[test]
@@ -380,14 +423,24 @@ mod tests {
     }
 
     #[test]
-    fn runaway_inputs_give_up_fast() {
-        let mut c = calculator();
+    fn runaway_inputs_run_out_of_time_on_a_short_budget() {
+        let c = calculator();
         for q in ["10^10^10", "9^9^9", "100000!"] {
-            let start = Instant::now();
-            let out = c.evaluate(q);
-            let took = start.elapsed();
-            assert_eq!(out, None, "{q:?}");
-            assert!(took < Duration::from_millis(5), "{q:?} took {took:?}");
+            assert_eq!(
+                c.evaluate_within(q, Duration::from_millis(2)),
+                Eval::OutOfTime,
+                "{q:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn runaway_results_are_not_answers_given_time() {
+        // These finish quickly but have far more than 200 digits (1000! has 2568), so they are
+        // rejected. 10^10^10 and 9^9^9 never finish in any sensible time, so they stay OutOfTime.
+        let c = calculator();
+        for q in ["1000!", "2^2^2^2^2"] {
+            assert_eq!(c.evaluate_within(q, PATIENT), Eval::NotAnswer, "{q:?}");
         }
     }
 
@@ -404,9 +457,10 @@ mod tests {
 
     #[test]
     fn variables_do_not_persist_between_queries() {
-        let mut c = calculator();
-        assert_eq!(c.evaluate("x = 5").map(|a| a.value).as_deref(), Some("5"));
-        assert_eq!(c.evaluate("x + 1"), None);
+        let c = calculator();
+        let first = c.evaluate_within("x = 5", PATIENT);
+        assert!(matches!(first, Eval::Answer(ref a) if a.value == "5"), "{first:?}");
+        assert_eq!(c.evaluate_within("x + 1", PATIENT), Eval::NotAnswer);
     }
 
     #[test]
@@ -418,7 +472,8 @@ mod tests {
         let mut c = Calculator::new();
         c.set_rates(rates);
         // 160.5 JPY = 1 EUR, so 1605 JPY = 10 EUR
-        assert_eq!(c.evaluate("1605 jpy to eur").unwrap().value, "10 EUR");
+        let a = c.evaluate_within("1605 jpy to eur", PATIENT);
+        assert!(matches!(a, Eval::Answer(ref a) if a.value == "10 EUR"), "{a:?}");
         assert!(Rates::from_ecb_xml("<html>nope</html>").is_none());
     }
 }

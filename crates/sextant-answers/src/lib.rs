@@ -4,7 +4,7 @@
 mod calc;
 mod time;
 
-pub use calc::{Calculator, Rates};
+pub use calc::{Calculator, Eval, Rates};
 pub use time::time_answer;
 
 /// One quick answer: what Enter copies, plus an optional second line.
