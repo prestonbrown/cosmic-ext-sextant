@@ -20,7 +20,7 @@ use crate::history::History;
 use crate::ipc::{self, Command, log, now_us};
 use crate::layout::{self, Entry};
 use crate::providers::files::Files;
-use crate::providers::{Item, Kind, Outcome, Provider, ProviderId, apps::Apps};
+use crate::providers::{Item, Kind, Outcome, Preview, Provider, ProviderId, apps::Apps};
 use crate::view;
 
 pub const APP_ID: &str = "io.github.prestonbrown.cosmic-ext-sextant";
@@ -58,6 +58,9 @@ pub enum Message {
     Escape,
     /// A surface drew a frame.
     Frame(window::Id),
+    /// Pane content that took a worker to find (file metadata, related
+    /// conversions) for the row with this key: body lines and facts.
+    PaneMore(String, Vec<String>, Vec<(String, String)>),
     Done,
     /// A provider finished loading in the background.
     Loaded(Loaded),
@@ -79,6 +82,15 @@ pub struct AiAnswer {
     text: String,
     done: bool,
     error: Option<String>,
+}
+
+/// Finds the pane's slower content on a worker: body lines and facts.
+type PaneJob = Box<dyn FnOnce() -> (Vec<String>, Vec<(String, String)>) + Send>;
+
+/// The preview pane's content and the row it was built for.
+struct Pane {
+    key: String,
+    preview: Preview,
 }
 
 pub struct Sextant {
@@ -120,6 +132,11 @@ pub struct Sextant {
     list_top: usize,
     /// The shown surface's height, so it is resized only when the content changes.
     surface_height: u32,
+    /// The pane as last filled. It is filled after the frame that drew the list,
+    /// so it may be for the previous selection for one frame.
+    pane: Option<Pane>,
+    /// When the last query was applied, for the pane's trace line.
+    applied_at: Option<std::time::Instant>,
     /// `SEXTANT_TRACE=1`: log each applied keystroke, for the speed gate. Off by
     /// default so queries never reach a log file.
     trace: bool,
@@ -167,6 +184,7 @@ impl Sextant {
         }
         self.results = layout::group(std::mem::take(&mut self.results));
         self.list_top = 0;
+        self.pane = None;
         self.surface_height = self.wanted_surface_height();
         let surface = layer_surface::get_layer_surface(SctkLayerSurfaceSettings {
             id,
@@ -376,6 +394,8 @@ impl Application for Sextant {
             pending_show: None,
             list_top: 0,
             surface_height: 0,
+            pane: None,
+            applied_at: None,
             trace,
             apps_read_at: std::time::SystemTime::now(),
         };
@@ -477,6 +497,7 @@ impl Sextant {
                 self.stop_ai();
                 let files = self.refresh();
                 if self.trace {
+                    self.applied_at = Some(started);
                     let us = started.elapsed().as_micros();
                     log(&format!(
                         "query applied, {} chars, search {us} µs",
@@ -609,13 +630,21 @@ impl Sextant {
                 }
                 Task::none()
             }
+            Message::PaneMore(key, body, facts) => {
+                if let Some(pane) = self.pane.as_mut().filter(|p| p.key == key) {
+                    pane.preview.body.extend(body);
+                    pane.preview.facts.extend(facts);
+                }
+                Task::none()
+            }
             Message::Frame(id) => {
-                // Only the launcher's own first frame: the anchor surface draws too.
+                // Only the launcher's own frames: the anchor surface draws too.
                 if Some(id) != self.surface {
                     return Task::none();
                 }
+                let pane = self.fill_pane();
                 let Some(sent) = self.pending_show.take() else {
-                    return Task::none();
+                    return pane;
                 };
                 let ms = now_us().saturating_sub(sent) as f64 / 1000.0;
                 log(&format!(
@@ -623,7 +652,7 @@ impl Sextant {
                 ));
                 // Focus only once the surface exists; a focus task issued with
                 // get_layer_surface runs before it and typed keys go nowhere.
-                text_input::focus(search_id())
+                Task::batch([text_input::focus(search_id()), pane])
             }
         }
     }
@@ -638,10 +667,70 @@ impl Sextant {
         if self.surface.is_some() {
             subs.push(event::listen_with(key_message));
         }
-        if self.pending_show.is_some() {
+        if self.pending_show.is_some() || self.pane_stale() {
             subs.push(window::frames().map(|(id, _)| Message::Frame(id)));
         }
         Subscription::batch(subs)
+    }
+
+    /// Whether the pane shows something other than the selected row.
+    fn pane_stale(&self) -> bool {
+        if self.ai.is_some() {
+            return false;
+        }
+        let selected = self.results.get(self.selected).map(|i| i.key.as_str());
+        selected != self.pane.as_ref().map(|p| p.key.as_str())
+    }
+
+    /// Builds the pane for the selected row, once a frame has shown the list.
+    /// What the provider holds comes now; file metadata and related
+    /// conversions follow from a worker.
+    fn fill_pane(&mut self) -> Task<Message> {
+        if !self.pane_stale() {
+            return Task::none();
+        }
+        let Some(item) = self.results.get(self.selected) else {
+            self.pane = None;
+            return Task::none();
+        };
+        let key = item.key.clone();
+        self.pane = Some(Pane {
+            key: key.clone(),
+            preview: self.engine.preview(item),
+        });
+        if let Some(at) = self.applied_at.filter(|_| self.trace) {
+            let ms = at.elapsed().as_secs_f64() * 1000.0;
+            log(&format!(
+                "pane filled {ms:.2} ms after the query was applied"
+            ));
+        }
+        let more: Option<PaneJob> = if crate::providers::paths::is_file_row(item) {
+            let path = std::path::PathBuf::from(&item.key);
+            Some(Box::new(move || {
+                let now_ms = (now_us() / 1000) as i64;
+                (
+                    Vec::new(),
+                    crate::providers::files::metadata_facts(&path, now_ms),
+                )
+            }))
+        } else if item.kind == Kind::Answer {
+            let slow = self.slow_answers.clone();
+            let (query, answer) = (self.query.trim().to_string(), item.title.clone());
+            Some(Box::new(move || {
+                (slow.related(&query, &answer), Vec::new())
+            }))
+        } else {
+            None
+        };
+        let Some(job) = more else {
+            return Task::none();
+        };
+        cosmic::task::future(async move {
+            match tokio::task::spawn_blocking(job).await {
+                Ok((body, facts)) => Message::PaneMore(key, body, facts),
+                Err(_) => Message::Done,
+            }
+        })
     }
 
     /// The surface's height for what is listed now.
@@ -658,10 +747,7 @@ impl Sextant {
     /// The list's lines and their heights.
     fn lines(&self) -> (Vec<Entry>, Vec<u32>) {
         let entries = layout::entries(&self.results);
-        let heights = entries
-            .iter()
-            .map(|e| layout::entry_height(&self.results, *e))
-            .collect();
+        let heights = entries.iter().map(|e| layout::entry_height(*e)).collect();
         (entries, heights)
     }
 
@@ -724,15 +810,25 @@ impl Sextant {
         let list = layout::list_height(&heights);
         body = body.push(view::chips(pal, self.mode));
         if list > 0 {
-            body = body.push(view::separator(pal)).push(view::list(
+            let rows = view::list(
                 pal,
                 &self.results,
                 &entries,
                 self.list_top,
-                list,
+                layout::area_height(list),
                 self.selected,
                 &self.query,
-            ));
+            );
+            // The pane is drawn for the row it was built for; while that is
+            // not the selected row (one frame), it keeps its last content.
+            let pane = self.pane.as_ref().and_then(|p| {
+                let item = self.results.iter().find(|i| i.key == p.key)?;
+                Some((item, &p.preview))
+            });
+            let pane = view::pane(pal, pane.map(|(i, _)| i), pane.map(|(_, p)| p), &self.query);
+            body = body
+                .push(view::separator(pal))
+                .push(view::split(pal, rows, pane));
         }
         view::panel(pal, layout::panel_height(list), body)
     }

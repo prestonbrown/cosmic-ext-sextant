@@ -19,6 +19,10 @@ const REFRESH: Duration = Duration::from_secs(12 * 3600);
 const INLINE_BUDGET: Duration = Duration::from_millis(2);
 /// What a query that ran out of inline time may spend on a worker.
 const SLOW_BUDGET: Duration = Duration::from_millis(250);
+/// What the pane's related conversions may spend, on a worker.
+const RELATED_BUDGET: Duration = Duration::from_millis(50);
+/// Related conversions shown in the pane.
+const RELATED_MAX: usize = 3;
 
 /// A query that ran out of inline time, with the calculator to finish it on.
 /// The app takes it after each search and evaluates it off the UI thread.
@@ -26,11 +30,25 @@ const SLOW_BUDGET: Duration = Duration::from_millis(250);
 pub struct SlowAnswers {
     pending: Arc<Mutex<Option<(String, Calculator)>>>,
     icon: Option<icon::Handle>,
+    /// The provider's calculator with its current rates, for related conversions.
+    calc: Arc<Mutex<Calculator>>,
 }
 
 impl SlowAnswers {
     pub fn take(&self) -> Option<(String, Calculator)> {
         self.pending.lock().ok()?.take()
+    }
+
+    /// The answer to `query` in a few other units of its kind, as `= 8046.72 m`
+    /// lines; for the pane, on the calling (worker) thread.
+    pub fn related(&self, query: &str, answer: &str) -> Vec<String> {
+        let Some(calc) = self.calc.lock().ok().map(|c| c.clone()) else {
+            return Vec::new();
+        };
+        calc.related(query, answer, RELATED_MAX, RELATED_BUDGET)
+            .into_iter()
+            .map(|v| format!("= {v}"))
+            .collect()
     }
 
     /// Finishes a query on the calling (worker) thread.
@@ -74,6 +92,7 @@ impl Answers {
             slow: SlowAnswers {
                 pending: Arc::default(),
                 icon: Some(calc_icon.clone()),
+                calc: Arc::default(),
             },
             calc_icon,
             clock_icon: icon::from_name("preferences-system-time").size(32).handle(),
@@ -94,6 +113,9 @@ impl Provider for Answers {
     fn query(&mut self, query: &str) -> Vec<Item> {
         if let Some(rates) = self.rates.try_lock().ok().and_then(|mut s| s.take()) {
             self.calc.set_rates(rates);
+            if let Ok(mut shared) = self.slow.calc.lock() {
+                *shared = self.calc.clone();
+            }
         }
         let query = query.trim();
         let mut pending = self.slow.pending.lock().unwrap();

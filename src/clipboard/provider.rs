@@ -12,7 +12,7 @@ use super::kit::store::{self, Entry, now_ms};
 use super::kit::watch::{self, Cmd, Handle, Shared};
 use crate::fuzzy::Fuzzy;
 use crate::ipc::log;
-use crate::providers::{Item, Kind, Outcome, Provider, ProviderId};
+use crate::providers::{Item, Kind, Outcome, Preview, Provider, ProviderId};
 
 /// Rows returned for a query.
 const MAX_ROWS: usize = 50;
@@ -186,6 +186,40 @@ impl Provider for Clipboard {
             _ => Outcome::Nothing,
         }
     }
+
+    /// The entry's stored text, line by line; images and files say what they are.
+    fn preview(&self, item: &Item) -> Preview {
+        let Some(e) = id_of(&item.key).and_then(|id| self.snapshot.iter().find(|e| e.id == id))
+        else {
+            return Preview::default();
+        };
+        let body = match e.content {
+            Content::Text | Content::Files => excerpt(&e.preview),
+            Content::Image => Vec::new(),
+        };
+        Preview {
+            description: item.subtitle.clone(),
+            body,
+            facts: vec![("Type".to_string(), media_type(&e.mime).to_string())],
+            ..Preview::default()
+        }
+    }
+}
+
+/// A MIME type without its parameters: `text/plain;charset=utf-8` is `text/plain`.
+fn media_type(mime: &str) -> &str {
+    mime.split(';').next().unwrap_or(mime).trim()
+}
+
+/// The first lines of an entry's text, blank lines dropped, each trimmed at
+/// the end.
+fn excerpt(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .take(crate::layout::PANE_BODY_LINES)
+        .map(str::to_string)
+        .collect()
 }
 
 fn id_of(key: &str) -> Option<u64> {
@@ -253,7 +287,7 @@ fn plural(n: u32, noun: &str) -> String {
     }
 }
 
-fn format_bytes(n: u64) -> String {
+pub fn format_bytes(n: u64) -> String {
     match n {
         0..=1023 => format!("{n} B"),
         1024..=1_048_575 => format!("{} KB", n / 1024),
@@ -365,6 +399,34 @@ mod tests {
 
     fn titles(items: &[Item]) -> Vec<&str> {
         items.iter().map(|i| i.title.as_str()).collect()
+    }
+
+    #[test]
+    fn the_pane_shows_a_text_entry_line_by_line_and_an_image_without_text() {
+        let mut c = clipboard(
+            "pane",
+            &[
+                text("first line\n\n  second   \nthird", T0),
+                (Content::Image, "image/png", TINY_PNG, T0 + 1),
+            ],
+        );
+        let rows = c.items("", T0 + 2);
+        let image = c.preview(&rows[0]);
+        assert!(image.body.is_empty());
+        assert_eq!(image.facts[0].1, "image/png");
+        let text = c.preview(&rows[1]);
+        assert_eq!(media_type("text/plain;charset=utf-8"), "text/plain");
+        assert_eq!(text.body, ["first line", "  second", "third"]);
+    }
+
+    #[test]
+    fn a_long_entry_shows_only_its_first_lines() {
+        let long: String = (0..30).map(|i| format!("line {i}\n")).collect();
+        let mut c = clipboard("long", &[text(&long, T0)]);
+        let row = c.items("", T0).remove(0);
+        let body = c.preview(&row).body;
+        assert_eq!(body.len(), crate::layout::PANE_BODY_LINES);
+        assert_eq!(body[0], "line 0");
     }
 
     #[test]

@@ -8,7 +8,7 @@ use cosmic::widget::icon;
 use super::kit::eds::Shared;
 use super::kit::vcard::Contact;
 use crate::fuzzy::Fuzzy;
-use crate::providers::{Item, Kind, Outcome, Provider, ProviderId};
+use crate::providers::{Item, Kind, Outcome, Preview, Provider, ProviderId};
 
 /// Rows returned for a query.
 const MAX_ROWS: usize = 8;
@@ -200,6 +200,27 @@ impl Provider for Contacts {
     fn secondary(&self, item: &Item) -> Option<Outcome> {
         self.find(item).map(|c| Outcome::Copy(copy_text(c)))
     }
+
+    /// Every address and number, and the organization. Enter writes to the
+    /// first address when there is one.
+    fn preview(&self, item: &Item) -> Preview {
+        let Some(c) = self.find(item) else {
+            return Preview::default();
+        };
+        let mut facts = Vec::new();
+        for e in &c.emails {
+            facts.push(("Email".to_string(), e.clone()));
+        }
+        for p in &c.phones {
+            facts.push(("Phone".to_string(), p.clone()));
+        }
+        Preview {
+            description: (!c.org.is_empty()).then(|| c.org.clone()),
+            facts,
+            enter: (!c.emails.is_empty()).then_some("Write email"),
+            ..Preview::default()
+        }
+    }
 }
 
 fn mail_to(address: &str) -> Outcome {
@@ -281,6 +302,20 @@ mod tests {
         assert!(c.query("a").is_empty());
         assert!(c.query("  ").is_empty());
         assert!(c.query("zzzzqq").is_empty());
+    }
+
+    #[test]
+    fn the_pane_lists_every_address_and_says_enter_writes_to_the_first() {
+        let mut c = book();
+        let ada = c.query("lovelace").remove(0);
+        let p = c.preview(&ada);
+        assert_eq!(p.enter, Some("Write email"));
+        assert_eq!(p.description.as_deref(), Some("Analytical Engines"));
+        let labels: Vec<&str> = p.facts.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(labels, ["Email", "Email", "Phone"]);
+        // No address: Enter copies, as the row's kind says.
+        let adam = c.query("adam smith").remove(0);
+        assert_eq!(c.preview(&adam).enter, None);
     }
 
     #[test]

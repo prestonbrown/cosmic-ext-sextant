@@ -1,5 +1,5 @@
 //! Drawing the launcher window: the floating panel, the mode chips, section
-//! headers, rows and the answer card. Sizes come from [`crate::layout`], so
+//! headers, rows and the preview pane beside them. Sizes come from [`crate::layout`], so
 //! the surface can be sized to the content before it is drawn.
 
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -12,11 +12,10 @@ use cosmic::{Element, Theme};
 use crate::app::Message;
 use crate::engine::Mode;
 use crate::layout::{self, Entry};
-use crate::providers::{Item, Kind};
+use crate::providers::{Item, Kind, Preview};
 
-/// Alpha of the accent behind the selected row and the answer card.
+/// Alpha of the accent behind the selected row.
 const ACCENT_SOFT_ALPHA: f32 = 0.16;
-const ACCENT_BORDER_ALPHA: f32 = 0.35;
 /// Alpha of the text color for secondary and tertiary text.
 const MUTED_ALPHA: f32 = 0.68;
 const FAINT_ALPHA: f32 = 0.5;
@@ -26,7 +25,7 @@ const SHADOW_PEAK_ALPHA: f32 = 0.45;
 const SHADOW_STRIP_STOPS: usize = 6;
 /// Tiles per side in a shadow corner.
 const SHADOW_CORNER_TILES: usize = 8;
-const BORDER_WIDTH: f32 = 1.0;
+const BORDER_WIDTH: f32 = layout::PANEL_BORDER as f32;
 const SELECTION_BAR_WIDTH: f32 = 3.0;
 /// Space above and below the selection bar.
 const SELECTION_BAR_INSET: f32 = 8.0;
@@ -35,6 +34,8 @@ const SMALL_ICON_SIZE: u16 = 24;
 const FIELD_TEXT_SIZE: f32 = 20.0;
 const HEADER_TEXT_SIZE: f32 = 11.0;
 const CHIP_ACTIVE_ALPHA: f32 = 0.18;
+/// Width of a fact's label column in the pane.
+const FACT_LABEL_WIDTH: f32 = 72.0;
 
 /// The theme's colors and Sextant's own corner radii, read once per frame.
 #[derive(Clone, Copy)]
@@ -43,14 +44,12 @@ pub struct Palette {
     text: Color,
     accent_soft: Color,
     chip_active: Color,
-    accent_border: Color,
     muted: Color,
     faint: Color,
     line: Color,
     background: Color,
     chip: Color,
     radius_panel: [f32; 4],
-    radius_card: [f32; 4],
     radius_row: [f32; 4],
 }
 
@@ -69,14 +68,12 @@ impl Palette {
             text,
             accent_soft: with_alpha(accent, ACCENT_SOFT_ALPHA),
             chip_active: with_alpha(accent, CHIP_ACTIVE_ALPHA),
-            accent_border: with_alpha(accent, ACCENT_BORDER_ALPHA),
             muted: with_alpha(text, MUTED_ALPHA),
             faint: with_alpha(text, FAINT_ALPHA),
             line: c.bg_divider().into(),
             background: c.bg_color().into(),
             chip: c.primary(false).base.into(),
             radius_panel: [layout::PANEL_RADIUS; 4],
-            radius_card: [layout::CARD_RADIUS; 4],
             radius_row: [layout::ROW_RADIUS; 4],
         }
     }
@@ -344,17 +341,14 @@ pub fn list<'a>(
     let mut used = 0;
     for entry in &entries[top.min(entries.len())..] {
         // Only whole lines: a line that would be cut at the bottom is left out.
-        let line = layout::entry_height(results, *entry);
+        let line = layout::entry_height(*entry);
         if used + line > height {
             break;
         }
         used += line;
         column = column.push(match *entry {
             Entry::Header(section) => header(pal, section.label()),
-            Entry::Row(i) if results[i].kind == Kind::Answer => {
-                card(pal, &results[i], query, i == selected)
-            }
-            Entry::Row(i) => row(pal, &results[i], i == selected),
+            Entry::Row(i) => row(pal, &results[i], query, i == selected),
         });
     }
     widget::container(
@@ -369,8 +363,28 @@ pub fn list<'a>(
         left: layout::LIST_PAD_X as f32,
         right: layout::LIST_PAD_X as f32,
     })
-    .width(Length::Fill)
+    .width(Length::Fixed(
+        layout::list_width(layout::inner_width()) as f32
+    ))
     .into()
+}
+
+/// The area under the separator: the list, a divider, and the pane.
+pub fn split<'a>(
+    pal: Palette,
+    list: Element<'a, Message>,
+    pane: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let divider = widget::container(widget::Space::new())
+        .width(Length::Fixed(layout::DIVIDER_WIDTH as f32))
+        .height(Length::Fill)
+        .class(fill(pal.line, [0.0; 4]));
+    widget::Row::new()
+        .height(Length::Fill)
+        .push(list)
+        .push(divider)
+        .push(pane)
+        .into()
 }
 
 fn header<'a>(pal: Palette, label: &str) -> Element<'a, Message> {
@@ -391,7 +405,7 @@ fn header<'a>(pal: Palette, label: &str) -> Element<'a, Message> {
     .into()
 }
 
-fn row<'a>(pal: Palette, item: &'a Item, selected: bool) -> Element<'a, Message> {
+fn row<'a>(pal: Palette, item: &'a Item, query: &str, selected: bool) -> Element<'a, Message> {
     let small = matches!(item.kind, Kind::Web | Kind::Ask);
     let size = if small { SMALL_ICON_SIZE } else { ICON_SIZE };
     let icon: Element<'a, Message> = match &item.icon {
@@ -400,6 +414,7 @@ fn row<'a>(pal: Palette, item: &'a Item, selected: bool) -> Element<'a, Message>
     };
     let (title, subtitle) = match layout::short_web(&item.title).filter(|_| small) {
         Some((name, quoted)) => (name, Some(layout::web_subtitle(item.kind, quoted))),
+        None if item.kind == Kind::Answer => (item.title.as_str(), Some(answer_note(item, query))),
         None => (item.title.as_str(), item.subtitle.clone()),
     };
     let mut text = widget::Column::new()
@@ -479,48 +494,142 @@ fn selectable<'a>(
         .into()
 }
 
-/// An answer: the value large, what it answers above it, what Enter does
-/// at the right of the bottom line.
-fn card<'a>(pal: Palette, item: &'a Item, query: &'a str, selected: bool) -> Element<'a, Message> {
-    let mut footer = widget::Row::new().align_y(Alignment::Center);
-    let label = item
-        .subtitle
-        .as_deref()
-        .unwrap_or_else(|| layout::answer_label(query));
-    footer = footer.push(widget::text::caption(label).class(text_color(pal.muted)));
-    footer = footer.push(widget::Space::new().width(Length::Fill));
-    if selected && let Some(hint) = layout::enter_hint(item) {
-        footer = footer.push(hint_text(pal, hint));
-    }
-    let content = widget::Column::new()
-        .spacing(layout::CARD_LINE_GAP)
-        .push(one_line(
-            widget::text::caption(layout::question_lead(query)).class(text_color(pal.muted)),
+/// What an answer is: its own detail line, or the kind of question.
+fn answer_note(item: &Item, query: &str) -> String {
+    item.subtitle
+        .clone()
+        .unwrap_or_else(|| layout::answer_label(query).to_string())
+}
+
+/// The preview pane for the selected row. `preview` is None until the pane
+/// has been filled for it; the pane is then blank.
+pub fn pane<'a>(
+    pal: Palette,
+    item: Option<&'a Item>,
+    preview: Option<&'a Preview>,
+    query: &'a str,
+) -> Element<'a, Message> {
+    let content: Element<'a, Message> = match (item, preview) {
+        (Some(item), Some(preview)) if item.kind == Kind::Answer => {
+            answer_pane(pal, item, preview, query)
+        }
+        (Some(item), Some(preview)) => item_pane(pal, item, preview),
+        _ => widget::Space::new().into(),
+    };
+    widget::container(content)
+        .padding([
+            layout::PANE_PAD_TOP,
+            layout::PANE_PAD_X,
+            layout::PANE_PAD_BOTTOM,
+            layout::PANE_PAD_X,
+        ])
+        .width(Length::Fixed(
+            layout::pane_width(layout::inner_width()) as f32
         ))
+        .height(Length::Fill)
+        .clip(true)
+        .into()
+}
+
+fn pane_text<'a>(text: impl Into<String>, color: Color) -> widget::Text<'a, Theme> {
+    one_line(
+        widget::text(text.into())
+            .size(layout::PANE_TEXT_SIZE)
+            .class(text_color(color)),
+    )
+}
+
+/// An app, file, window or any other row: icon, title, a line about it,
+/// then any body text, the keys and facts. A clipboard entry leaves out the
+/// icon, which says nothing its text doesn't, to make room for the text.
+fn item_pane<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<'a, Message> {
+    let (title, description) = match layout::short_web(&item.title) {
+        Some((name, quoted)) if matches!(item.kind, Kind::Web | Kind::Ask) => {
+            (name, Some(quoted.to_string()))
+        }
+        _ => (item.title.as_str(), preview.description.clone()),
+    };
+    let mut column = widget::Column::new();
+    if item.kind != Kind::Clip {
+        let size = layout::PANE_ICON_SIZE;
+        let icon: Element<'a, Message> = match preview.icon.as_ref().or(item.icon.as_ref()) {
+            Some(h) => widget::icon(h.clone()).size(size).into(),
+            None => widget::Space::new().width(size).height(size).into(),
+        };
+        column = column
+            .push(icon)
+            .push(widget::Space::new().height(layout::PANE_ICON_GAP));
+    }
+    column = column.push(one_line(
+        widget::text(title)
+            .size(layout::PANE_TITLE_SIZE)
+            .font(cosmic::font::semibold()),
+    ));
+    if let Some(d) = description {
+        column = column.push(pane_text(d, pal.muted));
+    }
+    if item.kind == Kind::Ask {
+        column = column.push(pane_text(
+            "Nothing is sent until you press Enter.",
+            pal.muted,
+        ));
+    }
+    column.push(pane_rest(pal, item, preview)).into()
+}
+
+/// An answer: the question's left side, the value large, related values, Copy.
+fn answer_pane<'a>(
+    pal: Palette,
+    item: &'a Item,
+    preview: &'a Preview,
+    query: &'a str,
+) -> Element<'a, Message> {
+    widget::Column::new()
+        .spacing(layout::ANSWER_LINE_GAP)
+        .push(pane_text(layout::question_lead(query), pal.muted))
         .push(one_line(
             widget::text(item.title.as_str())
                 .size(layout::answer_size(item.title.chars().count()))
                 .font(cosmic::font::semibold()),
         ))
-        .push(footer);
-    let inner = widget::container(content)
-        .padding([layout::CARD_PAD_Y, layout::CARD_PAD_X])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_y(Alignment::Center)
-        .class(cosmic::style::Container::custom(move |_: &Theme| {
-            container::Style {
-                background: Some(pal.accent_soft.into()),
-                border: border::rounded(rounded(pal.radius_card))
-                    .color(pal.accent_border)
-                    .width(BORDER_WIDTH),
-                ..container::Style::default()
-            }
-        }));
-    widget::container(inner)
-        .padding([layout::CARD_MARGIN_Y, 0])
-        .width(Length::Fill)
-        .height(Length::Fixed(layout::CARD_HEIGHT as f32))
-        .clip(true)
+        .push(pane_text(answer_note(item, query), pal.muted))
+        .push(pane_rest(pal, item, preview))
         .into()
+}
+
+/// Below a pane's heading: body lines, the keys, then facts.
+fn pane_rest<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<'a, Message> {
+    let mut column = widget::Column::new().spacing(layout::PANE_LINE_GAP);
+    let block_gap = || widget::Space::new().height(layout::PANE_BLOCK_GAP - layout::PANE_LINE_GAP);
+    if !preview.body.is_empty() {
+        column = column.push(block_gap());
+        for line in &preview.body {
+            column = column.push(pane_text(line.as_str(), pal.muted));
+        }
+    }
+    let actions = layout::pane_actions(item, preview.enter);
+    if !actions.is_empty() {
+        column = column.push(block_gap());
+    }
+    for a in actions {
+        column = column.push(
+            widget::Row::new()
+                .push(pane_text(a.label, pal.text).width(Length::Fill))
+                .push(pane_text(a.keys, pal.faint)),
+        );
+    }
+    if !preview.facts.is_empty() {
+        column = column.push(block_gap());
+        for (label, value) in &preview.facts {
+            column = column.push(
+                widget::Row::new()
+                    .spacing(layout::ROW_GAP)
+                    .push(
+                        pane_text(label.as_str(), pal.faint).width(Length::Fixed(FACT_LABEL_WIDTH)),
+                    )
+                    .push(pane_text(value.as_str(), pal.muted)),
+            );
+        }
+    }
+    column.into()
 }

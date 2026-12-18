@@ -278,6 +278,31 @@ pub fn reveal(item: &Item) -> Outcome {
     ])
 }
 
+/// A file's size, or that it is a folder, and how long ago it changed, for
+/// the pane. Reads the disk: call it off the UI thread.
+pub fn metadata_facts(path: &Path, now_ms: i64) -> Vec<(String, String)> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Vec::new();
+    };
+    let mut facts = vec![if meta.is_dir() {
+        ("Kind".to_string(), "Folder".to_string())
+    } else {
+        (
+            "Size".to_string(),
+            crate::clipboard::format_bytes(meta.len()),
+        )
+    }];
+    let changed = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    if let Some(t) = changed {
+        let at = crate::clipboard::ago(now_ms, t.as_millis() as i64);
+        facts.push(("Modified".to_string(), at));
+    }
+    facts
+}
+
 /// Ctrl-Y: a quick look in cosmic-ext-previewer.
 pub fn preview(item: &Item) -> Outcome {
     Outcome::Spawn(vec!["cosmic-ext-previewer".into(), item.key.clone()])
@@ -286,6 +311,28 @@ pub fn preview(item: &Item) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pane_gets_a_file_size_or_says_folder_and_how_old() {
+        let dir = std::env::temp_dir().join(format!("sextant-meta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("five.txt");
+        std::fs::write(&file, "hello").unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let facts = metadata_facts(&file, now);
+        let dir_facts = metadata_facts(&dir, now + 2 * 3_600_000);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let pair = |l: &str, v: &str| (l.to_string(), v.to_string());
+        assert_eq!(facts, [pair("Size", "5 B"), pair("Modified", "just now")]);
+        assert_eq!(
+            dir_facts,
+            [pair("Kind", "Folder"), pair("Modified", "2 h ago")]
+        );
+        assert!(metadata_facts(&dir, now).is_empty());
+    }
 
     #[test]
     fn icons_follow_the_extension() {
