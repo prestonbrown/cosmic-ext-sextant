@@ -1,13 +1,22 @@
 //! What the launcher window shows, as pure functions: which section each row
-//! belongs to, the order the sections appear in, what Enter will do, and how
-//! tall the panel is. The view draws exactly these sizes, so the surface can be
-//! resized to the content before the content is drawn.
+//! belongs to, the order the sections appear in, what Enter will do, how the
+//! panel splits between the list and the preview pane, and how tall it is.
+//! The view draws exactly these sizes, so the surface can be resized to the
+//! content before the content is drawn.
+
+use sextant_answers::connector;
 
 use crate::providers::{Item, Kind};
 
 /// Logical pixels. Every drawn row has a fixed height so the panel's height
 /// is known from the rows alone.
-pub const PANEL_WIDTH: u32 = 760;
+pub const PANEL_WIDTH: u32 = 900;
+/// The hairline around the panel.
+pub const PANEL_BORDER: u32 = 1;
+/// The list's share of the panel's inner width, in percent; the preview pane
+/// takes the rest, past a one-pixel divider.
+pub const LIST_SHARE_PCT: u32 = 56;
+pub const DIVIDER_WIDTH: u32 = 1;
 /// Transparent border around the panel; the drop shadow is drawn into it.
 pub const SHADOW_PAD: u32 = 40;
 pub const FIELD_HEIGHT: u32 = 60;
@@ -18,7 +27,9 @@ pub const LIST_PAD_TOP: u32 = 6;
 pub const LIST_PAD_BOTTOM: u32 = 8;
 pub const ROW_HEIGHT: u32 = 46;
 pub const HEADER_HEIGHT: u32 = 28;
-pub const CARD_HEIGHT: u32 = 128;
+/// The list area is never shorter than this while the pane is shown, so the
+/// pane's content fits beside a short list.
+pub const PANE_MIN_HEIGHT: u32 = 340;
 /// Sextant's own corner radii, independent of the theme's.
 pub const PANEL_RADIUS: f32 = 14.0;
 pub const ROW_RADIUS: f32 = 8.0;
@@ -48,20 +59,30 @@ pub const HEADER_PAD_BOTTOM: u16 = 4;
 pub const ROW_GAP: u16 = 12;
 pub const ROW_PAD_LEFT: u16 = 9;
 pub const ROW_PAD_RIGHT: u16 = 12;
-pub const CARD_PAD_X: u16 = 20;
-pub const CARD_PAD_Y: u16 = 14;
-/// Space above and below the card inside its fixed height.
-pub const CARD_MARGIN_Y: u16 = 4;
-pub const CARD_LINE_GAP: u16 = 2;
-/// The answer card's corner radius, a little inside the panel's.
-pub const CARD_RADIUS: f32 = PANEL_RADIUS - 2.0;
+/// The preview pane's padding and the gaps between its blocks.
+pub const PANE_PAD_TOP: u16 = 22;
+pub const PANE_PAD_X: u16 = 20;
+pub const PANE_PAD_BOTTOM: u16 = 16;
+pub const PANE_ICON_SIZE: u16 = 64;
+pub const PANE_TITLE_SIZE: f32 = 19.0;
+pub const PANE_TEXT_SIZE: f32 = 13.0;
+/// Space after the icon, and between the title block, actions and facts.
+pub const PANE_ICON_GAP: u16 = 14;
+pub const PANE_BLOCK_GAP: u16 = 18;
+pub const PANE_LINE_GAP: u16 = 6;
+/// Width of a fact's label column in the pane.
+pub const FACT_LABEL_WIDTH: f32 = 72.0;
+/// Space between an answer's lead, value and note.
+pub const ANSWER_LINE_GAP: u16 = 2;
+/// Lines of body text (a clipboard entry, related conversions) shown at most.
+pub const PANE_BODY_LINES: usize = 5;
 /// Horizontal padding of the AI answer panel.
 pub const AI_PAD_X: u16 = 16;
-/// The answer value's size, and the smallest it shrinks to.
-pub const ANSWER_SIZE: f32 = 34.0;
+/// The answer value's size in the pane, and the smallest it shrinks to.
+pub const ANSWER_SIZE: f32 = 30.0;
 pub const ANSWER_SIZE_MIN: f32 = 14.0;
-/// Characters of the answer value that fit the card at `ANSWER_SIZE`.
-pub const ANSWER_FIT_CHARS: usize = 34;
+/// Characters of the answer value that fit the pane at `ANSWER_SIZE`.
+pub const ANSWER_FIT_CHARS: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -90,7 +111,7 @@ impl Section {
     }
 }
 
-/// The section a row is listed under; answers stand alone, as a card.
+/// The section a row is listed under; answers stand alone, first.
 pub fn section(kind: Kind) -> Option<Section> {
     match kind {
         Kind::App => Some(Section::Apps),
@@ -136,7 +157,7 @@ pub fn enter_hint(item: &Item) -> Option<&'static str> {
 }
 
 /// Text size for an answer value of `chars` characters: full size while it
-/// fits the card's width, smaller for longer values, never below the minimum.
+/// fits the pane's width, smaller for longer values, never below the minimum.
 pub fn answer_size(chars: usize) -> f32 {
     if chars <= ANSWER_FIT_CHARS {
         return ANSWER_SIZE;
@@ -163,15 +184,6 @@ pub fn short_web(title: &str) -> Option<(&str, &str)> {
         .unwrap_or(head)
         .trim_end();
     (!head.is_empty()).then(|| (head, &title[at..]))
-}
-
-/// Where a conversion's question ends: " in ", " to " or " as ".
-fn connector(query: &str) -> Option<usize> {
-    let lower = query.to_ascii_lowercase();
-    [" in ", " to ", " as "]
-        .iter()
-        .filter_map(|c| lower.find(c))
-        .min()
 }
 
 /// The line above an answer's value: the question's left side, as in
@@ -216,10 +228,9 @@ pub fn entries(items: &[Item]) -> Vec<Entry> {
     out
 }
 
-pub fn entry_height(items: &[Item], entry: Entry) -> u32 {
+pub fn entry_height(entry: Entry) -> u32 {
     match entry {
         Entry::Header(_) => HEADER_HEIGHT,
-        Entry::Row(i) if items[i].kind == Kind::Answer => CARD_HEIGHT,
         Entry::Row(_) => ROW_HEIGHT,
     }
 }
@@ -246,14 +257,214 @@ pub fn rows_in_view(entries: &[Entry], heights: &[u32], top: usize, avail: u32) 
     rows.max(1)
 }
 
-/// The panel's height for a list area of `list` pixels (0 for no rows).
+/// The height of the area below the separator for a list of `list` pixels:
+/// the list, or the pane's minimum when that is taller; 0 for no rows.
+pub fn area_height(list: u32) -> u32 {
+    if list == 0 {
+        0
+    } else {
+        list.max(PANE_MIN_HEIGHT)
+    }
+}
+
+/// The panel's height for a list of `list` pixels (0 for no rows).
 pub fn panel_height(list: u32) -> u32 {
     let chrome = FIELD_HEIGHT + CHIPS_HEIGHT;
     if list == 0 {
         chrome
     } else {
-        chrome + SEPARATOR_HEIGHT + LIST_PAD_TOP + list + LIST_PAD_BOTTOM
+        chrome + SEPARATOR_HEIGHT + LIST_PAD_TOP + area_height(list) + LIST_PAD_BOTTOM
     }
+}
+
+/// The panel's width inside its hairline.
+pub fn inner_width() -> u32 {
+    PANEL_WIDTH - 2 * PANEL_BORDER
+}
+
+/// The list's width in a panel `inner` pixels wide.
+pub fn list_width(inner: u32) -> u32 {
+    inner * LIST_SHARE_PCT / 100
+}
+
+/// The pane's width in a panel `inner` pixels wide: what the list and the
+/// divider leave.
+pub fn pane_width(inner: u32) -> u32 {
+    inner - list_width(inner) - DIVIDER_WIDTH
+}
+
+/// One line of the pane's action list: what a key does with the selected row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaneAction {
+    pub label: &'static str,
+    pub keys: &'static str,
+}
+
+/// The keys that do something with `item`, as app.rs handles them. `enter`
+/// names Enter's action when the row's kind alone doesn't tell (a contact with
+/// an email address is written to; one without is copied).
+pub fn pane_actions(item: &Item, enter: Option<&'static str>) -> Vec<PaneAction> {
+    let act = |label, keys| PaneAction { label, keys };
+    let Some(primary) = enter.or_else(|| enter_hint(item)) else {
+        return Vec::new();
+    };
+    let mut out = vec![act(primary, "↵")];
+    if crate::providers::paths::is_file_row(item) {
+        out.push(act("Open folder", "⌃↵"));
+        out.push(act("Quick look", "⌃Y"));
+    }
+    match item.kind {
+        Kind::Contact if primary != "Copy" => out.push(act("Copy", "⌃↵")),
+        Kind::Clip => {
+            out.push(act("Pin or unpin", "⌃⇧P"));
+            out.push(act("Delete", "⌃D"));
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Height of the bands the panel's fill is drawn in. The software renderer
+/// rasterizes every shape a damaged region touches over the shape's whole
+/// area, so a single panel-sized fill would be redrawn in full once for each
+/// changed region; a band costs only its own pixels. Full-width bands keep the
+/// number of damaged regions low (one per band) where smaller tiles would
+/// split them further.
+pub const PANEL_BAND: u32 = 48;
+
+/// What a piece of the panel's background is painted with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paint {
+    /// The shadow's darkest shade, under the panel's rounded corners.
+    Shadow,
+    /// The hairline's color.
+    Line,
+    /// The panel's fill, drawn over the hairline's color.
+    Fill,
+    /// The fill already composited over the hairline's color, for pieces
+    /// with no hairline piece beneath them.
+    Interior,
+}
+
+/// One rectangle of the panel's background in panel coordinates, with its
+/// corner radii (top left, top right, bottom right, bottom left).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Piece {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub radius: [f32; 4],
+    pub paint: Paint,
+}
+
+/// The panel's background as pieces, drawn in order: the shadow under the
+/// corners, the hairline ring, and the fill inside it. It looks the same as
+/// one hairline-colored rounded rectangle under a fill rounded rectangle
+/// inset by the border, but no piece is taller than a band, except the 1 px
+/// side edges. Bands start at the panel's top, so a change of height moves
+/// only the bottom pieces.
+///
+/// The corners are blocks twice the radius on a side, since the renderer
+/// clamps a radius to half the shape's side.
+pub fn panel_pieces(width: u32, height: u32) -> Vec<Piece> {
+    let b = PANEL_BORDER;
+    let r = PANEL_RADIUS;
+    let c = 2 * PANEL_RADIUS as u32;
+    let shadow = PANEL_RADIUS as u32;
+    let inner = r - b as f32;
+    let piece = |x, y, width, height, radius, paint| Piece {
+        x,
+        y,
+        width,
+        height,
+        radius,
+        paint,
+    };
+    let mut out = vec![
+        piece(0, 0, shadow, shadow, [0.0; 4], Paint::Shadow),
+        piece(width - shadow, 0, shadow, shadow, [0.0; 4], Paint::Shadow),
+        piece(0, height - shadow, shadow, shadow, [0.0; 4], Paint::Shadow),
+        piece(
+            width - shadow,
+            height - shadow,
+            shadow,
+            shadow,
+            [0.0; 4],
+            Paint::Shadow,
+        ),
+    ];
+    if width < 2 * c || height < 2 * c {
+        out.push(piece(0, 0, width, height, [r; 4], Paint::Line));
+        out.push(piece(
+            b,
+            b,
+            width - 2 * b,
+            height - 2 * b,
+            [inner; 4],
+            Paint::Fill,
+        ));
+        return out;
+    }
+    let (right, bottom) = (width - c, height - c);
+    // Corner blocks: the hairline's rounded corner, the fill's over it.
+    let corners = [
+        (0, 0, [r, 0.0, 0.0, 0.0], [inner, 0.0, 0.0, 0.0], b, b),
+        (
+            right,
+            0,
+            [0.0, r, 0.0, 0.0],
+            [0.0, inner, 0.0, 0.0],
+            right,
+            b,
+        ),
+        (
+            right,
+            bottom,
+            [0.0, 0.0, r, 0.0],
+            [0.0, 0.0, inner, 0.0],
+            right,
+            bottom,
+        ),
+        (
+            0,
+            bottom,
+            [0.0, 0.0, 0.0, r],
+            [0.0, 0.0, 0.0, inner],
+            b,
+            bottom,
+        ),
+    ];
+    for (x, y, line, fill, fx, fy) in corners {
+        out.push(piece(x, y, c, c, line, Paint::Line));
+        out.push(piece(fx, fy, c - b, c - b, fill, Paint::Fill));
+    }
+    // The hairline's straight edges.
+    out.push(piece(c, 0, right - c, b, [0.0; 4], Paint::Line));
+    out.push(piece(c, height - b, right - c, b, [0.0; 4], Paint::Line));
+    out.push(piece(0, c, b, bottom - c, [0.0; 4], Paint::Line));
+    out.push(piece(width - b, c, b, bottom - c, [0.0; 4], Paint::Line));
+    // The fill between the corner blocks, then the middle, in bands.
+    out.push(piece(c, b, right - c, c - b, [0.0; 4], Paint::Interior));
+    out.push(piece(
+        c,
+        bottom,
+        right - c,
+        c - b,
+        [0.0; 4],
+        Paint::Interior,
+    ));
+    for (y, h) in spans(c, bottom, PANEL_BAND) {
+        out.push(piece(b, y, width - 2 * b, h, [0.0; 4], Paint::Interior));
+    }
+    out
+}
+
+/// `start..end` cut into lengths of `step`, the last one shorter: (start, length).
+fn spans(start: u32, end: u32, step: u32) -> impl Iterator<Item = (u32, u32)> {
+    (start..end)
+        .step_by(step as usize)
+        .map(move |at| (at, step.min(end - at)))
 }
 
 /// The layer surface's height: the panel and its shadow border.
@@ -454,13 +665,193 @@ mod tests {
     fn panel_height_follows_the_list_up_to_the_cap() {
         // No rows: field and chips only.
         assert_eq!(panel_height(0), 100);
-        // Three rows: chrome 100 + separator 1 + pads 6 + 8 + three rows.
-        let rows = 3 * ROW_HEIGHT;
-        assert_eq!(panel_height(list_height(&[ROW_HEIGHT; 3])), 115 + rows);
+        // Chrome 100 + separator 1 + pads 6 + 8 around the area.
+        let chrome = 115;
+        // Eight rows (368 px) are taller than the pane's minimum.
+        assert_eq!(panel_height(list_height(&[ROW_HEIGHT; 8])), chrome + 368);
         // Many rows stop at the cap.
         assert_eq!(list_height(&[ROW_HEIGHT; 30]), 416);
-        assert_eq!(panel_height(416), 531);
+        assert_eq!(panel_height(416), chrome + 416);
         assert_eq!(surface_height(259), 339);
+    }
+
+    /// How many pieces of the hairline ring and the fill between the corner
+    /// blocks cover each pixel of a `width` × `height` panel.
+    fn ring_and_interior_cover(width: u32, height: u32) -> Vec<u32> {
+        let mut count = vec![0; (width * height) as usize];
+        for p in panel_pieces(width, height) {
+            if matches!(p.paint, Paint::Line | Paint::Interior) {
+                for y in p.y..p.y + p.height {
+                    for x in p.x..p.x + p.width {
+                        count[(y * width + x) as usize] += 1;
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn the_panel_pieces_cover_the_panel_once_without_gaps() {
+        for (w, h) in [(120, 90), (900, 535), (900, 611), (57, 56)] {
+            let count = ring_and_interior_cover(w, h);
+            assert!(count.iter().all(|&n| n == 1), "{w}×{h}");
+        }
+    }
+
+    #[test]
+    fn no_piece_is_taller_than_a_band_but_the_side_edges() {
+        let pieces = panel_pieces(900, 535);
+        let tall: Vec<_> = pieces.iter().filter(|p| p.height > 48).collect();
+        // The left and right hairline, 1 px wide, from corner block to corner block.
+        assert_eq!(tall.len(), 2);
+        assert!(tall.iter().all(|p| p.width == 1 && p.height == 535 - 56));
+        // The middle: bands from y = 28 down to the bottom corner blocks at 507.
+        let bands: Vec<_> = pieces
+            .iter()
+            .filter(|p| p.paint == Paint::Interior && p.y >= 28 && p.y < 507)
+            .map(|p| (p.y, p.height, p.x, p.width))
+            .collect();
+        assert_eq!(bands.len(), 10);
+        assert_eq!(bands[0], (28, 48, 1, 898));
+        assert_eq!(bands[9], (460, 47, 1, 898));
+    }
+
+    #[test]
+    fn a_corner_is_the_hairlines_curve_with_the_fills_curve_inside_it() {
+        let pieces = panel_pieces(900, 535);
+        let at = |x, y| pieces.iter().filter(move |p| p.x == x && p.y == y);
+        let top_left: Vec<_> = at(0, 0).filter(|p| p.paint == Paint::Line).collect();
+        assert_eq!(top_left.len(), 1);
+        assert_eq!((top_left[0].width, top_left[0].height), (28, 28));
+        assert_eq!(top_left[0].radius, [14.0, 0.0, 0.0, 0.0]);
+        let fill: Vec<_> = at(1, 1).collect();
+        assert_eq!(fill.len(), 1);
+        assert_eq!(fill[0].paint, Paint::Fill);
+        assert_eq!((fill[0].width, fill[0].height), (27, 27));
+        assert_eq!(fill[0].radius, [13.0, 0.0, 0.0, 0.0]);
+        // Bottom right: the block's top left is 28 px in from both far edges.
+        let bottom_right: Vec<_> = at(872, 507).collect();
+        assert_eq!(bottom_right.len(), 2);
+        assert_eq!(bottom_right[0].radius, [0.0, 0.0, 14.0, 0.0]);
+        assert_eq!(bottom_right[1].radius, [0.0, 0.0, 13.0, 0.0]);
+        assert_eq!((bottom_right[1].width, bottom_right[1].height), (27, 27));
+        // The shadow under each rounded corner is a 14 px square.
+        let shadows = pieces.iter().filter(|p| p.paint == Paint::Shadow).count();
+        assert_eq!(shadows, 4);
+    }
+
+    #[test]
+    fn a_taller_panel_changes_only_the_bottom_pieces() {
+        // Bands start at y = 28 and repeat every 48 px: 28, 76, … 412, 460.
+        // Both heights share every piece ending at or above y = 460.
+        let above = |h| -> Vec<Piece> {
+            panel_pieces(900, h)
+                .into_iter()
+                .filter(|p| p.y + p.height <= 460)
+                .collect()
+        };
+        let (short, tall) = (above(535), above(611));
+        // Two shadows and two corner blocks of two pieces at the top, the top
+        // edge, the band between the corners, nine bands.
+        assert_eq!(short.len(), 17);
+        assert_eq!(short, tall);
+    }
+
+    #[test]
+    fn a_panel_too_small_for_corner_blocks_is_two_whole_shapes() {
+        let pieces = panel_pieces(50, 40);
+        let shapes: Vec<_> = pieces.iter().filter(|p| p.paint != Paint::Shadow).collect();
+        assert_eq!(shapes.len(), 2);
+        assert_eq!(
+            (shapes[0].width, shapes[0].height, shapes[0].paint),
+            (50, 40, Paint::Line)
+        );
+        assert_eq!(
+            (shapes[1].x, shapes[1].width, shapes[1].paint),
+            (1, 48, Paint::Fill)
+        );
+    }
+
+    #[test]
+    fn a_short_list_is_as_tall_as_the_pane_needs() {
+        let one = list_height(&[ROW_HEIGHT]);
+        assert_eq!(area_height(one), PANE_MIN_HEIGHT);
+        assert_eq!(panel_height(one), 115 + PANE_MIN_HEIGHT);
+        // Exactly the minimum stays the minimum; one pixel more is the list.
+        assert_eq!(area_height(PANE_MIN_HEIGHT), PANE_MIN_HEIGHT);
+        assert_eq!(area_height(PANE_MIN_HEIGHT + 1), PANE_MIN_HEIGHT + 1);
+        // No rows: no list and no pane.
+        assert_eq!(area_height(0), 0);
+    }
+
+    #[test]
+    fn list_divider_and_pane_fill_the_panel_at_about_56_to_44() {
+        let inner = inner_width();
+        assert_eq!(inner, PANEL_WIDTH - 2);
+        let (list, pane) = (list_width(inner), pane_width(inner));
+        assert_eq!(list + DIVIDER_WIDTH + pane, inner);
+        assert_eq!(list, 502);
+        assert_eq!(pane, 395);
+        // The list is the larger side.
+        assert!(list > pane);
+    }
+
+    #[test]
+    fn answers_are_listed_as_plain_rows_beside_the_pane() {
+        let rows = vec![item(Kind::Answer, "8 km"), item(Kind::Web, "web")];
+        let heights: Vec<u32> = entries(&rows).into_iter().map(entry_height).collect();
+        assert_eq!(heights, [ROW_HEIGHT, HEADER_HEIGHT, ROW_HEIGHT]);
+    }
+
+    fn actions(item: &Item, enter: Option<&'static str>) -> Vec<(&'static str, &'static str)> {
+        pane_actions(item, enter)
+            .into_iter()
+            .map(|a| (a.label, a.keys))
+            .collect()
+    }
+
+    #[test]
+    fn the_pane_lists_the_keys_each_kind_answers_to() {
+        assert_eq!(actions(&item(Kind::App, "Firefox"), None), [("Open", "↵")]);
+        assert_eq!(
+            actions(&item(Kind::File, "/home/p/a.pdf"), None),
+            [("Open", "↵"), ("Open folder", "⌃↵"), ("Quick look", "⌃Y")]
+        );
+        assert_eq!(
+            actions(&item(Kind::Clip, "clip:1"), None),
+            [("Copy", "↵"), ("Pin or unpin", "⌃⇧P"), ("Delete", "⌃D")]
+        );
+        assert_eq!(actions(&item(Kind::Answer, "8 km"), None), [("Copy", "↵")]);
+        assert_eq!(actions(&item(Kind::Window, "w"), None), [("Switch", "↵")]);
+    }
+
+    #[test]
+    fn a_pasted_path_gets_file_keys_but_a_web_address_does_not() {
+        let mut path = item(Kind::Path, "/etc/hosts");
+        path.key = "/etc/hosts".to_string();
+        assert_eq!(actions(&path, None).len(), 3);
+        let mut url = item(Kind::Path, "example.com");
+        url.key = "https://example.com".to_string();
+        assert_eq!(actions(&url, None), [("Open", "↵")]);
+    }
+
+    #[test]
+    fn a_contact_with_an_address_is_written_to_and_copied_with_ctrl_enter() {
+        let c = item(Kind::Contact, "Ada");
+        assert_eq!(
+            actions(&c, Some("Write email")),
+            [("Write email", "↵"), ("Copy", "⌃↵")]
+        );
+        // Without an address Enter already copies: no second line saying the same.
+        assert_eq!(actions(&c, None), [("Copy", "↵")]);
+    }
+
+    #[test]
+    fn a_hint_row_lists_no_keys() {
+        let mut hint = item(Kind::Clip, "Super");
+        hint.key = "hint:super".to_string();
+        assert!(pane_actions(&hint, None).is_empty());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Runs a query through every provider and ranks the merged results.
 
 use crate::frecency::Frecency;
-use crate::providers::{Item, Kind, Outcome, Provider, ProviderId};
+use crate::providers::{Item, Kind, Outcome, Preview, Provider, ProviderId};
 
 /// Spotlight's browse modes, Ctrl-1 to Ctrl-4 here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -194,6 +194,21 @@ impl Engine {
         outcome
     }
 
+    /// The pane's content for `item`: its provider's preview, plus how often
+    /// it was opened when that is worth saying.
+    pub fn preview(&self, item: &Item) -> Preview {
+        let mut preview = self
+            .providers
+            .iter()
+            .find(|p| p.id() == item.provider)
+            .map(|p| p.preview(item))
+            .unwrap_or_default();
+        if let Some(fact) = opened_fact(item.kind, self.frecency.picks(&item.key)) {
+            preview.facts.push(fact);
+        }
+        preview
+    }
+
     /// What Ctrl-Enter does with `item`, if its provider gives it a second action.
     pub fn secondary(&self, item: &Item) -> Option<Outcome> {
         self.providers
@@ -201,6 +216,20 @@ impl Engine {
             .find(|p| p.id() == item.provider)
             .and_then(|p| p.secondary(item))
     }
+}
+
+/// "Opened 3 times" for apps and files picked before; nothing for other kinds
+/// or for a row never picked.
+pub fn opened_fact(kind: Kind, picks: u32) -> Option<(String, String)> {
+    if picks == 0 || !matches!(kind, Kind::App | Kind::File | Kind::Path) {
+        return None;
+    }
+    let times = if picks == 1 {
+        "once".to_string()
+    } else {
+        format!("{picks} times")
+    };
+    Some(("Opened".to_string(), times))
 }
 
 #[cfg(test)]
@@ -525,5 +554,33 @@ mod tests {
             Frecency::default(),
         );
         assert_eq!(e.search("x", Mode::All, NOW).len(), MAX_RESULTS);
+    }
+
+    #[test]
+    fn the_pane_says_how_often_an_app_was_opened() {
+        let mut e = Engine::new(
+            vec![Box::new(Fixed(
+                ProviderId::Apps,
+                vec![("Firefox", 10, Kind::App)],
+            ))],
+            Frecency::default(),
+        );
+        let row = e.search("fire", Mode::All, NOW).remove(0);
+        assert!(e.preview(&row).facts.is_empty());
+        e.activate(&row, NOW);
+        e.activate(&row, NOW);
+        assert_eq!(
+            e.preview(&row).facts,
+            [("Opened".to_string(), "2 times".to_string())]
+        );
+    }
+
+    #[test]
+    fn opened_counts_read_as_words_and_skip_kinds_that_are_not_opened() {
+        assert_eq!(opened_fact(Kind::File, 1).unwrap().1, "once");
+        // A pasted path is a file too.
+        assert_eq!(opened_fact(Kind::Path, 3).unwrap().1, "3 times");
+        assert_eq!(opened_fact(Kind::App, 0), None);
+        assert_eq!(opened_fact(Kind::Contact, 5), None);
     }
 }

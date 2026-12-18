@@ -56,6 +56,11 @@ impl Frecency {
         (MAX_BOOST * (1.0 - 1.0 / (1.0 + weight / 3.0))) as u32
     }
 
+    /// How many times `key` was picked.
+    pub fn picks(&self, key: &str) -> u32 {
+        self.picks.get(key).map_or(0, |&(count, _)| count)
+    }
+
     pub fn record(&mut self, key: &str, now: u64) {
         let e = self.picks.entry(key.to_string()).or_insert((0, now));
         e.0 = e.0.saturating_add(1);
@@ -97,6 +102,17 @@ mod tests {
         let many = f.boost("a", NOW);
         assert!(once > 0 && many > once, "once {once}, many {many}");
         assert!(many < 600, "many {many}");
+    }
+
+    #[test]
+    fn picks_count_every_record() {
+        let mut f = Frecency::default();
+        assert_eq!(f.picks("a"), 0);
+        f.record("a", NOW);
+        f.record("a", NOW + 1);
+        f.record("b", NOW);
+        assert_eq!(f.picks("a"), 2);
+        assert_eq!(f.picks("b"), 1);
     }
 
     #[test]

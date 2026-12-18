@@ -72,6 +72,25 @@ pub enum Outcome {
     Nothing,
 }
 
+/// What the preview pane shows for a row beyond its title. Built from what the
+/// provider already holds in memory; anything slower (file metadata, related
+/// conversions) arrives later through the app.
+#[derive(Debug, Clone, Default)]
+pub struct Preview {
+    /// A larger icon than the row's, when the provider can look one up.
+    pub icon: Option<icon::Handle>,
+    /// The pane's title, when it differs from the row's.
+    pub title: Option<String>,
+    /// One line under the title.
+    pub description: Option<String>,
+    /// Lines of text below the actions: a clipboard entry, related conversions.
+    pub body: Vec<String>,
+    /// Label and value pairs at the bottom.
+    pub facts: Vec<(String, String)>,
+    /// What Enter does, when the row's kind alone doesn't say.
+    pub enter: Option<&'static str>,
+}
+
 pub trait Provider {
     fn id(&self) -> ProviderId;
     /// Runs on every keystroke on the UI thread: must return within about 1 ms.
@@ -80,5 +99,12 @@ pub trait Provider {
     /// What Ctrl-Enter does with `item`, when it differs from Enter.
     fn secondary(&self, _item: &Item) -> Option<Outcome> {
         None
+    }
+    /// The pane's content for `item`; by default its subtitle as the description.
+    fn preview(&self, item: &Item) -> Preview {
+        Preview {
+            description: item.subtitle.clone(),
+            ..Preview::default()
+        }
     }
 }
