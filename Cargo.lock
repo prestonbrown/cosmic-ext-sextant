@@ -919,6 +919,7 @@ name = "cosmic-ext-sextant"
 version = "0.1.0"
 dependencies = [
  "libcosmic",
+ "sextant-answers",
  "tokio",
 ]
 
@@ -4194,6 +4195,10 @@ dependencies = [
  "quote",
  "syn 3.0.3",
 ]
+
+[[package]]
+name = "sextant-answers"
+version = "0.1.0"
 
 [[package]]
 name = "sha2"

@@ -6,7 +6,11 @@ license = "GPL-3.0-or-later"
 description = "A fast keyboard launcher for the COSMIC desktop"
 repository = "https://github.com/prestonbrown/cosmic-ext-sextant"
 
+[workspace]
+members = [".", "crates/sextant-answers"]
+
 [dependencies]
+sextant-answers = { path = "crates/sextant-answers" }
 # Software renderer only: the GPU renderer re-initializes per surface and misses
 # the 50 ms show budget (docs/DESIGN.md).
 libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["winit", "wayland", "tokio", "multi-window"] }
