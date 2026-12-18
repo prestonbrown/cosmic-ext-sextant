@@ -5,6 +5,8 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use cosmic::iced::advanced::text::{Ellipsize, EllipsizeHeightLimit, Wrapping};
+use cosmic::iced::advanced::widget::Tree;
+use cosmic::iced::advanced::{self, Renderer as _, Widget};
 use cosmic::iced::{Alignment, Background, Color, Gradient, Length, Padding, border, gradient};
 use cosmic::widget::{self, container};
 use cosmic::{Element, Theme};
@@ -47,7 +49,6 @@ pub struct Palette {
     line: Color,
     background: Color,
     chip: Color,
-    radius_panel: [f32; 4],
     radius_row: [f32; 4],
 }
 
@@ -71,7 +72,6 @@ impl Palette {
             line: c.bg_divider().into(),
             background: c.bg_color().into(),
             chip: c.primary(false).base.into(),
-            radius_panel: [layout::PANEL_RADIUS; 4],
             radius_row: [layout::ROW_RADIUS; 4],
         }
     }
@@ -106,46 +106,18 @@ pub fn panel<'a>(
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     // The hairline is a line-colored rounded fill with the panel's fill
-    // inset by its width; the renderer's own border draws square corners.
-    let inner = widget::container(content)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .class(fill(
-            pal.background,
-            pal.radius_panel.map(|r| r - BORDER_WIDTH),
-        ));
-    let body = widget::container(inner)
+    // inset by its width (the renderer's own border draws square corners),
+    // and the shadow continues under the rounded corners. All of it is drawn
+    // in small pieces (see `layout::panel_pieces`).
+    let body = widget::container(content)
         .padding(BORDER_WIDTH)
         .width(Length::Fixed(layout::PANEL_WIDTH as f32))
-        .height(Length::Fixed(height as f32))
-        .class(fill(pal.line, pal.radius_panel));
-    // Under the rounded corners the shadow continues: four small squares
-    // beneath the panel. A fill of the panel's whole area would repaint all of
-    // it every frame.
-    let corner_size = layout::PANEL_RADIUS;
-    let square = || {
-        widget::container(widget::Space::new())
-            .width(Length::Fixed(corner_size))
-            .height(Length::Fixed(corner_size))
-            .class(fill(with_alpha(Color::BLACK, SHADOW_PEAK_ALPHA), [0.0; 4]))
+        .height(Length::Fixed(height as f32));
+    let underlay = PanelBackground {
+        pieces: layout::panel_pieces(layout::PANEL_WIDTH, height),
+        pal,
     };
-    let underlay = widget::Column::new()
-        .width(Length::Fixed(layout::PANEL_WIDTH as f32))
-        .height(Length::Fixed(height as f32))
-        .push(
-            widget::Row::new()
-                .push(square())
-                .push(widget::Space::new().width(Length::Fill))
-                .push(square()),
-        )
-        .push(widget::Space::new().height(Length::Fill))
-        .push(
-            widget::Row::new()
-                .push(square())
-                .push(widget::Space::new().width(Length::Fill))
-                .push(square()),
-        );
-    let body = cosmic::iced::widget::stack![underlay, body];
+    let body = cosmic::iced::widget::stack![Element::from(underlay), body];
     let reach = layout::SHADOW_PAD as f32;
     let (w, h) = (layout::PANEL_WIDTH as f32, height as f32);
     // Angles point away from the panel's side that the strip lies along: a
@@ -178,6 +150,100 @@ pub fn panel<'a>(
                 .push(corner(false, false)),
         )
         .into()
+}
+
+/// The panel's background: shadow under the corners, hairline and fill,
+/// drawn from [`layout::panel_pieces`] in one layer.
+struct PanelBackground {
+    pieces: Vec<layout::Piece>,
+    pal: Palette,
+}
+
+impl PanelBackground {
+    fn color(&self, paint: layout::Paint) -> Color {
+        match paint {
+            layout::Paint::Shadow => with_alpha(Color::BLACK, SHADOW_PEAK_ALPHA),
+            layout::Paint::Line => self.pal.line,
+            layout::Paint::Fill => self.pal.background,
+            layout::Paint::Interior => over(self.pal.background, self.pal.line),
+        }
+    }
+
+    fn size(&self) -> cosmic::iced::Size {
+        self.pieces
+            .iter()
+            .fold(cosmic::iced::Size::ZERO, |size, p| {
+                cosmic::iced::Size::new(
+                    size.width.max((p.x + p.width) as f32),
+                    size.height.max((p.y + p.height) as f32),
+                )
+            })
+    }
+}
+
+impl Widget<Message, Theme, cosmic::Renderer> for PanelBackground {
+    fn size(&self) -> cosmic::iced::Size<Length> {
+        let size = PanelBackground::size(self);
+        cosmic::iced::Size::new(Length::Fixed(size.width), Length::Fixed(size.height))
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &cosmic::Renderer,
+        limits: &advanced::layout::Limits,
+    ) -> advanced::layout::Node {
+        let size = PanelBackground::size(self);
+        advanced::layout::atomic(limits, size.width, size.height)
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut cosmic::Renderer,
+        _theme: &Theme,
+        _style: &advanced::renderer::Style,
+        layout: advanced::Layout<'_>,
+        _cursor: advanced::mouse::Cursor,
+        _viewport: &cosmic::iced::Rectangle,
+    ) {
+        let origin = layout.position();
+        for p in &self.pieces {
+            let bounds = cosmic::iced::Rectangle::new(
+                origin + cosmic::iced::Vector::new(p.x as f32, p.y as f32),
+                cosmic::iced::Size::new(p.width as f32, p.height as f32),
+            );
+            renderer.fill_quad(
+                advanced::renderer::Quad {
+                    bounds,
+                    border: border::rounded(rounded(p.radius)),
+                    ..advanced::renderer::Quad::default()
+                },
+                Background::Color(self.color(p.paint)),
+            );
+        }
+    }
+}
+
+impl<'a> From<PanelBackground> for Element<'a, Message> {
+    fn from(background: PanelBackground) -> Self {
+        Element::new(background)
+    }
+}
+
+/// `top` composited over `bottom`, as drawing one on the other gives.
+fn over(top: Color, bottom: Color) -> Color {
+    let a = top.a + bottom.a * (1.0 - top.a);
+    if a == 0.0 {
+        return Color::TRANSPARENT;
+    }
+    let mix = |t: f32, b: f32| (t * top.a + b * bottom.a * (1.0 - top.a)) / a;
+    Color::from_rgba(
+        mix(top.r, bottom.r),
+        mix(top.g, bottom.g),
+        mix(top.b, bottom.b),
+        a,
+    )
 }
 
 fn shadow_alpha(distance: f32) -> f32 {
@@ -635,4 +701,39 @@ fn pane_rest<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<
         }
     }
     column.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rgba(c: Color) -> [f32; 4] {
+        [c.r, c.g, c.b, c.a]
+    }
+
+    #[test]
+    fn an_opaque_fill_over_the_hairline_is_the_fill() {
+        let fill = Color::from_rgb(0.1, 0.2, 0.3);
+        let line = Color::from_rgba(0.9, 0.9, 0.9, 0.4);
+        assert_eq!(rgba(over(fill, line)), rgba(fill));
+    }
+
+    #[test]
+    fn a_translucent_fill_lets_the_hairline_through() {
+        // Half red over opaque blue: half of each, opaque.
+        let c = over(
+            Color::from_rgba(1.0, 0.0, 0.0, 0.5),
+            Color::from_rgb(0.0, 0.0, 1.0),
+        );
+        assert_eq!(rgba(c), [0.5, 0.0, 0.5, 1.0]);
+        // Half white over half black: alpha 0.75, white two thirds of it.
+        let c = over(
+            Color::from_rgba(1.0, 1.0, 1.0, 0.5),
+            Color::from_rgba(0.0, 0.0, 0.0, 0.5),
+        );
+        assert_eq!(c.a, 0.75);
+        assert!((c.r - 2.0 / 3.0).abs() < 1e-6);
+        // Nothing over nothing stays nothing.
+        assert_eq!(over(Color::TRANSPARENT, Color::TRANSPARENT).a, 0.0);
+    }
 }

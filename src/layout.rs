@@ -324,6 +324,149 @@ pub fn pane_actions(item: &Item, enter: Option<&'static str>) -> Vec<PaneAction>
     out
 }
 
+/// Height of the bands the panel's fill is drawn in. The software renderer
+/// rasterizes every shape a damaged region touches over the shape's whole
+/// area, so a single panel-sized fill would be redrawn in full once for each
+/// changed region; a band costs only its own pixels. Full-width bands keep the
+/// number of damaged regions low (one per band) where smaller tiles would
+/// split them further.
+pub const PANEL_BAND: u32 = 48;
+
+/// What a piece of the panel's background is painted with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paint {
+    /// The shadow's darkest shade, under the panel's rounded corners.
+    Shadow,
+    /// The hairline's color.
+    Line,
+    /// The panel's fill, drawn over the hairline's color.
+    Fill,
+    /// The fill already composited over the hairline's color, for pieces
+    /// with no hairline piece beneath them.
+    Interior,
+}
+
+/// One rectangle of the panel's background in panel coordinates, with its
+/// corner radii (top left, top right, bottom right, bottom left).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Piece {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub radius: [f32; 4],
+    pub paint: Paint,
+}
+
+/// The panel's background as pieces, drawn in order: the shadow under the
+/// corners, the hairline ring, and the fill inside it. It looks the same as
+/// one hairline-colored rounded rectangle under a fill rounded rectangle
+/// inset by the border, but no piece is taller than a band, except the 1 px
+/// side edges. Bands start at the panel's top, so a change of height moves
+/// only the bottom pieces.
+///
+/// The corners are blocks twice the radius on a side, since the renderer
+/// clamps a radius to half the shape's side.
+pub fn panel_pieces(width: u32, height: u32) -> Vec<Piece> {
+    let b = PANEL_BORDER;
+    let r = PANEL_RADIUS;
+    let c = 2 * PANEL_RADIUS as u32;
+    let shadow = PANEL_RADIUS as u32;
+    let inner = r - b as f32;
+    let piece = |x, y, width, height, radius, paint| Piece {
+        x,
+        y,
+        width,
+        height,
+        radius,
+        paint,
+    };
+    let mut out = vec![
+        piece(0, 0, shadow, shadow, [0.0; 4], Paint::Shadow),
+        piece(width - shadow, 0, shadow, shadow, [0.0; 4], Paint::Shadow),
+        piece(0, height - shadow, shadow, shadow, [0.0; 4], Paint::Shadow),
+        piece(
+            width - shadow,
+            height - shadow,
+            shadow,
+            shadow,
+            [0.0; 4],
+            Paint::Shadow,
+        ),
+    ];
+    if width < 2 * c || height < 2 * c {
+        out.push(piece(0, 0, width, height, [r; 4], Paint::Line));
+        out.push(piece(
+            b,
+            b,
+            width - 2 * b,
+            height - 2 * b,
+            [inner; 4],
+            Paint::Fill,
+        ));
+        return out;
+    }
+    let (right, bottom) = (width - c, height - c);
+    // Corner blocks: the hairline's rounded corner, the fill's over it.
+    let corners = [
+        (0, 0, [r, 0.0, 0.0, 0.0], [inner, 0.0, 0.0, 0.0], b, b),
+        (
+            right,
+            0,
+            [0.0, r, 0.0, 0.0],
+            [0.0, inner, 0.0, 0.0],
+            right,
+            b,
+        ),
+        (
+            right,
+            bottom,
+            [0.0, 0.0, r, 0.0],
+            [0.0, 0.0, inner, 0.0],
+            right,
+            bottom,
+        ),
+        (
+            0,
+            bottom,
+            [0.0, 0.0, 0.0, r],
+            [0.0, 0.0, 0.0, inner],
+            b,
+            bottom,
+        ),
+    ];
+    for (x, y, line, fill, fx, fy) in corners {
+        out.push(piece(x, y, c, c, line, Paint::Line));
+        out.push(piece(fx, fy, c - b, c - b, fill, Paint::Fill));
+    }
+    // The hairline's straight edges.
+    out.push(piece(c, 0, right - c, b, [0.0; 4], Paint::Line));
+    out.push(piece(c, height - b, right - c, b, [0.0; 4], Paint::Line));
+    out.push(piece(0, c, b, bottom - c, [0.0; 4], Paint::Line));
+    out.push(piece(width - b, c, b, bottom - c, [0.0; 4], Paint::Line));
+    // The fill between the corner blocks, then the middle, in bands.
+    out.push(piece(c, b, right - c, c - b, [0.0; 4], Paint::Interior));
+    out.push(piece(
+        c,
+        bottom,
+        right - c,
+        c - b,
+        [0.0; 4],
+        Paint::Interior,
+    ));
+    for (y, h) in spans(c, bottom, PANEL_BAND) {
+        out.push(piece(b, y, width - 2 * b, h, [0.0; 4], Paint::Interior));
+    }
+    out
+}
+
+/// `start..end` cut into lengths of `step`, the last one shorter: (start, length).
+fn spans(start: u32, end: u32, step: u32) -> impl Iterator<Item = (u32, u32)> {
+    (start..end)
+        .step_by(step as usize)
+        .map(move |at| (at, step.min(end - at)))
+}
+
 /// The layer surface's height: the panel and its shadow border.
 pub fn surface_height(panel: u32) -> u32 {
     panel + 2 * SHADOW_PAD
@@ -530,6 +673,104 @@ mod tests {
         assert_eq!(list_height(&[ROW_HEIGHT; 30]), 416);
         assert_eq!(panel_height(416), chrome + 416);
         assert_eq!(surface_height(259), 339);
+    }
+
+    /// How many pieces of the hairline ring and the fill between the corner
+    /// blocks cover each pixel of a `width` × `height` panel.
+    fn ring_and_interior_cover(width: u32, height: u32) -> Vec<u32> {
+        let mut count = vec![0; (width * height) as usize];
+        for p in panel_pieces(width, height) {
+            if matches!(p.paint, Paint::Line | Paint::Interior) {
+                for y in p.y..p.y + p.height {
+                    for x in p.x..p.x + p.width {
+                        count[(y * width + x) as usize] += 1;
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn the_panel_pieces_cover_the_panel_once_without_gaps() {
+        for (w, h) in [(120, 90), (900, 535), (900, 611), (57, 56)] {
+            let count = ring_and_interior_cover(w, h);
+            assert!(count.iter().all(|&n| n == 1), "{w}×{h}");
+        }
+    }
+
+    #[test]
+    fn no_piece_is_taller_than_a_band_but_the_side_edges() {
+        let pieces = panel_pieces(900, 535);
+        let tall: Vec<_> = pieces.iter().filter(|p| p.height > 48).collect();
+        // The left and right hairline, 1 px wide, from corner block to corner block.
+        assert_eq!(tall.len(), 2);
+        assert!(tall.iter().all(|p| p.width == 1 && p.height == 535 - 56));
+        // The middle: bands from y = 28 down to the bottom corner blocks at 507.
+        let bands: Vec<_> = pieces
+            .iter()
+            .filter(|p| p.paint == Paint::Interior && p.y >= 28 && p.y < 507)
+            .map(|p| (p.y, p.height, p.x, p.width))
+            .collect();
+        assert_eq!(bands.len(), 10);
+        assert_eq!(bands[0], (28, 48, 1, 898));
+        assert_eq!(bands[9], (460, 47, 1, 898));
+    }
+
+    #[test]
+    fn a_corner_is_the_hairlines_curve_with_the_fills_curve_inside_it() {
+        let pieces = panel_pieces(900, 535);
+        let at = |x, y| pieces.iter().filter(move |p| p.x == x && p.y == y);
+        let top_left: Vec<_> = at(0, 0).filter(|p| p.paint == Paint::Line).collect();
+        assert_eq!(top_left.len(), 1);
+        assert_eq!((top_left[0].width, top_left[0].height), (28, 28));
+        assert_eq!(top_left[0].radius, [14.0, 0.0, 0.0, 0.0]);
+        let fill: Vec<_> = at(1, 1).collect();
+        assert_eq!(fill.len(), 1);
+        assert_eq!(fill[0].paint, Paint::Fill);
+        assert_eq!((fill[0].width, fill[0].height), (27, 27));
+        assert_eq!(fill[0].radius, [13.0, 0.0, 0.0, 0.0]);
+        // Bottom right: the block's top left is 28 px in from both far edges.
+        let bottom_right: Vec<_> = at(872, 507).collect();
+        assert_eq!(bottom_right.len(), 2);
+        assert_eq!(bottom_right[0].radius, [0.0, 0.0, 14.0, 0.0]);
+        assert_eq!(bottom_right[1].radius, [0.0, 0.0, 13.0, 0.0]);
+        assert_eq!((bottom_right[1].width, bottom_right[1].height), (27, 27));
+        // The shadow under each rounded corner is a 14 px square.
+        let shadows = pieces.iter().filter(|p| p.paint == Paint::Shadow).count();
+        assert_eq!(shadows, 4);
+    }
+
+    #[test]
+    fn a_taller_panel_changes_only_the_bottom_pieces() {
+        // Bands start at y = 28 and repeat every 48 px: 28, 76, … 412, 460.
+        // Both heights share every piece ending at or above y = 460.
+        let above = |h| -> Vec<Piece> {
+            panel_pieces(900, h)
+                .into_iter()
+                .filter(|p| p.y + p.height <= 460)
+                .collect()
+        };
+        let (short, tall) = (above(535), above(611));
+        // Two shadows and two corner blocks of two pieces at the top, the top
+        // edge, the band between the corners, nine bands.
+        assert_eq!(short.len(), 17);
+        assert_eq!(short, tall);
+    }
+
+    #[test]
+    fn a_panel_too_small_for_corner_blocks_is_two_whole_shapes() {
+        let pieces = panel_pieces(50, 40);
+        let shapes: Vec<_> = pieces.iter().filter(|p| p.paint != Paint::Shadow).collect();
+        assert_eq!(shapes.len(), 2);
+        assert_eq!(
+            (shapes[0].width, shapes[0].height, shapes[0].paint),
+            (50, 40, Paint::Line)
+        );
+        assert_eq!(
+            (shapes[1].x, shapes[1].width, shapes[1].paint),
+            (1, 48, Paint::Fill)
+        );
     }
 
     #[test]
