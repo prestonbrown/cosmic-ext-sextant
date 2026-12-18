@@ -1,0 +1,129 @@
+# Sextant implementation plan (first release)
+
+Builds the first release described in `DESIGN.md`. Each milestone ends with its tests
+green and the speed gate passing. Milestones land in order; nothing is merged that makes
+the gate slower without a recorded reason.
+
+## Crate choices
+
+| Need | Crate | Why |
+|---|---|---|
+| UI | `libcosmic` (git, no default features; `winit`, `wayland`, `tokio`, `multi-window`, `a11y`) | Software renderer only; the spike measured it |
+| Math, units, currency | `fend-core` 1.x (MIT) | Measured: every test query right, ~100 µs each, rejects non-math cleanly. numbat was 10x slower and misparsed `5 miles in km` and `340K in F` |
+| Time zones | `chrono` + `chrono-tz`, own parser | Neither calculator handles "3pm PST in London" |
+| Fuzzy matching | `nucleo-matcher` | Fast, allocation-free scoring; used by Helix |
+| Desktop entries | `freedesktop-desktop-entry` | Same crate pop-launcher uses |
+| Windows | `cosmic-client-toolkit` toplevel info and manager | cosmic-comp provides `zcosmic_toplevel_*_v1` |
+| Clipboard | `wayland-protocols` `ext_data_control_v1` (fallback `zwlr_data_control_v1`) | Both present in cosmic-comp |
+| D-Bus (EDS, GOA) | `zbus` 5 | Already in the libcosmic tree |
+| Filename index | `fst` | Compact, memory-mapped, fast prefix and fuzzy search |
+| Settings | `cosmic-config` | COSMIC's own config store |
+
+## Layout
+
+```
+src/
+  main.rs            CLI: serve | toggle | show | hide | settings
+  ipc.rs             socket path, client, server subscription; lines "show <µs>", "hide", "toggle <µs>"
+  app.rs             libcosmic Application: surface lifecycle, view, keys
+  view/              result list (virtualized), preview pane, mode chips
+  engine/
+    query.rs         Query { text, mode, scope, generation }
+    rank.rs          scoring: match quality + frecency
+    frecency.rs      on-disk pick history
+  providers/
+    mod.rs           Provider trait, registry, budgets
+    apps.rs  windows.rs  calc.rs  time.rs  files.rs  clipboard.rs
+    actions.rs  settings_pages.rs  web.rs  quickkeys.rs
+    eds.rs  goa.rs  gmail.rs  drive.rs
+  ai.rs              CLI discovery and one-shot runs
+  config.rs
+tools/
+  speed-gate.sh      vdesk run; exits non-zero over budget
+  speed-parse.py     WAYLAND_DEBUG trace → show and key latencies
+```
+
+## Interfaces
+
+```rust
+pub struct Query { pub text: String, pub mode: Mode, pub scope: Option<ProviderId>, pub generation: u64 }
+pub enum Mode { All, Apps, Files, Actions, Clipboard }
+
+pub struct Item {
+    pub provider: ProviderId,
+    pub key: ItemKey,              // stable identity for frecency and selection
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub icon: Icon,                // pre-decoded pixels or a named icon resolved once
+    pub score: Score,              // provider's match score; rank.rs adds frecency
+    pub kind: Kind,                // App, Window, File, Answer, Action, Clip, Contact, Event, Mail, Web
+}
+
+pub trait Provider: Send + Sync {
+    fn id(&self) -> ProviderId;
+    fn modes(&self) -> &'static [Mode];
+    /// Must return within 1 ms; measured in tests.
+    fn query_now(&self, q: &Query) -> Vec<Item>;
+    /// Streams later results tagged with q.generation; the engine drops stale ones.
+    fn query_later(&self, _q: &Query, _tx: &ResultSender) {}
+    fn activate(&self, item: &Item, how: Activation) -> Task<Message>;
+    fn preview(&self, _item: &Item) -> Option<Preview> { None }
+}
+pub enum Activation { Primary, Secondary /* Ctrl-Enter */, Copy /* Ctrl-C */ }
+```
+
+## Milestones
+
+**M0: skeleton and speed gate.** The spike's service, made real: `serve`, `toggle`, the
+socket, the surface, focus on first frame, Escape hides. `tools/speed-gate.sh` runs in
+vdesk and fails over budget. The gate's dataset grows with each milestone.
+
+**M1: apps, calculator, units, currency, time.** Ranking with frecency. Enter launches or
+copies. Currency rates come from the ECB daily feed, cached, with the rate date shown.
+
+**M2: windows, actions, quick keys, settings pages, web fallback, Ctrl-1..4 modes, Up-arrow
+history, `kind:` and `/type` filters, Tab scoping.**
+
+**M3: files.** plocate first, own `fst` index in the background, Alt shows path,
+Ctrl-Enter opens the folder, Shift-Space previews in cosmic-ext-previewer, drag out.
+
+**M4: clipboard history.** Data control, retention, password-manager exclusion, Ctrl-4.
+
+**M5: accounts.** EDS contacts, calendar, tasks; GOA Google Drive name mirror; Gmail live
+search; browser handoff rows.
+
+**M6: Ask AI.** CLI discovery, Settings > AI with Check, one-shot streaming answer in the
+preview pane.
+
+**M7: settings window, first-run Super offer, .deb.**
+
+## Test cases (hand-written expected values)
+
+Calculator, through `providers::calc` (fend-core with fixed rates):
+
+| Input | Expected top answer |
+|---|---|
+| `(17.5*3)^2/7` | `393.75` |
+| `15% of 85` | `12.75` |
+| `5 miles in km` | `8.04672 km` |
+| `32 ft to meters` | `9.7536 meters` |
+| `340K in F` | `152.33 °F` |
+| `100 usd to eur` with USD→EUR 0.9 | `90 EUR` (formatting checked in the test) |
+| `firef` | no answer |
+| `2 +` | no answer, no error row |
+
+Time, through `providers::time` with a fixed "now" of 2026-12-17 22:00 America/New_York:
+
+| Input | Expected |
+|---|---|
+| `time in paris` | 04:00, Friday December 18 |
+| `3pm pst in london` | 23:00, Thursday December 17 (same day: 15:00 PST = 23:00 GMT) |
+| `9am tokyo in new york` | 19:00, Thursday December 17 (09:00 JST Dec 18 → 19:00 EST Dec 17) |
+| `japan local time` | 12:00, Friday December 18 |
+
+Ranking:
+- `fire` puts Firefox above Fire-something apps picked never, once Firefox has been picked.
+- A math query puts the answer row first; `firefox` never produces an answer row.
+- A result arriving late never moves the selected row.
+
+Speed gate (vdesk): show p95 ≤ 50 ms over 20 shows; key-to-redraw p95 ≤ 25 ms over 32 keys.
