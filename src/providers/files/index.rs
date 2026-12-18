@@ -1,0 +1,418 @@
+//! An in-memory index of file and folder names under one root.
+//!
+//! Names live in two parallel arenas: the names as written, and a folded copy
+//! of the same byte length for case-insensitive substring search, so a query
+//! scans one contiguous buffer and maps each hit back to its entry. About 12
+//! bytes per entry plus twice the name bytes: a 570k-file home is ~30 MB.
+
+use std::path::{Path, PathBuf};
+
+use memchr::memmem;
+
+/// Directories never indexed: build output and package caches, which hold
+/// many files nobody searches for by name.
+const SKIP_DIRS: &[&str] = &["node_modules", "__pycache__"];
+
+#[derive(Clone, Copy)]
+struct Entry {
+    /// Index of the parent folder's entry; `u32::MAX` for children of the root.
+    parent: u32,
+    /// Byte offset of the name in both arenas.
+    start: u32,
+    len: u16,
+    dir: bool,
+}
+
+pub struct Index {
+    root: PathBuf,
+    entries: Vec<Entry>,
+    names: String,
+    /// `names` folded for matching, byte for byte the same length.
+    folded: Vec<u8>,
+}
+
+/// One search hit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hit {
+    pub path: PathBuf,
+    pub name: String,
+    pub dir: bool,
+    pub score: u32,
+}
+
+/// Lowercases `s`, keeping its byte length so offsets line up: characters
+/// whose lowercase form is a different size are left as they are.
+pub fn fold(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            let mut lower = c.to_lowercase();
+            match (lower.next(), lower.next()) {
+                (Some(l), None) if l.len_utf8() == c.len_utf8() => l,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+impl Index {
+    pub fn empty(root: PathBuf) -> Index {
+        Index {
+            root,
+            entries: Vec::new(),
+            names: String::new(),
+            folded: Vec::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Walks `root` the way a source-code search tool does: hidden entries,
+    /// whatever a git repository's ignore files exclude (build output),
+    /// [`SKIP_DIRS`] and folders tagged as caches (`CACHEDIR.TAG`) are left
+    /// out. Never follows symbolic links.
+    pub fn scan(root: &Path) -> Index {
+        let mut ix = Index::empty(root.to_path_buf());
+        let walk = ignore::WalkBuilder::new(root)
+            .hidden(true)
+            .git_ignore(true)
+            .git_exclude(true)
+            .git_global(false)
+            .parents(false)
+            .follow_links(false)
+            .filter_entry(|e| {
+                let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+                !(is_dir
+                    && (e
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|n| SKIP_DIRS.contains(&n))
+                        || e.path().join("CACHEDIR.TAG").exists()))
+            })
+            .build();
+        // The walk is depth-first and yields a folder before its contents, so
+        // the newest folder seen one level up is the parent.
+        let mut folders: Vec<u32> = Vec::new();
+        for entry in walk.flatten() {
+            let depth = entry.depth();
+            if depth == 0 {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            if name.len() > u16::MAX as usize {
+                continue;
+            }
+            folders.truncate(depth - 1);
+            if folders.len() < depth - 1 {
+                continue; // inside a folder that was left out (a name that isn't UTF-8)
+            }
+            let parent = folders.last().copied().unwrap_or(u32::MAX);
+            let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+            let id = ix.push(parent, name, is_dir);
+            if is_dir {
+                folders.push(id);
+            }
+        }
+        ix.entries.shrink_to_fit();
+        ix.names.shrink_to_fit();
+        ix.folded.shrink_to_fit();
+        ix
+    }
+
+    fn push(&mut self, parent: u32, name: &str, dir: bool) -> u32 {
+        let id = self.entries.len() as u32;
+        self.entries.push(Entry {
+            parent,
+            start: self.names.len() as u32,
+            len: name.len() as u16,
+            dir,
+        });
+        self.names.push_str(name);
+        self.folded.extend_from_slice(fold(name).as_bytes());
+        // A separator no query can match, so a hit never spans two names.
+        self.names.push('\0');
+        self.folded.push(0);
+        id
+    }
+
+    fn name(&self, e: &Entry) -> &str {
+        &self.names[e.start as usize..e.start as usize + e.len as usize]
+    }
+
+    fn folded_name(&self, e: &Entry) -> &[u8] {
+        &self.folded[e.start as usize..e.start as usize + e.len as usize]
+    }
+
+    pub fn path(&self, id: usize) -> PathBuf {
+        let mut parts = Vec::new();
+        let mut at = id as u32;
+        while at != u32::MAX {
+            let e = &self.entries[at as usize];
+            parts.push(self.name(e));
+            at = e.parent;
+        }
+        let mut p = self.root.clone();
+        p.extend(parts.iter().rev());
+        p
+    }
+
+    fn depth(&self, id: usize) -> u32 {
+        let mut d = 0;
+        let mut at = self.entries[id].parent;
+        while at != u32::MAX {
+            d += 1;
+            at = self.entries[at as usize].parent;
+        }
+        d
+    }
+
+    /// The best `limit` entries whose name contains every word of `query`,
+    /// case-insensitively.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
+        let words: Vec<String> = query.split_whitespace().map(fold).collect();
+        let Some(longest) = words.iter().max_by_key(|w| w.len()) else {
+            return Vec::new();
+        };
+        let finder = memmem::Finder::new(longest.as_bytes());
+        let mut scored: Vec<(u32, usize)> = Vec::new();
+        let mut last = usize::MAX;
+        for at in finder.find_iter(&self.folded) {
+            // The entry whose name holds this offset: the last one starting at or before it.
+            let id = self.entries.partition_point(|e| e.start as usize <= at) - 1;
+            if id == last {
+                continue;
+            }
+            last = id;
+            let e = &self.entries[id];
+            let name = self.folded_name(e);
+            if !words
+                .iter()
+                .all(|w| memmem::find(name, w.as_bytes()).is_some())
+            {
+                continue;
+            }
+            scored.push((score(name, e.dir, self.depth(id), &words), id));
+        }
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        scored
+            .into_iter()
+            .take(limit)
+            .map(|(score, id)| {
+                let e = &self.entries[id];
+                Hit {
+                    path: self.path(id),
+                    name: self.name(e).to_string(),
+                    dir: e.dir,
+                    score,
+                }
+            })
+            .collect()
+    }
+}
+
+/// How well a name (folded) matches the query words (folded): whole-name
+/// matches first, then names starting with the query, then words starting at a
+/// word boundary; folders a little ahead of files, shallower and shorter names
+/// break ties.
+pub fn score(name: &[u8], dir: bool, depth: u32, words: &[String]) -> u32 {
+    let joined = words.join(" ");
+    let stem = name
+        .iter()
+        .rposition(|&b| b == b'.')
+        .map_or(name, |dot| &name[..dot]);
+    let mut s = 1000u32;
+    if stem == joined.as_bytes() || name == joined.as_bytes() {
+        s += 800;
+    } else if words
+        .first()
+        .is_some_and(|w| name.starts_with(w.as_bytes()))
+    {
+        s += 400;
+    }
+    for w in words {
+        let at = memmem::find(name, w.as_bytes()).unwrap_or(0);
+        if at == 0 || !name[at - 1].is_ascii_alphanumeric() {
+            s += 100;
+        }
+    }
+    if dir {
+        s += 50;
+    }
+    s = s.saturating_sub(depth.min(20) * 15);
+    s.saturating_sub((name.len() as u32).min(200))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(files: &[&str]) -> (PathBuf, Index) {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("sextant-index-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for f in files {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            if f.ends_with('/') {
+                std::fs::create_dir_all(&p).unwrap();
+            } else {
+                std::fs::write(&p, "").unwrap();
+            }
+        }
+        let ix = Index::scan(&root);
+        (root, ix)
+    }
+
+    fn names(hits: &[Hit]) -> Vec<&str> {
+        hits.iter().map(|h| h.name.as_str()).collect()
+    }
+
+    #[test]
+    fn finds_names_case_insensitively_with_their_full_paths() {
+        let (root, ix) = tree(&["Documents/Taxes/Invoice-2026.pdf", "notes.txt"]);
+        let hits = ix.search("invoice", 10);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(names(&hits), ["Invoice-2026.pdf"]);
+        assert_eq!(hits[0].path, root.join("Documents/Taxes/Invoice-2026.pdf"));
+        assert!(!hits[0].dir);
+    }
+
+    #[test]
+    fn every_word_must_be_in_the_name() {
+        let (root, ix) = tree(&["a/trip report.odt", "a/trip photos/", "a/report.txt"]);
+        let hits = ix.search("report trip", 10);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(names(&hits), ["trip report.odt"]);
+    }
+
+    #[test]
+    fn hidden_cache_and_package_folders_are_skipped() {
+        let (root, ix) = tree(&[
+            ".config/secret-thing.json",
+            "proj/node_modules/thing.js",
+            "proj/target/CACHEDIR.TAG",
+            "proj/target/debug/thing.d",
+            "proj/src/thing.rs",
+            "proj/.thing-hidden",
+        ]);
+        let hits = ix.search("thing", 10);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(names(&hits), ["thing.rs"]);
+    }
+
+    #[test]
+    fn exact_names_beat_prefixes_beat_matches_inside_a_word() {
+        let (root, ix) = tree(&[
+            "x/y/budget.ods",
+            "budgeting/",
+            "old-budget-notes.txt",
+            "subudgets.txt",
+        ]);
+        let hits = ix.search("budget", 10);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            names(&hits),
+            [
+                "budget.ods",
+                "budgeting",
+                "old-budget-notes.txt",
+                "subudgets.txt"
+            ]
+        );
+    }
+
+    #[test]
+    fn files_a_git_repository_ignores_are_skipped() {
+        let (root, ix) = tree(&[
+            "repo/.git/",
+            "repo/.gitignore",
+            "repo/build/widget.o",
+            "repo/src/widget.c",
+            "loose/build/widget.txt",
+        ]);
+        std::fs::write(root.join("repo/.gitignore"), "build/\n").unwrap();
+        let ix2 = Index::scan(&root);
+        let hits = ix2.search("widget", 10);
+        std::fs::remove_dir_all(&root).unwrap();
+        drop(ix);
+        let mut paths: Vec<_> = hits
+            .iter()
+            .map(|h| h.path.strip_prefix(&root).unwrap().to_path_buf())
+            .collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("loose/build/widget.txt"),
+                PathBuf::from("repo/src/widget.c")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_match_never_spans_two_names() {
+        let (root, ix) = tree(&["ab", "cd"]);
+        let hits = ix.search("bc", 10);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn folding_keeps_byte_offsets_and_matches_non_ascii() {
+        assert_eq!(fold("Ärger İst"), "ärger İst");
+        assert_eq!(fold("Ärger İst").len(), "Ärger İst".len());
+        let (root, ix) = tree(&["Fotos/Ärger.jpg"]);
+        let hits = ix.search("ärger", 10);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(names(&hits), ["Ärger.jpg"]);
+    }
+
+    #[test]
+    fn the_limit_keeps_the_best() {
+        let (root, ix) = tree(&["deep/er/still/plan.md", "plan.md", "mid/plan.md"]);
+        let hits = ix.search("plan", 2);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].path, root.join("plan.md"));
+        assert_eq!(hits[1].path, root.join("mid/plan.md"));
+    }
+}
+
+/// `cargo test --release -- --ignored --nocapture index_home`: scan and search
+/// timings on the real home folder.
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn index_home() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let t = std::time::Instant::now();
+        let ix = Index::scan(&home);
+        let bytes = ix.entries.capacity() * std::mem::size_of::<Entry>()
+            + ix.names.capacity()
+            + ix.folded.capacity();
+        println!(
+            "scan: {} entries in {:.2} s, {:.1} MB",
+            ix.len(),
+            t.elapsed().as_secs_f64(),
+            bytes as f64 / 1e6
+        );
+        for q in [
+            "e", "re", "inv", "invoice", "readme", "main rs", "cosmic", "zzqx",
+        ] {
+            let t = std::time::Instant::now();
+            let hits = ix.search(q, 20);
+            println!(
+                "{q:>8}: {:>6.2} ms, top {:?}",
+                t.elapsed().as_secs_f64() * 1000.0,
+                hits.first().map(|h| &h.name)
+            );
+        }
+    }
+}

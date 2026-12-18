@@ -17,4 +17,10 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
 - [ ] **Actions**: "dark" → Toggle Dark Mode flips the theme; "dnd" → Do Not Disturb toggles
       (the notification applet shows it); "restart" shows COSMIC's confirmation (cancel it).
 - [ ] **Settings pages**: "bluetooth" → Bluetooth Settings opens Settings at that page.
+- [ ] **Files**: about 5 s after the service starts the log says `indexed N files and folders`.
+      Type part of a document's name: it is listed with its folder; Enter opens it, Ctrl-Enter
+      opens its folder, Ctrl-Y previews it. Ctrl-2 shows only files.
+- [ ] **Web**: "gh libcosmic" → Search GitHub; Enter opens the browser at the results.
+- [ ] **History**: run a search, reopen, press Up: the last search comes back.
+- [ ] **Rapid Super**: tap the launcher key quickly many times; it never crashes or sticks.
 - [ ] **Super key**: (once M7 adds it) Sextant offers to take over Super; afterwards Super opens it.

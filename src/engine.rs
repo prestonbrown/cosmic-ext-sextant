@@ -33,10 +33,26 @@ impl Mode {
             Mode::All => None,
             Mode::Apps => Some(&[ProviderId::Apps, ProviderId::Windows]),
             Mode::Actions => Some(&[ProviderId::Actions]),
-            // Filled in by the file and clipboard milestones.
-            Mode::Files | Mode::Clipboard => Some(&[]),
+            Mode::Files => Some(&[ProviderId::Files]),
+            // Filled in by the clipboard milestone.
+            Mode::Clipboard => Some(&[]),
         }
     }
+}
+
+/// The providers a query searches, and the query without its `kind:` filter.
+pub fn scope(query: &str, mode: Mode) -> (Option<&'static [ProviderId]>, &str) {
+    match parse_kind(query) {
+        Some((kinds, rest)) => (Some(kinds), rest),
+        None => (mode.providers(), query),
+    }
+}
+
+/// Whether a query in `mode` searches `provider`.
+pub fn searches(query: &str, mode: Mode, provider: ProviderId) -> bool {
+    scope(query, mode)
+        .0
+        .is_none_or(|ids| ids.contains(&provider))
 }
 
 /// A `kind:` filter at the start of a query ("kind:app fire", also "/app fire"):
@@ -52,6 +68,7 @@ pub fn parse_kind(query: &str) -> Option<(&'static [ProviderId], &str)> {
         "action" | "actions" => &[ProviderId::Actions],
         "settings" | "setting" | "system settings" => &[ProviderId::Actions],
         "web" => &[ProviderId::Web],
+        "file" | "files" | "folder" | "folders" | "document" | "documents" => &[ProviderId::Files],
         _ => return None,
     };
     Some((kinds, rest))
@@ -80,25 +97,42 @@ impl Engine {
     /// Ranked results: a quick answer first when the query is one, then
     /// everything else by match score plus frecency, and the web search last.
     pub fn search(&mut self, query: &str, mode: Mode, now: u64) -> Vec<Item> {
-        let (only, query) = match parse_kind(query) {
-            Some((kinds, rest)) => (Some(kinds), rest),
-            None => (mode.providers(), query),
-        };
-        let mut items: Vec<Item> = self
+        let (only, query) = scope(query, mode);
+        let items: Vec<Item> = self
             .providers
             .iter_mut()
             .filter(|p| only.is_none_or(|ids| ids.contains(&p.id())))
             .flat_map(|p| p.query(query))
             .collect();
+        self.rank(items, now)
+    }
+
+    /// Adds rows that arrived from a slow provider, replacing that provider's
+    /// earlier rows. They rank below the instant rows, so nothing above moves.
+    pub fn merge(&self, results: &mut Vec<Item>, more: Vec<Item>, now: u64) {
+        let Some(from) = more.first().map(|i| i.provider) else {
+            return;
+        };
+        let mut items: Vec<Item> = std::mem::take(results)
+            .into_iter()
+            .filter(|i| i.provider != from)
+            .collect();
+        items.extend(more);
+        *results = self.rank(items, now);
+    }
+
+    fn rank(&self, mut items: Vec<Item>, now: u64) -> Vec<Item> {
         for item in &mut items {
             item.score = item
                 .score
                 .saturating_add(self.frecency.boost(&item.key, now));
         }
-        // Answers first, web search last, the rest by score.
+        // Answers first, then instant rows, then files (which arrive later), then
+        // the web search; by score within each.
         let tier = |i: &Item| match i.kind {
             Kind::Answer => 0,
-            Kind::Web => 2,
+            Kind::File => 2,
+            Kind::Web => 3,
             _ => 1,
         };
         items.sort_by(|a, b| {
@@ -271,6 +305,38 @@ mod tests {
             e.search("/settings files", Mode::All, NOW)[0].title,
             "Files Settings"
         );
+    }
+
+    #[test]
+    fn late_file_rows_go_below_instant_rows_and_above_the_web_row() {
+        let mut e = engine();
+        let mut results = e.search("files", Mode::All, NOW);
+        let file = |t: &str, score| Item {
+            provider: ProviderId::Files,
+            key: format!("/home/p/{t}"),
+            title: t.to_string(),
+            subtitle: None,
+            icon: None,
+            score,
+            kind: Kind::File,
+        };
+        e.merge(&mut results, vec![file("files.txt", 5000)], NOW);
+        let titles: Vec<&str> = results.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(titles, ["Files Settings", "Files", "files.txt", "Files"]);
+        assert_eq!(results[3].kind, Kind::Web);
+        // A newer batch replaces the old one.
+        e.merge(&mut results, vec![file("FILES.md", 10)], NOW);
+        let titles: Vec<&str> = results.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(titles, ["Files Settings", "Files", "FILES.md", "Files"]);
+    }
+
+    #[test]
+    fn the_files_mode_and_filter_search_files() {
+        assert!(searches("report", Mode::Files, ProviderId::Files));
+        assert!(!searches("report", Mode::Apps, ProviderId::Files));
+        assert!(searches("report", Mode::All, ProviderId::Files));
+        assert!(searches("kind:folder taxes", Mode::Apps, ProviderId::Files));
+        assert!(!searches("kind:app taxes", Mode::All, ProviderId::Files));
     }
 
     #[test]

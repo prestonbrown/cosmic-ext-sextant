@@ -25,6 +25,10 @@ SERVICE = re.compile(r"^\[(\d{13,})\]\s+(.*)$")
 ATTACH = re.compile(r"-> wl_surface#(\d+)\.attach\(wl_buffer#")
 CREATE = re.compile(r"-> wl_compositor#\d+\.create_surface\(new id wl_surface#(\d+)\)")
 KEY_PRESS = re.compile(r"wl_keyboard#\d+\.key\((\d+), \d+, \d+, 1\)")
+# A press with no applied query this long after it changed nothing (a
+# modifier) and is dropped. The gate types only keys that change the text, and
+# it checks the measured count, so a real press dropped here fails the gate.
+STALE_PRESS_US = 1_000_000
 SHOW = re.compile(r"show, sent at (\d+)")
 APPLIED = re.compile(r"query applied")
 SEARCH_US = re.compile(r"query applied, \d+ chars, search (\d+) µs")
@@ -42,10 +46,16 @@ def events(lines):
     for line in lines:
         # The service and libwayland share stderr, so a trace line can split a
         # service line and strip its timestamp. "Applied" needs no time of its own.
-        if APPLIED.search(line) and not SERVICE.match(line):
-            if last is not None:
-                yield last, "applied", None
-            continue
+        if not SERVICE.match(line):
+            if APPLIED.search(line):
+                if last is not None:
+                    yield last, "applied", None
+                continue
+            s = SHOW.search(line)
+            if s:
+                # The client's send time is in the text itself.
+                yield last, "show", int(s.group(1))
+                continue
         m = SERVICE.match(line)
         if m:
             t = int(m.group(1))
@@ -86,9 +96,10 @@ def events(lines):
 def latencies(lines):
     shows, keys = [], []
     waiting_show = None
-    waiting_key = None
-    applied = False
-    last_serial = None
+    # Presses not yet drawn, oldest first: [press time, applied?]. Two presses
+    # can arrive before one redraw when the UI thread is slow.
+    pending = []
+    seen_serials = set()
     launcher = None  # the surface created for the latest show
     expect_surface = False
     for t, kind, value in events(lines):
@@ -108,24 +119,24 @@ def latencies(lines):
             waiting_show = value or None
         elif kind == "key":
             # Every wl_keyboard the client holds gets the same press with the
-            # same serial: count it once.
-            if value == last_serial:
+            # same serial, interleaved with other presses under load: count it once.
+            if value in seen_serials:
                 continue
-            last_serial = value
-            # A press that has not changed the text by the next press (a
-            # modifier, an arrow) is not measured.
-            if waiting_key is None or not applied:
-                waiting_key = t
-                applied = False
+            seen_serials.add(value)
+            pending.append([t, False])
         elif kind == "applied":
-            applied = waiting_key is not None
+            # Each applied query answers the oldest press not yet applied.
+            pending = [p for p in pending if p[1] or t - p[0] < STALE_PRESS_US]
+            for p in pending:
+                if not p[1]:
+                    p[1] = True
+                    break
         elif kind == "attach":
             if waiting_show is not None:
                 shows.append((t - waiting_show) / 1000)
                 waiting_show = None
-            if waiting_key is not None and applied:
-                keys.append((t - waiting_key) / 1000)
-                waiting_key = None
+            keys.extend((t - p[0]) / 1000 for p in pending if p[1])
+            pending = [p for p in pending if not p[1]]
     if waiting_show is not None:
         shows.append(math.inf)
     return shows, keys

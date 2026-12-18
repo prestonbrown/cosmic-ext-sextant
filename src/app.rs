@@ -18,7 +18,8 @@ use crate::engine::{Engine, Mode};
 use crate::frecency::Frecency;
 use crate::history::History;
 use crate::ipc::{self, Command, log, now_us};
-use crate::providers::{Item, Outcome, Provider, apps::Apps};
+use crate::providers::files::Files;
+use crate::providers::{Item, Kind, Outcome, Provider, ProviderId, apps::Apps};
 
 pub const APP_ID: &str = "io.github.prestonbrown.cosmic-ext-sextant";
 const WIDTH: u32 = 760;
@@ -33,6 +34,13 @@ pub enum Message {
     /// Up and Down move the selection by one, Page keys by a screen.
     Move(i32),
     Activate,
+    /// Ctrl-Enter (Enter submits the field, so this checks the held keys).
+    Reveal,
+    Modifiers(keyboard::Modifiers),
+    /// Ctrl-Y: preview the selected file.
+    Preview,
+    /// File rows for search number `.0`; None when a newer search superseded it.
+    FileResults(u64, Option<Vec<Item>>),
     /// Ctrl-1..4: show only one kind of result; the same key again shows all.
     SetMode(Mode),
     Escape,
@@ -66,6 +74,10 @@ pub struct Sextant {
     history: History,
     /// How far back Up has gone in the history, while recalling.
     recall: Option<usize>,
+    files: Files,
+    modifiers: keyboard::Modifiers,
+    /// Numbers file searches, so a late answer to an old query is dropped.
+    file_search: u64,
     /// The client's send time for the show in progress, until its first frame.
     pending_show: Option<u128>,
     /// `SEXTANT_TRACE=1`: log each applied keystroke, for the speed gate. Off by
@@ -91,6 +103,8 @@ impl Sextant {
         self.selected = 0;
         self.mode = Mode::All;
         self.recall = None;
+        self.modifiers = keyboard::Modifiers::empty();
+        self.files.opened();
         layer_surface::get_layer_surface(SctkLayerSurfaceSettings {
             id,
             layer: Layer::Overlay,
@@ -104,6 +118,22 @@ impl Sextant {
             exclusive_zone: 0,
             size_limits: Limits::NONE,
         })
+    }
+
+    /// Runs the current query: instant rows now, file rows when the worker answers.
+    fn refresh(&mut self) -> Task<Message> {
+        self.results = self.engine.search(&self.query, self.mode, now_secs());
+        self.file_search += 1;
+        let (_, text) = crate::engine::scope(&self.query, self.mode);
+        // One letter matches most of home: wait for a second.
+        if text.trim().chars().count() < 2
+            || !crate::engine::searches(&self.query, self.mode, ProviderId::Files)
+        {
+            return Task::none();
+        }
+        let n = self.file_search;
+        let rx = self.files.search(text);
+        cosmic::task::future(async move { Message::FileResults(n, rx.await.ok()) })
     }
 
     fn hide(&mut self) -> Task<Message> {
@@ -138,12 +168,18 @@ impl Application for Sextant {
         crate::providers::answers::start_rates(rates.clone());
         let answers = crate::providers::answers::Answers::new(rates);
         let windows = crate::providers::windows::Windows::start();
+        let files = Files::start(
+            std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_default(),
+        );
         let engine = Engine::new(
             vec![
                 Box::new(answers),
                 Box::new(windows),
                 Box::new(crate::providers::actions::Actions::new()),
                 Box::new(crate::providers::web::Web::new()),
+                Box::new(files.clone()),
             ],
             Frecency::load(Frecency::default_path()),
         );
@@ -159,6 +195,9 @@ impl Application for Sextant {
             mode: Mode::All,
             history: History::load(History::default_path()),
             recall: None,
+            files,
+            modifiers: keyboard::Modifiers::empty(),
+            file_search: 0,
             pending_show: None,
             trace,
         };
@@ -198,17 +237,17 @@ impl Application for Sextant {
             Message::Query(q) => {
                 let started = std::time::Instant::now();
                 self.recall = None;
-                self.results = self.engine.search(&q, self.mode, now_secs());
+                self.query = q;
+                let files = self.refresh();
                 if self.trace {
                     let us = started.elapsed().as_micros();
                     log(&format!(
                         "query applied, {} chars, search {us} µs",
-                        q.chars().count()
+                        self.query.chars().count()
                     ));
                 }
                 self.selected = 0;
-                self.query = q;
-                Task::none()
+                files
             }
             Message::Move(-1)
                 if self.selected == 0 && (self.query.is_empty() || self.recall.is_some()) =>
@@ -218,15 +257,13 @@ impl Application for Sextant {
                     return Task::none();
                 };
                 self.recall = Some(back);
-                self.results = self.engine.search(&q, self.mode, now_secs());
                 self.query = q;
-                text_input::move_cursor_to_end(search_id())
+                Task::batch([self.refresh(), text_input::move_cursor_to_end(search_id())])
             }
             Message::SetMode(mode) => {
                 self.mode = if self.mode == mode { Mode::All } else { mode };
-                self.results = self.engine.search(&self.query, self.mode, now_secs());
                 self.selected = 0;
-                Task::none()
+                self.refresh()
             }
             Message::Move(by) => {
                 self.recall = None;
@@ -236,6 +273,11 @@ impl Application for Sextant {
                 }
                 Task::none()
             }
+            Message::Modifiers(m) => {
+                self.modifiers = m;
+                Task::none()
+            }
+            Message::Activate if self.modifiers.control() => self.update(Message::Reveal),
             Message::Activate => {
                 let Some(item) = self.results.get(self.selected).cloned() else {
                     return Task::none();
@@ -245,12 +287,40 @@ impl Application for Sextant {
                 let act = run(outcome);
                 Task::batch([act, self.hide()])
             }
+            Message::FileResults(n, Some(items))
+                if n == self.file_search && self.surface.is_some() =>
+            {
+                self.engine.merge(&mut self.results, items, now_secs());
+                self.selected = self.selected.min(self.results.len().saturating_sub(1));
+                Task::none()
+            }
+            Message::FileResults(..) => Task::none(),
+            Message::Reveal | Message::Preview => {
+                let Some(item) = self
+                    .results
+                    .get(self.selected)
+                    .filter(|i| i.kind == Kind::File)
+                else {
+                    return Task::none();
+                };
+                let outcome = if matches!(message, Message::Reveal) {
+                    crate::providers::files::reveal(item)
+                } else {
+                    crate::providers::files::preview(item)
+                };
+                if matches!(message, Message::Reveal) {
+                    self.history.push(&self.query);
+                    let act = run(outcome);
+                    return Task::batch([act, self.hide()]);
+                }
+                run(outcome)
+            }
             Message::Done => Task::none(),
             Message::Loaded(Loaded(slot)) => {
                 if let Some(p) = slot.lock().ok().and_then(|mut s| s.take()) {
                     self.engine.add(p);
                     if !self.query.is_empty() {
-                        self.results = self.engine.search(&self.query, self.mode, now_secs());
+                        return self.refresh();
                     }
                 }
                 Task::none()
@@ -335,8 +405,12 @@ impl Application for Sextant {
 
 /// Keys the launcher handles whether or not the search field consumed them.
 fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
-    let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
-        return None;
+    let (key, modifiers) = match event {
+        Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => (key, modifiers),
+        Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
+            return Some(Message::Modifiers(m));
+        }
+        _ => return None,
     };
     match key.as_ref() {
         Key::Named(Named::Escape) if modifiers.is_empty() => Some(Message::Escape),
@@ -345,6 +419,7 @@ fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Opt
         Key::Named(Named::PageDown) => Some(Message::Move(VISIBLE_ROWS as i32)),
         Key::Named(Named::PageUp) => Some(Message::Move(-(VISIBLE_ROWS as i32))),
         Key::Character(c) if modifiers.control() && c == "n" => Some(Message::Move(1)),
+        Key::Character(c) if modifiers.control() && c == "y" => Some(Message::Preview),
         Key::Character(c) if modifiers.control() && matches!(c, "1" | "2" | "3" | "4") => {
             let n: usize = c.parse().ok()?;
             Some(Message::SetMode(Mode::BROWSE[n - 1]))

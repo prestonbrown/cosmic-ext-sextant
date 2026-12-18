@@ -1,0 +1,346 @@
+//! Files and folders by name, in the user's home.
+//!
+//! A background thread at idle CPU and I/O priority keeps an in-memory
+//! [`Index`] of home, rescanned when the launcher opens and the index is a few
+//! minutes old. Until the first scan finishes, searches ask `plocate` instead.
+//! Searching runs on a worker thread, never on the UI thread: rows arrive after
+//! the instant ones and go below them, so the top of the list never jumps.
+
+pub mod index;
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use cosmic::widget::icon;
+use tokio::sync::oneshot;
+
+use super::{Item, Kind, Outcome, Provider, ProviderId};
+use crate::ipc::log;
+use index::{Hit, Index, fold};
+
+/// Rows a file search adds at most.
+const LIMIT: usize = 20;
+/// A rescan starts when the launcher opens and the index is older than this.
+const STALE: Duration = Duration::from_secs(5 * 60);
+/// And at the latest after this long, open or not.
+const MAX_AGE: Duration = Duration::from_secs(30 * 60);
+
+type Shared = Arc<RwLock<Option<Arc<Index>>>>;
+
+struct Request {
+    query: String,
+    reply: oneshot::Sender<Vec<Item>>,
+}
+
+/// The file provider. Its synchronous [`Provider::query`] returns nothing;
+/// [`Files::search`] answers on the worker.
+#[derive(Clone)]
+pub struct Files {
+    requests: Sender<Request>,
+    kick: Sender<()>,
+}
+
+/// The kind of result a file is, for its icon and its `kind:` filter.
+pub fn icon_name(name: &str, dir: bool) -> &'static str {
+    if dir {
+        return "folder";
+    }
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "heic" | "avif" | "bmp" | "tif"
+        | "tiff" => "image-x-generic",
+        "mp4" | "mkv" | "mov" | "webm" | "avi" => "video-x-generic",
+        "mp3" | "flac" | "ogg" | "opus" | "wav" | "m4a" => "audio-x-generic",
+        "pdf" => "application-pdf",
+        "odt" | "doc" | "docx" | "rtf" => "x-office-document",
+        "ods" | "xls" | "xlsx" | "csv" => "x-office-spreadsheet",
+        "odp" | "ppt" | "pptx" | "key" => "x-office-presentation",
+        "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" | "bz2" => "package-x-generic",
+        "ttf" | "otf" | "woff" | "woff2" => "font-x-generic",
+        "html" | "htm" => "text-html",
+        "rs" | "py" | "c" | "h" | "cpp" | "js" | "ts" | "go" | "java" | "sh" | "rb" | "kt"
+        | "swift" | "lua" => "text-x-script",
+        _ => "text-x-generic",
+    }
+}
+
+/// `~/Documents/Taxes` for a path under home, the path itself otherwise.
+pub fn display_dir(path: &Path, home: &Path) -> String {
+    let parent = path.parent().unwrap_or(path);
+    match parent.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => parent.display().to_string(),
+    }
+}
+
+fn item(hit: Hit, home: &Path) -> Item {
+    Item {
+        provider: ProviderId::Files,
+        key: hit.path.to_string_lossy().into_owned(),
+        subtitle: Some(display_dir(&hit.path, home)),
+        icon: Some(
+            icon::from_name(icon_name(&hit.name, hit.dir))
+                .size(32)
+                .handle(),
+        ),
+        title: hit.name,
+        score: hit.score,
+        kind: Kind::File,
+    }
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+impl Files {
+    /// Starts the scanner and the search worker for `root`.
+    pub fn start(root: PathBuf) -> Files {
+        let shared: Shared = Arc::new(RwLock::new(None));
+        let (kick, kicks) = channel();
+        let (requests, incoming) = channel();
+        {
+            let shared = shared.clone();
+            let root = root.clone();
+            std::thread::Builder::new()
+                .name("sextant-files-scan".into())
+                .spawn(move || scan_loop(root, shared, kicks))
+                .expect("spawn the file scanner");
+        }
+        std::thread::Builder::new()
+            .name("sextant-files-search".into())
+            .spawn(move || search_loop(root, shared, incoming))
+            .expect("spawn the file search");
+        Files { requests, kick }
+    }
+
+    /// Searches on the worker. A newer search supersedes one still queued, whose
+    /// receiver then resolves to an error.
+    pub fn search(&self, query: &str) -> oneshot::Receiver<Vec<Item>> {
+        let (reply, rx) = oneshot::channel();
+        let _ = self.requests.send(Request {
+            query: query.to_string(),
+            reply,
+        });
+        rx
+    }
+
+    /// The launcher opened: rescan if the index is stale.
+    pub fn opened(&self) {
+        let _ = self.kick.send(());
+    }
+}
+
+/// Lowers this thread to idle CPU and I/O priority.
+fn idle_priority() {
+    // SAFETY: plain syscalls on the calling thread's own id.
+    unsafe {
+        let tid = libc::gettid();
+        libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, 19);
+        const IOPRIO_WHO_PROCESS: libc::c_long = 1;
+        const IOPRIO_CLASS_IDLE: libc::c_long = 3;
+        libc::syscall(
+            libc::SYS_ioprio_set,
+            IOPRIO_WHO_PROCESS,
+            tid as libc::c_long,
+            IOPRIO_CLASS_IDLE << 13,
+        );
+    }
+}
+
+fn scan_loop(root: PathBuf, shared: Shared, kicks: Receiver<()>) {
+    idle_priority();
+    loop {
+        let started = Instant::now();
+        let ix = Index::scan(&root);
+        log(&format!(
+            "indexed {} files and folders in {:.1} s",
+            ix.len(),
+            started.elapsed().as_secs_f64()
+        ));
+        *shared.write().unwrap() = Some(Arc::new(ix));
+        let scanned = Instant::now();
+        loop {
+            match kicks.recv_timeout(MAX_AGE.saturating_sub(scanned.elapsed())) {
+                Ok(()) if scanned.elapsed() < STALE => continue,
+                Ok(()) | Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+}
+
+fn search_loop(root: PathBuf, shared: Shared, incoming: Receiver<Request>) {
+    while let Ok(mut req) = incoming.recv() {
+        // Only the newest query matters; older ones are dropped unanswered.
+        while let Ok(newer) = incoming.try_recv() {
+            req = newer;
+        }
+        if req.reply.is_closed() {
+            continue;
+        }
+        let ix = shared.read().unwrap().clone();
+        let hits = match ix {
+            Some(ix) => ix.search(&req.query, LIMIT),
+            None => plocate(&req.query, &root),
+        };
+        let home = home();
+        let _ = req
+            .reply
+            .send(hits.into_iter().map(|h| item(h, &home)).collect());
+    }
+}
+
+/// Asks the system `plocate` database (readable only through its setgid
+/// binary), keeping visible paths under `root` whose name holds every word.
+fn plocate(query: &str, root: &Path) -> Vec<Hit> {
+    let words: Vec<String> = query.split_whitespace().map(fold).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let Ok(out) = std::process::Command::new("plocate")
+        .args(["-i", "-l", "2000", "--"])
+        .args(&words)
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    plocate_hits(&text, root, &words, |p| p.is_dir())
+}
+
+fn plocate_hits(
+    text: &str,
+    root: &Path,
+    words: &[String],
+    is_dir: impl Fn(&Path) -> bool,
+) -> Vec<Hit> {
+    let mut hits: Vec<Hit> = text
+        .lines()
+        .filter_map(|line| {
+            let path = Path::new(line);
+            let rest = path.strip_prefix(root).ok()?;
+            if rest
+                .components()
+                .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+            {
+                return None;
+            }
+            let name = path.file_name()?.to_str()?;
+            let folded = fold(name);
+            if !words.iter().all(|w| folded.contains(w.as_str())) {
+                return None;
+            }
+            let dir = is_dir(path);
+            let depth = rest.components().count().saturating_sub(1) as u32;
+            Some(Hit {
+                score: index::score(folded.as_bytes(), dir, depth, words),
+                path: path.to_path_buf(),
+                name: name.to_string(),
+                dir,
+            })
+        })
+        .collect();
+    hits.sort_by(|a, b| b.score.cmp(&a.score).then(a.path.cmp(&b.path)));
+    hits.truncate(LIMIT);
+    hits
+}
+
+impl Provider for Files {
+    fn id(&self) -> ProviderId {
+        ProviderId::Files
+    }
+
+    fn query(&mut self, _query: &str) -> Vec<Item> {
+        Vec::new()
+    }
+
+    fn activate(&self, item: &Item) -> Outcome {
+        Outcome::Spawn(vec!["xdg-open".into(), item.key.clone()])
+    }
+}
+
+/// Ctrl-Enter on a file: its folder, with the file selected where the file
+/// manager supports it.
+pub fn reveal(item: &Item) -> Outcome {
+    let parent = Path::new(&item.key).parent().unwrap_or(Path::new("/"));
+    Outcome::Spawn(vec![
+        "xdg-open".into(),
+        parent.to_string_lossy().into_owned(),
+    ])
+}
+
+/// Ctrl-Y: a quick look in cosmic-ext-previewer.
+pub fn preview(item: &Item) -> Outcome {
+    Outcome::Spawn(vec!["cosmic-ext-previewer".into(), item.key.clone()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icons_follow_the_extension() {
+        assert_eq!(icon_name("Taxes", true), "folder");
+        assert_eq!(icon_name("IMG_0042.JPG", false), "image-x-generic");
+        assert_eq!(icon_name("report.pdf", false), "application-pdf");
+        assert_eq!(icon_name("README", false), "text-x-generic");
+    }
+
+    #[test]
+    fn the_folder_is_shown_relative_to_home() {
+        let home = Path::new("/home/p");
+        assert_eq!(
+            display_dir(Path::new("/home/p/Documents/Taxes/a.pdf"), home),
+            "~/Documents/Taxes"
+        );
+        assert_eq!(display_dir(Path::new("/home/p/a.pdf"), home), "~");
+        assert_eq!(
+            display_dir(Path::new("/media/usb/a.pdf"), home),
+            "/media/usb"
+        );
+    }
+
+    #[test]
+    fn plocate_output_is_limited_to_visible_names_under_home_that_hold_every_word() {
+        let out = "/home/p/Documents/Trip Report.odt\n\
+                   /home/p/.cache/trip report.bin\n\
+                   /home/p/trip/notes/report.txt\n\
+                   /usr/share/doc/trip-report\n\
+                   /home/p/Reports/trip\n";
+        let words = vec!["trip".to_string(), "report".to_string()];
+        let hits = plocate_hits(out, Path::new("/home/p"), &words, |_| false);
+        let paths: Vec<_> = hits.iter().map(|h| h.path.to_str().unwrap()).collect();
+        assert_eq!(paths, ["/home/p/Documents/Trip Report.odt"]);
+    }
+
+    #[test]
+    fn a_search_reaches_the_worker_and_answers() {
+        let root = std::env::temp_dir().join(format!("sextant-files-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Docs")).unwrap();
+        std::fs::write(root.join("Docs/quarterly-zebra.ods"), "").unwrap();
+        let files = Files::start(root.clone());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let found = loop {
+            let got = files.search("zebra").blocking_recv().unwrap_or_default();
+            if !got.is_empty() || Instant::now() > deadline {
+                break got;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "quarterly-zebra.ods");
+        assert_eq!(found[0].kind, Kind::File);
+        let parent = Path::new(&found[0].key).parent().unwrap().to_path_buf();
+        assert_eq!(parent, root.join("Docs"));
+    }
+}

@@ -221,10 +221,17 @@ Plus, beyond Spotlight:
 A launcher that waits for an index fails "out of the box". Sextant:
 - Answers file queries at once from `plocate`'s database when it exists (installed by
   default on Pop!_OS; updated daily), filtered to the user's readable paths.
-- Builds its own small filename index of home and mounted volumes in the background, at low
-  I/O priority, stored as a compact sorted structure (an `fst` map). Watching every directory
-  with inotify does not scale. It rescans recently changed directories, found by mtime, on
-  a timer and whenever the launcher opens.
+- Builds its own filename index of home in the background at idle CPU and I/O priority,
+  held in memory as two name arenas (as written, and folded for case-insensitive search) plus
+  12 bytes per entry. It skips what a source search tool skips: hidden entries, whatever a
+  git repository's ignore files exclude, `node_modules`, `__pycache__` and folders tagged
+  `CACHEDIR.TAG`. Measured on Preston's home: 360k entries, 19 MB, a 3.6 s scan (925k entries
+  and 80 MB before build output was skipped); a three-letter search takes 0.3 to 3 ms on the
+  worker. Watching every directory with inotify does not scale: it rescans when the
+  launcher opens and the index is over 5 minutes old, and every 30 minutes regardless.
+  Mounted volumes and an on-disk copy for instant start are still to do.
+- File search runs on a worker thread from two letters up. File rows arrive after the
+  instant rows and rank below them, so nothing the user is looking at moves.
 - Combines the two, newest first, until its own index is complete.
 - Budget: the whole home index under 100 MB on disk, and the scan never above one core
   at idle priority.

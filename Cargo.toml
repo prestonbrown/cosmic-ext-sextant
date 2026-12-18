@@ -18,6 +18,9 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 chrono-tz = "0.10"
 nucleo-matcher = "0.3"
 ureq = "3"
+libc = "0.2"
+memchr = "2"
+ignore = "0.4"
 tokio = { version = "1", features = ["net", "io-util", "rt", "sync", "time", "process"] }
 
 [profile.release]

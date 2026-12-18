@@ -81,9 +81,9 @@ class Latencies(unittest.TestCase):
             "[04:00:00.000500]  -> wl_compositor#31.create_surface(new id wl_surface#47)",
             "[04:00:01.000000] wl_keyboard#21.key(50, 1000, 42, 1)",   # Shift: no text change
             "[04:00:01.002000]  -> wl_surface#47.attach(wl_buffer#55, 0, 0)",
-            "[04:00:01.080000] wl_keyboard#21.key(52, 1080, 30, 1)",
-            svc(1_081000, "query applied, 1 chars"),
-            "[04:00:01.085000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",
+            "[04:00:02.080000] wl_keyboard#21.key(52, 2080, 30, 1)",
+            svc(2_081000, "query applied, 1 chars"),
+            "[04:00:02.085000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",
         ]
         self.assertEqual(sp.latencies(log)[1], [5.0])
 
@@ -132,6 +132,43 @@ class Latencies(unittest.TestCase):
     def test_search_times_are_read_from_applied_lines(self):
         log = [svc(0, "query applied, 3 chars, search 120 µs"), "000] query applied, 5 chars, search 20131 µs"]
         self.assertEqual(sp.search_times(log), [0.12, 20.131])
+
+    def test_two_presses_before_one_redraw_are_both_measured(self):
+        log = [
+            svc(0, "show, sent at 0"),
+            "[04:00:00.000500]  -> wl_compositor#31.create_surface(new id wl_surface#47)",
+            "[04:00:00.010000] wl_keyboard#21.key(30, 0, 30, 1)",
+            "[04:00:00.012000] wl_keyboard#21.key(31, 0, 31, 1)",
+            svc(15_000, "query applied, 1 chars, search 100 µs"),
+            svc(16_000, "query applied, 2 chars, search 100 µs"),
+            "[04:00:00.020000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",
+        ]
+        self.assertEqual(sp.latencies(log)[1], [10.0, 8.0])
+
+    def test_interleaved_copies_of_two_presses_count_twice_not_four_times(self):
+        log = [
+            svc(0, "show, sent at 0"),
+            "[04:00:00.000500]  -> wl_compositor#31.create_surface(new id wl_surface#47)",
+            "[04:00:00.010000] wl_keyboard#21.key(40, 0, 1, 1)",
+            "[04:00:00.012000] wl_keyboard#21.key(42, 0, 1, 1)",
+            "[04:00:00.012100] wl_keyboard#61.key(40, 0, 1, 1)",
+            "[04:00:00.012200] wl_keyboard#61.key(42, 0, 1, 1)",
+            svc(15_000, "query applied, 1 chars, search 100 µs"),
+            svc(16_000, "query applied, 2 chars, search 100 µs"),
+            "[04:00:00.020000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",
+        ]
+        self.assertEqual(sp.latencies(log)[1], [10.0, 8.0])
+
+    def test_a_show_line_split_by_a_trace_line_still_counts(self):
+        log = [
+            svc(0, "service ready"),
+            "[17975664000",
+            "[04:00:00.000100]  -> wl_display#1.sync(new id wl_callback#3)",
+            "00000] show, sent at %d" % BASE,
+            "[04:00:00.000500]  -> wl_compositor#31.create_surface(new id wl_surface#47)",
+            "[04:00:00.007000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",
+        ]
+        self.assertEqual(sp.latencies(log)[0], [7.0])
 
     def test_p95_picks_the_high_tail(self):
         self.assertEqual(sp.p95([float(x) for x in range(1, 21)]), 19.0)

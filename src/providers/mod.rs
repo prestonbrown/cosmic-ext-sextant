@@ -6,6 +6,7 @@
 pub mod actions;
 pub mod answers;
 pub mod apps;
+pub mod files;
 pub mod web;
 pub mod windows;
 
@@ -17,6 +18,7 @@ pub enum ProviderId {
     Answers,
     Windows,
     Actions,
+    Files,
     Web,
 }
 
@@ -26,6 +28,7 @@ pub enum Kind {
     Answer,
     Window,
     Action,
+    File,
     Web,
 }
 

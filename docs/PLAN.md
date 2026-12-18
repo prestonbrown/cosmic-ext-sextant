@@ -87,8 +87,11 @@ libcosmic's icon-theme cache to build (measured 373 ms). Warm shows take 4–8 m
 **M2: windows, actions, quick keys, settings pages, web fallback, Ctrl-1..4 modes, Up-arrow
 history, `kind:` and `/type` filters, Tab scoping.**
 
-**M3: files.** plocate first, own `fst` index in the background, Alt shows path,
-Ctrl-Enter opens the folder, Shift-Space previews in cosmic-ext-previewer, drag out.
+**M3: files.** Done: own in-memory index of home (gitignore-aware), plocate until the first
+scan ends, worker-thread search, the folder shown under each row, Ctrl-Enter opens the
+folder, Ctrl-Y previews in cosmic-ext-previewer (Shift-Space would type a space into the
+field), Ctrl-2 and `kind:file`. Left: mounted volumes, an on-disk index for instant start,
+recent files on the empty query, drag out.
 
 **M4: clipboard history.** Sextant's own: it watches the clipboard through data control and
 keeps its own store, so no separate clipboard manager is needed. It must be good enough for
