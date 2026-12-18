@@ -65,7 +65,7 @@ pub fn section(kind: Kind) -> Option<Section> {
         Kind::Answer => None,
         Kind::Window => Some(Section::Windows),
         Kind::Action => Some(Section::Actions),
-        Kind::File => Some(Section::Files),
+        Kind::File | Kind::Path => Some(Section::Files),
         Kind::Clip => Some(Section::Clipboard),
         Kind::Contact => Some(Section::People),
         Kind::Event => Some(Section::Events),
@@ -94,7 +94,7 @@ pub fn enter_hint(item: &Item) -> Option<&'static str> {
         return None;
     }
     Some(match item.kind {
-        Kind::App | Kind::File | Kind::Event => "Open",
+        Kind::App | Kind::File | Kind::Path | Kind::Event => "Open",
         Kind::Answer | Kind::Clip | Kind::Contact => "Copy",
         Kind::Window => "Switch",
         Kind::Action => "Run",

@@ -67,6 +67,7 @@ pub fn parse_kind(query: &str) -> Option<(&'static [ProviderId], &str)> {
         "action" | "actions" => &[ProviderId::Actions],
         "settings" | "setting" | "system settings" => &[ProviderId::Actions],
         "web" => &[ProviderId::Web],
+        "path" | "paths" | "url" => &[ProviderId::Paths],
         "ai" | "ask" => &[ProviderId::Ai],
         "clipboard" | "clip" | "copied" => &[ProviderId::Clipboard],
         "contact" | "contacts" | "people" | "person" => &[ProviderId::Contacts],
@@ -104,7 +105,10 @@ impl Engine {
         !self.disabled.contains(&provider)
     }
 
+    /// Adds a provider, replacing one already added with the same id.
     pub fn add(&mut self, provider: Box<dyn Provider + Send>) {
+        let id = provider.id();
+        self.providers.retain(|p| p.id() != id);
         self.providers.push(provider);
     }
 
@@ -147,10 +151,11 @@ impl Engine {
                 .score
                 .saturating_add(self.frecency.boost(&item.key, now));
         }
-        // Answers first, then apps and other instant rows, then people and
-        // events, files (which arrive later), clipboard entries, and the AI and
-        // web rows; by score within each.
+        // A pasted path or address first, then answers, then apps and other
+        // instant rows, people and events, files (which arrive later),
+        // clipboard entries, and the AI and web rows; by score within each.
         let tier = |i: &Item| match i.kind {
+            Kind::Path => -1,
             Kind::Answer => 0,
             Kind::Contact | Kind::Event => 2,
             Kind::File => 3,
@@ -187,6 +192,14 @@ impl Engine {
             self.frecency.record(&item.key, now);
         }
         outcome
+    }
+
+    /// What Ctrl-Enter does with `item`, if its provider gives it a second action.
+    pub fn secondary(&self, item: &Item) -> Option<Outcome> {
+        self.providers
+            .iter()
+            .find(|p| p.id() == item.provider)
+            .and_then(|p| p.secondary(item))
     }
 }
 
@@ -228,6 +241,41 @@ mod tests {
             .into_iter()
             .map(|i| i.title)
             .collect()
+    }
+
+    #[test]
+    fn adding_a_provider_again_replaces_the_old_one() {
+        let mut e = Engine::new(Vec::new(), Frecency::default());
+        e.add(Box::new(Fixed(
+            ProviderId::Apps,
+            vec![("Old app", 100, Kind::App)],
+        )));
+        e.add(Box::new(Fixed(
+            ProviderId::Apps,
+            vec![("New app", 100, Kind::App)],
+        )));
+        assert_eq!(titles(&mut e, "app"), ["New app"]);
+    }
+
+    #[test]
+    fn a_pasted_path_or_address_ranks_above_apps_and_the_web_fallback() {
+        let mut e = Engine::new(
+            vec![
+                Box::new(Fixed(ProviderId::Apps, vec![("Docs app", 9000, Kind::App)])),
+                Box::new(Fixed(ProviderId::Web, vec![("Docs web", 0, Kind::Web)])),
+                Box::new(Fixed(ProviderId::Paths, vec![("Docs path", 0, Kind::Path)])),
+                Box::new(Fixed(
+                    ProviderId::Answers,
+                    vec![("Docs answer", 9999, Kind::Answer)],
+                )),
+            ],
+            Frecency::default(),
+        );
+        assert_eq!(
+            titles(&mut e, "docs"),
+            vec!["Docs path", "Docs answer", "Docs app", "Docs web"]
+        );
+        assert_eq!(titles(&mut e, "kind:path docs"), vec!["Docs path"]);
     }
 
     #[test]

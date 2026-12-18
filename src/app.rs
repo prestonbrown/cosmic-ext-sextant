@@ -36,7 +36,8 @@ pub enum Message {
     /// Up and Down move the selection by one, Page keys by a screen.
     Move(i32),
     Activate,
-    /// Ctrl-Enter: a file's folder; any other row activates as with Enter.
+    /// Ctrl-Enter: a file's folder, a contact's address copied; any other row
+    /// activates as with Enter.
     Reveal,
     /// Ctrl-Y: preview the selected file.
     Preview,
@@ -80,6 +81,8 @@ pub struct AiAnswer {
 
 pub struct Sextant {
     core: Core,
+    /// When the app list was last read, to notice new or removed apps.
+    apps_read_at: std::time::SystemTime,
     /// A permanent, invisible 1×1 surface; see [`anchor_surface`].
     anchor: window::Id,
     surface: Option<window::Id>,
@@ -87,6 +90,8 @@ pub struct Sextant {
     engine: Engine,
     results: Vec<Item>,
     selected: usize,
+    /// The user moved the selection since the results were last replaced.
+    moved: bool,
     mode: Mode,
     history: History,
     /// How far back Up has gone in the history, while recalling.
@@ -128,12 +133,19 @@ impl Sextant {
             return Task::none();
         }
         log(&format!("show, sent at {sent_us}"));
+        let reload_apps = if crate::providers::apps::changed_since(self.apps_read_at) {
+            self.apps_read_at = std::time::SystemTime::now();
+            load_apps()
+        } else {
+            Task::none()
+        };
         let id = window::Id::unique();
         self.surface = Some(id);
         self.pending_show = Some(sent_us);
         self.query.clear();
         self.results.clear();
         self.selected = 0;
+        self.moved = false;
         self.mode = Mode::All;
         self.recall = None;
         self.files.opened();
@@ -154,7 +166,7 @@ impl Sextant {
         self.results = layout::group(std::mem::take(&mut self.results));
         self.list_top = 0;
         self.surface_height = self.wanted_surface_height();
-        layer_surface::get_layer_surface(SctkLayerSurfaceSettings {
+        let surface = layer_surface::get_layer_surface(SctkLayerSurfaceSettings {
             id,
             layer: Layer::Overlay,
             keyboard_interactivity: KeyboardInteractivity::Exclusive,
@@ -169,7 +181,8 @@ impl Sextant {
             size: Some((Some(surface_width()), Some(self.surface_height))),
             exclusive_zone: 0,
             size_limits: Limits::NONE,
-        })
+        });
+        Task::batch([surface, reload_apps])
     }
 
     /// Runs the current query: instant rows now, file rows when the worker answers.
@@ -185,6 +198,7 @@ impl Sextant {
             .and_then(|k| self.results.iter().position(|i| i.key == k))
             .unwrap_or(0);
         self.list_top = 0;
+        self.moved = false;
         self.file_search += 1;
         let n = self.file_search;
         let slow = self.slow_answers.clone();
@@ -325,6 +339,7 @@ impl Application for Sextant {
                 Box::new(windows),
                 Box::new(crate::providers::actions::Actions::new().with_clipboard(clip.clone())),
                 Box::new(crate::providers::web::Web::new()),
+                Box::new(crate::providers::paths::Paths::new()),
                 Box::new(files.clone()),
                 Box::new(ask),
                 Box::new(clipboard),
@@ -342,6 +357,7 @@ impl Application for Sextant {
             engine,
             results: Vec::new(),
             selected: 0,
+            moved: false,
             mode: Mode::All,
             history: History::load(History::default_path()),
             recall: None,
@@ -359,27 +375,10 @@ impl Application for Sextant {
             list_top: 0,
             surface_height: 0,
             trace,
+            apps_read_at: std::time::SystemTime::now(),
         };
         app.apply_config(config);
-        let load_apps = cosmic::task::future(async {
-            let apps = tokio::task::spawn_blocking(|| {
-                let started = std::time::Instant::now();
-                let apps = Apps::from_system();
-                log(&format!(
-                    "loaded {} apps in {:.1} ms",
-                    apps.len(),
-                    started.elapsed().as_secs_f64() * 1000.0
-                ));
-                Box::new(apps) as Box<dyn Provider + Send>
-            })
-            .await;
-            match apps {
-                Ok(p) => {
-                    Message::Loaded(Loaded(std::sync::Arc::new(std::sync::Mutex::new(Some(p)))))
-                }
-                Err(_) => Message::Done,
-            }
-        });
+        let load_apps = load_apps();
         (app, Task::batch([anchor_surface(anchor), load_apps]))
     }
 
@@ -501,6 +500,7 @@ impl Sextant {
             }
             Message::Move(by) => {
                 self.recall = None;
+                self.moved = true;
                 if !self.results.is_empty() {
                     let last = self.results.len() as i32 - 1;
                     self.selected = (self.selected as i32 + by).clamp(0, last) as usize;
@@ -540,11 +540,16 @@ impl Sextant {
             Message::LateResults(n, Some(items))
                 if n == self.file_search && self.surface.is_some() =>
             {
-                // Keep the selection on the row it was on; late rows may land above it.
                 let key = self.results.get(self.selected).map(|i| i.key.clone());
                 self.engine.merge(&mut self.results, items, now_secs());
+                // The target row is chosen from the ranking, then found again
+                // among the grouped rows.
+                let target = self
+                    .results
+                    .get(selection_after_late_rows(&self.results, key.as_deref(), self.moved))
+                    .map(|i| i.key.clone());
                 self.results = layout::group(std::mem::take(&mut self.results));
-                self.selected = key
+                self.selected = target
                     .and_then(|k| self.results.iter().position(|i| i.key == k))
                     .unwrap_or(0);
                 Task::none()
@@ -554,12 +559,21 @@ impl Sextant {
                 let Some(item) = self
                     .results
                     .get(self.selected)
-                    .filter(|i| i.kind == Kind::File)
+                    .filter(|i| crate::providers::paths::is_file_row(i))
                 else {
-                    if matches!(message, Message::Reveal) {
-                        return self.handle(Message::Activate);
+                    if !matches!(message, Message::Reveal) {
+                        return Task::none();
                     }
-                    return Task::none();
+                    let second = self
+                        .results
+                        .get(self.selected)
+                        .and_then(|item| self.engine.secondary(item));
+                    let Some(outcome) = second else {
+                        return self.update(Message::Activate);
+                    };
+                    self.history.push(&self.query);
+                    let act = run(outcome);
+                    return Task::batch([act, self.hide()]);
                 };
                 let outcome = if matches!(message, Message::Reveal) {
                     crate::providers::files::reveal(item)
@@ -831,6 +845,19 @@ pub fn default_selection(results: &[Item]) -> usize {
         .unwrap_or(0)
 }
 
+/// Where the selection goes when late rows are merged in. Until the user
+/// moves it, it follows [`default_selection`], so a file found a moment after
+/// the instant rows wins over the web fallback; after a move it stays on the
+/// row the user chose.
+pub fn selection_after_late_rows(results: &[Item], previous: Option<&str>, moved: bool) -> usize {
+    if !moved {
+        return default_selection(results);
+    }
+    previous
+        .and_then(|k| results.iter().position(|i| i.key == k))
+        .unwrap_or(0)
+}
+
 fn ai_panel(ai: &AiAnswer) -> Element<'_, Message> {
     let body: Element<'_, Message> = match (&ai.error, ai.text.is_empty(), ai.done) {
         (Some(e), _, _) => widget::text::body(format!("Couldn’t get an answer: {e}")).into(),
@@ -870,6 +897,28 @@ fn anchor_surface(id: window::Id) -> Task<Message> {
         size: Some((Some(1), Some(1))),
         exclusive_zone: 0,
         size_limits: Limits::NONE,
+    })
+}
+
+/// Reads the installed apps off the UI thread; `Message::Loaded` puts them in
+/// the engine, replacing any earlier list.
+fn load_apps() -> Task<Message> {
+    cosmic::task::future(async {
+        let apps = tokio::task::spawn_blocking(|| {
+            let started = std::time::Instant::now();
+            let apps = Apps::from_system();
+            log(&format!(
+                "loaded {} apps in {:.1} ms",
+                apps.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            ));
+            Box::new(apps) as Box<dyn Provider + Send>
+        })
+        .await;
+        match apps {
+            Ok(p) => Message::Loaded(Loaded(std::sync::Arc::new(std::sync::Mutex::new(Some(p))))),
+            Err(_) => Message::Done,
+        }
     })
 }
 
@@ -941,5 +990,15 @@ mod tests {
         assert_eq!(default_selection(&[row(Kind::App), row(Kind::Ask)]), 0);
         assert_eq!(default_selection(&[row(Kind::Ask)]), 0);
         assert_eq!(default_selection(&[]), 0);
+    }
+
+    #[test]
+    fn a_late_file_row_above_the_web_fallback_takes_the_selection_until_the_user_moves() {
+        // Instant rows: Ask, Web; Web was the default. The file row lands on top.
+        let merged = [row(Kind::File), row(Kind::Ask), row(Kind::Web)];
+        assert_eq!(selection_after_late_rows(&merged, Some("Web"), false), 0);
+        // After a move, the selection stays on the row the user chose.
+        assert_eq!(selection_after_late_rows(&merged, Some("Web"), true), 2);
+        assert_eq!(selection_after_late_rows(&merged, Some("Gone"), true), 0);
     }
 }

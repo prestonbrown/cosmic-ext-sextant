@@ -169,6 +169,20 @@ impl Apps {
     }
 }
 
+/// Whether any applications folder gained, lost or renamed an entry after
+/// `since`. Creating or removing a file updates its folder's time.
+pub fn changed_since(since: std::time::SystemTime) -> bool {
+    folders_changed_since(&fde::default_paths().collect::<Vec<_>>(), since)
+}
+
+fn folders_changed_since(folders: &[std::path::PathBuf], since: std::time::SystemTime) -> bool {
+    folders.iter().any(|dir| {
+        std::fs::metadata(dir)
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t > since)
+    })
+}
+
 pub fn icon_handle(name: &str) -> icon::Handle {
     if name.starts_with('/') {
         icon::from_path(PathBuf::from(name))
@@ -254,6 +268,20 @@ fn on_path(program: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_entry_in_an_applications_folder_is_noticed() {
+        let dir = std::env::temp_dir().join(format!("sextant-apps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folders = vec![dir.clone(), dir.join("missing")];
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let read_at = std::time::SystemTime::now();
+        assert!(!folders_changed_since(&folders, read_at));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("new.desktop"), "[Desktop Entry]\n").unwrap();
+        assert!(folders_changed_since(&folders, read_at));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn entry(id: &str, body: &str) -> fde::DesktopEntry {
         let text = format!("[Desktop Entry]\nType=Application\n{body}");
