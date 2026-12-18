@@ -13,6 +13,8 @@ enum Run {
     Toggle(&'static str, u64, &'static str),
     /// Points the Super key at Sextant (true) or back (false).
     SuperKey(bool),
+    /// Empties Sextant's clipboard history, keeping pinned entries.
+    ClearClipboard,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -26,6 +28,14 @@ struct Action {
 }
 
 const SYSTEM: &[Action] = &[
+    Action {
+        id: "clear-clipboard",
+        title: "Clear Clipboard History",
+        subtitle: "Sextant · pinned entries stay",
+        keywords: &["clipboard", "clear", "history", "forget"],
+        icon: "edit-clear-all",
+        run: Run::ClearClipboard,
+    },
     Action {
         id: "super-take",
         title: "Use Sextant for the Super Key",
@@ -194,14 +204,21 @@ const SETTINGS_PAGES: &[(&str, &str, &[&str])] = &[
 ];
 
 pub struct Actions {
+    clipboard: Option<crate::clipboard::Controls>,
     fuzzy: Fuzzy,
     action_icons: Vec<icon::Handle>,
     settings_icon: icon::Handle,
 }
 
 impl Actions {
+    pub fn with_clipboard(mut self, c: crate::clipboard::Controls) -> Actions {
+        self.clipboard = Some(c);
+        self
+    }
+
     pub fn new() -> Actions {
         Actions {
+            clipboard: None,
             fuzzy: Fuzzy::default(),
             action_icons: SYSTEM
                 .iter()
@@ -290,6 +307,13 @@ impl Provider for Actions {
                 toggle(config, version, key);
                 Outcome::Done
             }
+            Some(Run::ClearClipboard) => match &self.clipboard {
+                Some(c) => {
+                    c.clear(true);
+                    Outcome::Done
+                }
+                None => Outcome::Nothing,
+            },
             Some(Run::SuperKey(take)) => {
                 let (config, state) = (
                     crate::superkey::config_home(),

@@ -25,7 +25,7 @@ trap cleanup EXIT
 ts() { date '+%H:%M:%S'; }
 echo "$(ts) speed-gate: vdesk $VDESK_NAME, log $log"
 vdesk start 1920x1080 > /dev/null
-vdesk sh env ${SEXTANT_GATE_HOME:+HOME="$SEXTANT_GATE_HOME"} SEXTANT_SOCKET="$sock" XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" SEXTANT_TRACE=1 WAYLAND_DEBUG=1 bash -c "'$bin' serve > '$log' 2>&1 &"
+vdesk sh env ${SEXTANT_GATE_HOME:+HOME="$SEXTANT_GATE_HOME"} SEXTANT_SOCKET="$sock" XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" XDG_DATA_HOME="$work/data" SEXTANT_NO_IMPORT=1 SEXTANT_TRACE=1 WAYLAND_DEBUG=1 bash -c "'$bin' serve > '$log' 2>&1 &"
 for _ in $(seq 100); do [ -S "$sock" ] && break; sleep 0.05; done
 [ -S "$sock" ] || { echo "speed-gate: service did not start; see $log" >&2; exit 2; }
 # Measure a warm service: the first icon lookups build libcosmic's icon-theme

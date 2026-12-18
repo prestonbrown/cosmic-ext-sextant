@@ -68,13 +68,34 @@ impl Clipboard {
 
     /// Imports the clipboard applet's history once, in the background; a no-op
     /// when it was imported before or the applet's database is not there.
+    /// `SEXTANT_NO_IMPORT=1` skips it: test runs of the service use the real
+    /// home folder and must never read the user's real clipboard history.
     pub fn import_applet_once(&self) {
+        if std::env::var_os("SEXTANT_NO_IMPORT").is_some_and(|v| v == "1") {
+            return;
+        }
         let (Some(h), Some(db)) = (&self.handle, import::find_applet_db()) else {
             return;
         };
         h.send(Cmd::Import(db));
     }
 
+    /// The handle the app pins, deletes and clears through.
+    pub fn controls(&self) -> Controls {
+        Controls {
+            handle: self.handle.clone(),
+        }
+    }
+}
+
+/// Changes to the history from outside the provider: keys on a selected row,
+/// the clear action.
+#[derive(Clone)]
+pub struct Controls {
+    handle: Option<Handle>,
+}
+
+impl Controls {
     pub fn pin(&self, key: &str, pinned: bool) {
         if let (Some(h), Some(id)) = (&self.handle, id_of(key)) {
             h.send(Cmd::Pin(id, pinned));
@@ -92,7 +113,9 @@ impl Clipboard {
             h.send(Cmd::Clear { keep_pinned });
         }
     }
+}
 
+impl Clipboard {
     /// Copies the watcher's list if it changed. A lock held by the watcher at
     /// this instant means one keystroke searches the previous list.
     fn refresh(&mut self) {
@@ -155,13 +178,37 @@ fn id_of(key: &str) -> Option<u64> {
     key.strip_prefix("clip:")?.parse().ok()
 }
 
+/// How a pinned entry's subtitle starts.
+const PINNED: &str = "Pinned · ";
+
+/// Whether a clipboard row is pinned, and the same row with that flipped, for
+/// showing a pin at once while the watcher stores it.
+pub fn is_pinned(item: &Item) -> bool {
+    item.subtitle
+        .as_deref()
+        .is_some_and(|s| s.starts_with(PINNED))
+}
+
+pub fn with_pin(item: &Item, pinned: bool) -> Item {
+    let rest = item.subtitle.as_deref().unwrap_or("");
+    let rest = rest.strip_prefix(PINNED).unwrap_or(rest);
+    Item {
+        subtitle: Some(if pinned {
+            format!("{PINNED}{rest}")
+        } else {
+            rest.to_string()
+        }),
+        ..item.clone()
+    }
+}
+
 fn item(e: &Entry, score: u32, now: i64) -> Item {
     let (icon_name, kind_note) = match e.content {
         Content::Text => ("edit-paste", lines_note(e)),
         Content::Image => ("image-x-generic", format_bytes(e.size)),
         Content::Files => ("folder", files_note(e)),
     };
-    let pinned = if e.pinned { "Pinned · " } else { "" };
+    let pinned = if e.pinned { PINNED } else { "" };
     Item {
         provider: ProviderId::Clipboard,
         key: format!("clip:{}", e.id),

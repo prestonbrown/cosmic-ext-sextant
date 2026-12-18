@@ -42,6 +42,10 @@ pub enum Message {
     /// Rows that arrived late for search number `.0` (files, a slow answer);
     /// None when a newer search superseded it.
     LateResults(u64, Option<Vec<Item>>),
+    /// Ctrl-Delete on a clipboard row: forget it.
+    ClipDelete,
+    /// Alt-P on a clipboard row: pin or unpin it.
+    ClipPin,
     /// Part of the AI answer, or its end.
     Ai(u64, crate::ai::Event),
     /// Ctrl-1..4: show only one kind of result; the same key again shows all.
@@ -87,6 +91,7 @@ pub struct Sextant {
     recall: Option<usize>,
     files: Files,
     slow_answers: crate::providers::answers::SlowAnswers,
+    clip: crate::clipboard::Controls,
     ai_cli: Option<crate::ai::Cli>,
     /// The AI answer shown in place of the list, while one is.
     ai: Option<AiAnswer>,
@@ -249,6 +254,10 @@ impl Application for Sextant {
         let answers = crate::providers::answers::Answers::new(rates);
         let slow_answers = answers.slow();
         let ai_cli = crate::ai::installed().first().copied();
+        let clipboard = crate::clipboard::Clipboard::start();
+        // Brings in the old clipboard applet's history, once ever, on its own thread.
+        clipboard.import_applet_once();
+        let clip = clipboard.controls();
         let windows = crate::providers::windows::Windows::start();
         let files = Files::start(
             std::env::var_os("HOME")
@@ -259,10 +268,11 @@ impl Application for Sextant {
             vec![
                 Box::new(answers),
                 Box::new(windows),
-                Box::new(crate::providers::actions::Actions::new()),
+                Box::new(crate::providers::actions::Actions::new().with_clipboard(clip.clone())),
                 Box::new(crate::providers::web::Web::new()),
                 Box::new(files.clone()),
                 Box::new(crate::ai::AskRow::new(ai_cli)),
+                Box::new(clipboard),
             ],
             Frecency::load(Frecency::default_path()),
         );
@@ -280,6 +290,7 @@ impl Application for Sextant {
             recall: None,
             files,
             slow_answers,
+            clip,
             ai_cli,
             ai: None,
             ai_task: None,
@@ -325,6 +336,26 @@ impl Application for Sextant {
                 Task::none()
             }
             Message::Control(Command::Hide) | Message::Escape => self.hide(),
+            Message::ClipDelete | Message::ClipPin => {
+                let Some(item) = self
+                    .results
+                    .get(self.selected)
+                    .filter(|i| i.kind == Kind::Clip)
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                if matches!(message, Message::ClipDelete) {
+                    self.clip.delete(&item.key);
+                    self.results.remove(self.selected);
+                    self.selected = self.selected.min(self.results.len().saturating_sub(1));
+                } else {
+                    let pinned = !crate::clipboard::is_pinned(&item);
+                    self.clip.pin(&item.key, pinned);
+                    self.results[self.selected] = crate::clipboard::with_pin(&item, pinned);
+                }
+                Task::none()
+            }
             Message::Ai(n, event) => {
                 let Some(ai) = self.ai.as_mut().filter(|a| a.n == n) else {
                     return Task::none();
@@ -560,6 +591,8 @@ fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Opt
         Key::Named(Named::PageUp) => Some(Message::Move(-(VISIBLE_ROWS as i32))),
         Key::Character(c) if modifiers.control() && c == "n" => Some(Message::Move(1)),
         Key::Character(c) if modifiers.control() && c == "y" => Some(Message::Preview),
+        Key::Named(Named::Delete) if modifiers.control() => Some(Message::ClipDelete),
+        Key::Character(c) if modifiers.alt() && c == "p" => Some(Message::ClipPin),
         Key::Character(c) if modifiers.control() && matches!(c, "1" | "2" | "3" | "4") => {
             let n: usize = c.parse().ok()?;
             Some(Message::SetMode(Mode::BROWSE[n - 1]))

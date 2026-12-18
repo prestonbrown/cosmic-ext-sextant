@@ -55,6 +55,8 @@ pub enum Cmd {
     },
     /// Import the clipboard applet's history database.
     Import(PathBuf),
+    /// Ends the thread; examples/clipboard-check stops with it.
+    #[allow(dead_code)]
     Quit,
 }
 

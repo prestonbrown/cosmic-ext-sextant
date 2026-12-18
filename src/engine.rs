@@ -34,8 +34,7 @@ impl Mode {
             Mode::Apps => Some(&[ProviderId::Apps, ProviderId::Windows]),
             Mode::Actions => Some(&[ProviderId::Actions]),
             Mode::Files => Some(&[ProviderId::Files]),
-            // Filled in by the clipboard milestone.
-            Mode::Clipboard => Some(&[]),
+            Mode::Clipboard => Some(&[ProviderId::Clipboard]),
         }
     }
 }
@@ -69,6 +68,7 @@ pub fn parse_kind(query: &str) -> Option<(&'static [ProviderId], &str)> {
         "settings" | "setting" | "system settings" => &[ProviderId::Actions],
         "web" => &[ProviderId::Web],
         "ai" | "ask" => &[ProviderId::Ai],
+        "clipboard" | "clip" | "copied" => &[ProviderId::Clipboard],
         "file" | "files" | "folder" | "folders" | "document" | "documents" => &[ProviderId::Files],
         _ => return None,
     };
@@ -99,6 +99,11 @@ impl Engine {
     /// everything else by match score plus frecency, and the web search last.
     pub fn search(&mut self, query: &str, mode: Mode, now: u64) -> Vec<Item> {
         let (only, query) = scope(query, mode);
+        // Nothing typed lists a mode's contents (the clipboard history in
+        // Ctrl-4), never everything at once.
+        if query.trim().is_empty() && only.is_none() {
+            return Vec::new();
+        }
         let items: Vec<Item> = self
             .providers
             .iter_mut()
@@ -133,8 +138,9 @@ impl Engine {
         let tier = |i: &Item| match i.kind {
             Kind::Answer => 0,
             Kind::File => 2,
-            Kind::Ask => 3,
-            Kind::Web => 4,
+            Kind::Clip => 3,
+            Kind::Ask => 4,
+            Kind::Web => 5,
             _ => 1,
         };
         items.sort_by(|a, b| {
@@ -154,7 +160,10 @@ impl Engine {
             .iter()
             .find(|p| p.id() == item.provider)
             .map_or(Outcome::Nothing, |p| p.activate(item));
-        if outcome != Outcome::Nothing && item.kind != Kind::Answer {
+        // Only things worth ranking higher next time: not answers, clipboard
+        // entries, or rows whose key is the typed query (web, Ask AI).
+        let remembered = !matches!(item.kind, Kind::Answer | Kind::Clip | Kind::Web | Kind::Ask);
+        if outcome != Outcome::Nothing && remembered {
             self.frecency.record(&item.key, now);
         }
         outcome
@@ -330,6 +339,37 @@ mod tests {
         e.merge(&mut results, vec![file("FILES.md", 10)], NOW);
         let titles: Vec<&str> = results.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(titles, ["Files Settings", "Files", "FILES.md", "Files"]);
+    }
+
+    #[test]
+    fn typed_queries_and_clipboard_ids_are_never_remembered() {
+        let mut e = engine();
+        for kind in [Kind::Web, Kind::Clip, Kind::Ask, Kind::Answer] {
+            let item = Item {
+                provider: ProviderId::Web,
+                key: format!("secret query {kind:?}"),
+                title: String::new(),
+                subtitle: None,
+                icon: None,
+                score: 0,
+                kind,
+            };
+            e.activate(&item, NOW);
+            assert_eq!(e.frecency.boost(&item.key, NOW), 0, "{kind:?}");
+        }
+        let app = e
+            .search("files", Mode::All, NOW)
+            .into_iter()
+            .find(|i| i.kind == Kind::App)
+            .unwrap();
+        e.activate(&app, NOW);
+        assert!(e.frecency.boost(&app.key, NOW) > 0);
+    }
+
+    #[test]
+    fn nothing_typed_lists_nothing_except_inside_a_mode() {
+        let mut e = engine();
+        assert!(e.search("  ", Mode::All, NOW).is_empty());
     }
 
     #[test]

@@ -215,6 +215,7 @@ impl Store {
         self.entries.iter().find(|e| e.id == id)
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
