@@ -243,6 +243,15 @@ impl Handle {
     }
 }
 
+/// A handle with no thread behind it: the snapshot stays empty.
+pub fn disabled() -> Handle {
+    let (tx, _) = mpsc::channel::<()>();
+    Handle {
+        shared: Arc::new(Mutex::new(Shared::default())),
+        tx,
+    }
+}
+
 /// Starts the refresh thread. `zone` names the zone for times written without
 /// one; it is read at each refresh.
 pub fn spawn(zone: fn() -> Tz) -> Handle {

@@ -232,7 +232,12 @@ impl Actions {
 
     fn score(&mut self, q: &crate::fuzzy::Prepared, title: &str, keywords: &[&str]) -> Option<u32> {
         let mut best = self.fuzzy.name_score(q, title);
-        for k in keywords {
+        // Keywords are other names, matched as typed: a typo allowance on
+        // them finds "launcher" for "lunch".
+        for k in keywords
+            .iter()
+            .filter(|k| k.to_lowercase().contains(q.lower()))
+        {
             best = best.max(self.fuzzy.score(q, k));
         }
         best
@@ -391,6 +396,17 @@ mod tests {
         assert_eq!(top(&mut p, "lock").as_deref(), Some("Lock Screen"));
         assert_eq!(top(&mut p, "wifi").as_deref(), Some("Wi-Fi Settings"));
         assert_eq!(top(&mut p, "monitor").as_deref(), Some("Displays Settings"));
+    }
+
+    #[test]
+    fn keywords_need_the_typed_letters_together() {
+        let mut p = Actions::new();
+        let titles: Vec<String> = p.query("lunch").into_iter().map(|i| i.title).collect();
+        assert!(!titles.iter().any(|t| t.contains("Super")), "{titles:?}");
+        assert_eq!(
+            top(&mut p, "launch").as_deref(),
+            Some("Use Sextant for the Super Key")
+        );
     }
 
     #[test]

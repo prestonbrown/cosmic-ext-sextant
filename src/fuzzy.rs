@@ -23,6 +23,13 @@ pub struct Prepared {
     floor: u32,
 }
 
+impl Prepared {
+    /// The query in lower case.
+    pub fn lower(&self) -> &str {
+        &self.lower
+    }
+}
+
 impl Default for Fuzzy {
     fn default() -> Fuzzy {
         Fuzzy {

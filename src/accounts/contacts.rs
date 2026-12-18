@@ -21,6 +21,7 @@ const PHONE_SCORE: u32 = 150;
 
 /// One thing Enter could do instead of its default, for a menu of alternates.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))] // for a per-row action menu
 pub struct Alternate {
     pub label: String,
     pub outcome: Outcome,
@@ -76,6 +77,7 @@ impl Contacts {
 
     /// What else Enter could do with a contact row: copy each email and phone,
     /// compose a mail to each email address.
+    #[cfg_attr(not(test), allow(dead_code))] // for a per-row action menu
     pub fn alternates(&self, item: &Item) -> Vec<Alternate> {
         let Some(c) = self.find(item) else {
             return Vec::new();

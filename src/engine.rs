@@ -69,6 +69,8 @@ pub fn parse_kind(query: &str) -> Option<(&'static [ProviderId], &str)> {
         "web" => &[ProviderId::Web],
         "ai" | "ask" => &[ProviderId::Ai],
         "clipboard" | "clip" | "copied" => &[ProviderId::Clipboard],
+        "contact" | "contacts" | "people" | "person" => &[ProviderId::Contacts],
+        "calendar" | "event" | "events" | "meeting" => &[ProviderId::Calendar],
         "file" | "files" | "folder" | "folders" | "document" | "documents" => &[ProviderId::Files],
         _ => return None,
     };
@@ -133,14 +135,16 @@ impl Engine {
                 .score
                 .saturating_add(self.frecency.boost(&item.key, now));
         }
-        // Answers first, then instant rows, then files (which arrive later), then
-        // the web search; by score within each.
+        // Answers first, then apps and other instant rows, then people and
+        // events, files (which arrive later), clipboard entries, and the AI and
+        // web rows; by score within each.
         let tier = |i: &Item| match i.kind {
             Kind::Answer => 0,
-            Kind::File => 2,
-            Kind::Clip => 3,
-            Kind::Ask => 4,
-            Kind::Web => 5,
+            Kind::Contact | Kind::Event => 2,
+            Kind::File => 3,
+            Kind::Clip => 4,
+            Kind::Ask => 5,
+            Kind::Web => 6,
             _ => 1,
         };
         items.sort_by(|a, b| {
@@ -319,6 +323,41 @@ mod tests {
         assert_eq!(
             e.search("/settings files", Mode::All, NOW)[0].title,
             "Files Settings"
+        );
+    }
+
+    #[test]
+    fn people_and_events_rank_below_apps_and_above_files() {
+        let e = engine();
+        let row = |kind, provider, score| Item {
+            provider,
+            key: format!("{kind:?}"),
+            title: format!("{kind:?}"),
+            subtitle: None,
+            icon: None,
+            score,
+            kind,
+        };
+        let ranked = e.rank(
+            vec![
+                row(Kind::Clip, ProviderId::Clipboard, 9000),
+                row(Kind::File, ProviderId::Files, 8000),
+                row(Kind::Event, ProviderId::Calendar, 7000),
+                row(Kind::Contact, ProviderId::Contacts, 6000),
+                row(Kind::App, ProviderId::Apps, 10),
+            ],
+            NOW,
+        );
+        let kinds: Vec<Kind> = ranked.iter().map(|i| i.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                Kind::App,
+                Kind::Event,
+                Kind::Contact,
+                Kind::File,
+                Kind::Clip
+            ]
         );
     }
 

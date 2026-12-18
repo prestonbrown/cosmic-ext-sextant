@@ -23,9 +23,14 @@ pub struct Accounts {
 
 impl Accounts {
     /// Starts reading Evolution Data Server in the background. Without it the
-    /// providers return nothing.
+    /// providers return nothing. SEXTANT_NO_ACCOUNTS=1 (test runs, which share
+    /// the user's session bus) leaves the user's contacts and calendars unread.
     pub fn start() -> Accounts {
-        let handle = eds::spawn(local_zone);
+        let handle = if std::env::var_os("SEXTANT_NO_ACCOUNTS").is_some() {
+            eds::disabled()
+        } else {
+            eds::spawn(local_zone)
+        };
         Accounts {
             contacts: Contacts::new(handle.shared.clone()),
             calendar: Calendar::new(handle.shared.clone()),

@@ -34,4 +34,10 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
       Ctrl-Shift-P pins. Copy a password from your password manager: it must not appear. When this
       all works, the applet can be uninstalled (`flatpak uninstall
       io.github.cosmic_utils.cosmic-ext-applet-clipboard-manager`).
+- [ ] **Contacts and calendar**: with your Google account in GNOME Online Accounts
+      (`gnome-online-accounts-gtk`) and Evolution Data Server synced, type part of a
+      contact's name: the person appears below apps, with their email; Enter copies it. Type
+      a word from an upcoming meeting: it appears with day, time and place. `kind:people`
+      and `kind:event` narrow to each. `gmail <words>`, `drive <words>` and `cal <words>`
+      open those searches in the browser.
 - [ ] **Ask AI**: "/ask what is a sextant" → Enter streams Claude's answer; Enter copies it.

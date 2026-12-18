@@ -92,6 +92,8 @@ pub struct Sextant {
     files: Files,
     slow_answers: crate::providers::answers::SlowAnswers,
     clip: crate::clipboard::Controls,
+    /// Re-reads contacts and calendars when they are stale.
+    accounts: crate::accounts::Handle,
     ai_cli: Option<crate::ai::Cli>,
     /// The AI answer shown in place of the list, while one is.
     ai: Option<AiAnswer>,
@@ -125,6 +127,7 @@ impl Sextant {
         self.mode = Mode::All;
         self.recall = None;
         self.files.opened();
+        self.accounts.poke();
         if crate::superkey::offer_due(
             &crate::superkey::config_home(),
             &crate::superkey::state_home(),
@@ -258,6 +261,8 @@ impl Application for Sextant {
         clipboard.import_applet_once();
         let clip = clipboard.controls();
         let windows = crate::providers::windows::Windows::start();
+        let accounts = crate::accounts::Accounts::start();
+        let accounts_refresh = accounts.handle();
         let files = Files::start(
             std::env::var_os("HOME")
                 .map(std::path::PathBuf::from)
@@ -272,6 +277,8 @@ impl Application for Sextant {
                 Box::new(files.clone()),
                 Box::new(crate::ai::AskRow::new(ai_cli)),
                 Box::new(clipboard),
+                Box::new(accounts.contacts),
+                Box::new(accounts.calendar),
             ],
             Frecency::load(Frecency::default_path()),
         );
@@ -290,6 +297,7 @@ impl Application for Sextant {
             files,
             slow_answers,
             clip,
+            accounts: accounts_refresh,
             ai_cli,
             ai: None,
             ai_task: None,
