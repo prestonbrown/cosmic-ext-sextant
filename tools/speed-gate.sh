@@ -18,7 +18,8 @@ command -v vdesk > /dev/null || { echo "speed-gate: vdesk not installed" >&2; ex
 export VDESK_NAME=sextant-gate-$$
 work=$(mktemp -d "${TMPDIR:-/tmp}/sextant-gate.XXXXXX")
 sock=$work/sock
-log=$work/serve.log
+# The service logs to the file beside its socket (main.rs).
+log=$work/sock.log
 cleanup() { vdesk stop > /dev/null 2>&1 || true; }
 trap cleanup EXIT
 
