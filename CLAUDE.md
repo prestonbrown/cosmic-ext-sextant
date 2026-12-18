@@ -61,6 +61,10 @@ libcosmic here uses the tiny-skia software renderer, so each redraw costs pixels
 - It draws no native shadows. Stacked translucent layers and outline rings each repaint
   the whole area on every redraw and blew the key budget; the panel shadow is edge strips
   plus small corner tiles for that reason.
+- Redraws are limited to damaged rectangles, but a filled shape is rasterized over its
+  whole area for every damaged rectangle it touches. Never draw a panel-sized fill: the
+  panel background is built from corner blocks, 1 px edges and 48 px bands
+  (`layout::panel_pieces`) so each damaged region pays only for the bands under it.
 - A wider or taller surface costs more per redraw: measure with the gate before and after.
 - Icons are decoded once and cached; the result list builds only visible rows.
 
