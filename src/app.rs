@@ -34,17 +34,17 @@ pub enum Message {
     /// Up and Down move the selection by one, Page keys by a screen.
     Move(i32),
     Activate,
-    /// Ctrl-Enter (Enter submits the field, so this checks the held keys).
+    /// Ctrl-Enter: a file's folder; any other row activates as with Enter.
     Reveal,
-    Modifiers(keyboard::Modifiers),
     /// Ctrl-Y: preview the selected file.
     Preview,
     /// Rows that arrived late for search number `.0` (files, a slow answer);
     /// None when a newer search superseded it.
     LateResults(u64, Option<Vec<Item>>),
-    /// Ctrl-Delete on a clipboard row: forget it.
+    /// Ctrl-D on a clipboard row: forget it. (The field consumes Delete and
+    /// types Alt+letters, so neither can carry these.)
     ClipDelete,
-    /// Alt-P on a clipboard row: pin or unpin it.
+    /// Ctrl-Shift-P on a clipboard row: pin or unpin it.
     ClipPin,
     /// Part of the AI answer, or its end.
     Ai(u64, crate::ai::Event),
@@ -97,7 +97,6 @@ pub struct Sextant {
     ai: Option<AiAnswer>,
     /// Stops the running question when the answer is dismissed.
     ai_task: Option<cosmic::iced::task::Handle>,
-    modifiers: keyboard::Modifiers,
     /// Numbers searches, so late rows for an old query are dropped.
     file_search: u64,
     /// The client's send time for the show in progress, until its first frame.
@@ -125,7 +124,6 @@ impl Sextant {
         self.selected = 0;
         self.mode = Mode::All;
         self.recall = None;
-        self.modifiers = keyboard::Modifiers::empty();
         self.files.opened();
         if crate::superkey::offer_due(
             &crate::superkey::config_home(),
@@ -151,6 +149,7 @@ impl Sextant {
     /// Runs the current query: instant rows now, file rows when the worker answers.
     fn refresh(&mut self) -> Task<Message> {
         self.results = self.engine.search(&self.query, self.mode, now_secs());
+        self.selected = default_selection(&self.results);
         self.file_search += 1;
         let n = self.file_search;
         let slow = self.slow_answers.clone();
@@ -294,7 +293,6 @@ impl Application for Sextant {
             ai_cli,
             ai: None,
             ai_task: None,
-            modifiers: keyboard::Modifiers::empty(),
             file_search: 0,
             pending_show: None,
             trace,
@@ -370,6 +368,9 @@ impl Application for Sextant {
                 }
                 Task::none()
             }
+            // The field reports some keys (Ctrl-Delete at the end of the text)
+            // without a change; re-searching would move the selection.
+            Message::Query(q) if q == self.query => Task::none(),
             Message::Query(q) => {
                 let started = std::time::Instant::now();
                 self.recall = None;
@@ -383,7 +384,6 @@ impl Application for Sextant {
                         self.query.chars().count()
                     ));
                 }
-                self.selected = 0;
                 files
             }
             Message::Move(-1)
@@ -399,7 +399,6 @@ impl Application for Sextant {
             }
             Message::SetMode(mode) => {
                 self.mode = if self.mode == mode { Mode::All } else { mode };
-                self.selected = 0;
                 self.refresh()
             }
             Message::Move(by) => {
@@ -410,11 +409,6 @@ impl Application for Sextant {
                 }
                 Task::none()
             }
-            Message::Modifiers(m) => {
-                self.modifiers = m;
-                Task::none()
-            }
-            Message::Activate if self.modifiers.control() => self.update(Message::Reveal),
             Message::Activate if self.ai.is_some() => {
                 // Enter on a finished answer copies it.
                 let Some(ai) = self.ai.as_ref().filter(|a| a.done && a.error.is_none()) else {
@@ -437,6 +431,10 @@ impl Application for Sextant {
                     return Task::none();
                 };
                 let outcome = self.engine.activate(&item, now_secs());
+                // Nothing to do (a hint row, a window that just closed): stay open.
+                if outcome == Outcome::Nothing {
+                    return Task::none();
+                }
                 self.history.push(&self.query);
                 let act = run(outcome);
                 Task::batch([act, self.hide()])
@@ -459,6 +457,9 @@ impl Application for Sextant {
                     .get(self.selected)
                     .filter(|i| i.kind == Kind::File)
                 else {
+                    if matches!(message, Message::Reveal) {
+                        return self.update(Message::Activate);
+                    }
                     return Task::none();
                 };
                 let outcome = if matches!(message, Message::Reveal) {
@@ -523,8 +524,9 @@ impl Application for Sextant {
         }
         let input = text_input::search_input("Search apps, files, answers…", &self.query)
             .id(search_id())
-            .on_input(Message::Query)
-            .on_submit(|_| Message::Activate);
+            // Enter is read from the key event (key_message), which knows
+            // whether Ctrl was held at that moment.
+            .on_input(Message::Query);
         if let Some(ai) = &self.ai {
             return widget::container(
                 widget::Column::new()
@@ -576,12 +578,8 @@ impl Application for Sextant {
 
 /// Keys the launcher handles whether or not the search field consumed them.
 fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
-    let (key, modifiers) = match event {
-        Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => (key, modifiers),
-        Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
-            return Some(Message::Modifiers(m));
-        }
-        _ => return None,
+    let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
+        return None;
     };
     match key.as_ref() {
         Key::Named(Named::Escape) if modifiers.is_empty() => Some(Message::Escape),
@@ -591,8 +589,16 @@ fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Opt
         Key::Named(Named::PageUp) => Some(Message::Move(-(VISIBLE_ROWS as i32))),
         Key::Character(c) if modifiers.control() && c == "n" => Some(Message::Move(1)),
         Key::Character(c) if modifiers.control() && c == "y" => Some(Message::Preview),
-        Key::Named(Named::Delete) if modifiers.control() => Some(Message::ClipDelete),
-        Key::Character(c) if modifiers.alt() && c == "p" => Some(Message::ClipPin),
+        Key::Named(Named::Enter) if modifiers.control() => Some(Message::Reveal),
+        Key::Named(Named::Enter) => Some(Message::Activate),
+        Key::Character(c) if modifiers.control() && c.eq_ignore_ascii_case("d") => {
+            Some(Message::ClipDelete)
+        }
+        Key::Character(c)
+            if modifiers.control() && modifiers.shift() && c.eq_ignore_ascii_case("p") =>
+        {
+            Some(Message::ClipPin)
+        }
         Key::Character(c) if modifiers.control() && matches!(c, "1" | "2" | "3" | "4") => {
             let n: usize = c.parse().ok()?;
             Some(Message::SetMode(Mode::BROWSE[n - 1]))
@@ -672,6 +678,16 @@ fn run(outcome: Outcome) -> Task<Message> {
     }
 }
 
+/// The row Enter acts on before the user moves: the first one, except that
+/// the Ask AI row is never chosen for them while anything else is listed, so a
+/// reflex Enter never sends the query to an AI service.
+pub fn default_selection(results: &[Item]) -> usize {
+    results
+        .iter()
+        .position(|i| i.kind != Kind::Ask)
+        .unwrap_or(0)
+}
+
 fn ai_panel(ai: &AiAnswer) -> Element<'_, Message> {
     let body: Element<'_, Message> = match (&ai.error, ai.text.is_empty(), ai.done) {
         (Some(e), _, _) => widget::text::body(format!("Couldn’t get an answer: {e}")).into(),
@@ -737,4 +753,75 @@ fn anchor_surface(id: window::Id) -> Task<Message> {
         exclusive_zone: 0,
         size_limits: Limits::NONE,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cosmic::iced::keyboard::{Location, Modifiers, key};
+
+    fn press(key: Key, modifiers: Modifiers) -> Option<Message> {
+        let event = Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        });
+        key_message(event, event::Status::Ignored, window::Id::unique())
+    }
+
+    #[test]
+    fn enter_and_ctrl_enter_are_told_apart_by_the_press_itself() {
+        let enter = || Key::Named(Named::Enter);
+        assert!(matches!(
+            press(enter(), Modifiers::empty()),
+            Some(Message::Activate)
+        ));
+        assert!(matches!(
+            press(enter(), Modifiers::CTRL),
+            Some(Message::Reveal)
+        ));
+    }
+
+    #[test]
+    fn clipboard_keys_use_chords_the_field_does_not_consume() {
+        let ch = |c: &str| Key::Character(c.into());
+        assert!(matches!(
+            press(ch("d"), Modifiers::CTRL),
+            Some(Message::ClipDelete)
+        ));
+        assert!(matches!(
+            press(ch("P"), Modifiers::CTRL | Modifiers::SHIFT),
+            Some(Message::ClipPin)
+        ));
+        assert!(matches!(
+            press(ch("p"), Modifiers::CTRL),
+            Some(Message::Move(-1))
+        ));
+        assert!(press(Key::Named(Named::Delete), Modifiers::CTRL).is_none());
+        assert!(press(ch("p"), Modifiers::ALT).is_none());
+    }
+
+    fn row(kind: Kind) -> Item {
+        Item {
+            provider: ProviderId::Web,
+            key: format!("{kind:?}"),
+            title: String::new(),
+            subtitle: None,
+            icon: None,
+            score: 0,
+            kind,
+        }
+    }
+
+    #[test]
+    fn the_ask_row_is_never_the_default_while_anything_else_is_listed() {
+        assert_eq!(default_selection(&[row(Kind::Ask), row(Kind::Web)]), 1);
+        assert_eq!(default_selection(&[row(Kind::App), row(Kind::Ask)]), 0);
+        assert_eq!(default_selection(&[row(Kind::Ask)]), 0);
+        assert_eq!(default_selection(&[]), 0);
+    }
 }

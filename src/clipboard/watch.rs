@@ -671,7 +671,12 @@ fn drain_wake(fd: &OwnedFd) {
 
 fn run(dir: PathBuf, shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, wake: Arc<OwnedFd>) {
     let store = match Store::open(&dir) {
-        Ok(s) => s,
+        Ok(mut s) => {
+            if let Err(e) = s.expire(super::store::now_ms()) {
+                log(&format!("clipboard: cannot drop expired entries: {e}"));
+            }
+            s
+        }
         Err(e) => {
             log(&format!(
                 "clipboard: cannot open the store {}: {e}",

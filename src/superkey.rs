@@ -74,10 +74,13 @@ pub fn parse(text: &str) -> Option<Vec<(String, String)>> {
         let end = loop {
             match chars.next()? {
                 (i, '"') => break i,
+                // Only escapes that render() writes back the same way; any
+                // other leaves the file unedited.
                 (_, '\\') => match chars.next()?.1 {
                     'n' => value.push('\n'),
                     't' => value.push('\t'),
-                    c => value.push(c),
+                    c @ ('\\' | '"') => value.push(c),
+                    _ => return None,
                 },
                 (_, c) => value.push(c),
             }
@@ -95,7 +98,8 @@ pub fn render(entries: &[(String, String)]) -> String {
         let v = v
             .replace('\\', "\\\\")
             .replace('"', "\\\"")
-            .replace('\n', "\\n");
+            .replace('\n', "\\n")
+            .replace('\t', "\\t");
         out.push_str(&format!("    {k}: \"{v}\",\n"));
     }
     out.push('}');
@@ -129,6 +133,9 @@ pub fn state(config_home: &Path) -> State {
 }
 
 fn write(path: &Path, text: &str) -> std::io::Result<()> {
+    // Through a symlink (a dotfiles manager's) to the file it points at.
+    let resolved = std::fs::canonicalize(path);
+    let path = resolved.as_deref().unwrap_or(path);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -195,6 +202,38 @@ mod tests {
         let root = std::env::temp_dir().join(format!("sextant-super-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         (root.clone(), root.join("config"), root.join("state"))
+    }
+
+    #[test]
+    fn an_escape_it_cannot_write_back_leaves_the_file_alone() {
+        for text in [r#"{ A: "x\ry" }"#, r#"{ A: "\u{41}" }"#, r#"{ A: "\0" }"#] {
+            assert_eq!(parse(text), None, "{text}");
+        }
+        let kept = parse(r#"{ A: "a\\b \"q\" \t\n" }"#).unwrap();
+        assert_eq!(parse(&render(&kept)).unwrap(), kept);
+    }
+
+    #[test]
+    fn taking_super_writes_through_a_symlinked_file() {
+        let root = std::env::temp_dir().join(format!("sextant-super-link-{}", std::process::id()));
+        let config = root.join("config");
+        let real = root.join("dotfiles").join("system_actions");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, "{\n    Terminal: \"kitty\",\n}").unwrap();
+        let link = actions_file(&config);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        take(&config, &root.join("state")).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let now = parse(&std::fs::read_to_string(&real).unwrap()).unwrap();
+        assert!(now.iter().any(|(k, _)| k == "Launcher"));
+        assert!(now.iter().any(|(k, v)| k == "Terminal" && v == "kitty"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

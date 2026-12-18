@@ -161,8 +161,12 @@ impl Engine {
             .find(|p| p.id() == item.provider)
             .map_or(Outcome::Nothing, |p| p.activate(item));
         // Only things worth ranking higher next time: not answers, clipboard
-        // entries, or rows whose key is the typed query (web, Ask AI).
-        let remembered = !matches!(item.kind, Kind::Answer | Kind::Clip | Kind::Web | Kind::Ask);
+        // entries, rows whose key is the typed query (web, Ask AI), or
+        // windows, whose ids are never reused.
+        let remembered = !matches!(
+            item.kind,
+            Kind::Answer | Kind::Clip | Kind::Web | Kind::Ask | Kind::Window
+        );
         if outcome != Outcome::Nothing && remembered {
             self.frecency.record(&item.key, now);
         }
@@ -344,7 +348,7 @@ mod tests {
     #[test]
     fn typed_queries_and_clipboard_ids_are_never_remembered() {
         let mut e = engine();
-        for kind in [Kind::Web, Kind::Clip, Kind::Ask, Kind::Answer] {
+        for kind in [Kind::Web, Kind::Clip, Kind::Ask, Kind::Answer, Kind::Window] {
             let item = Item {
                 provider: ProviderId::Web,
                 key: format!("secret query {kind:?}"),

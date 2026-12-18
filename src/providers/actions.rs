@@ -339,20 +339,16 @@ impl Provider for Actions {
     }
 }
 
-/// The Super-key offer as a row, for the empty query.
+/// The Super-key hint shown on an empty query for the first few opens. It
+/// only points the way: Enter on it does nothing, so a reflex Enter can never
+/// rewrite the user's shortcuts.
 pub fn super_offer() -> Item {
-    let a = SYSTEM
-        .iter()
-        .find(|a| a.id == "super-take")
-        .expect("the super-take action");
     Item {
         provider: ProviderId::Actions,
-        key: format!("action:{}", a.id),
-        title: "Make the Super key open Sextant?".to_string(),
-        subtitle: Some(
-            "Enter: yes · later: search “super” · it can be given back the same way".to_string(),
-        ),
-        icon: Some(icon::from_name(a.icon).size(32).handle()),
+        key: "hint:super".to_string(),
+        title: "Super still opens COSMIC Launcher".to_string(),
+        subtitle: Some("To open Sextant with Super, search “super” and press Enter".to_string()),
+        icon: Some(icon::from_name("input-keyboard").size(32).handle()),
         score: 0,
         kind: Kind::Action,
     }
@@ -380,6 +376,11 @@ mod tests {
         let mut items = p.query(q);
         items.sort_by(|a, b| b.score.cmp(&a.score));
         items.into_iter().next().map(|i| i.title)
+    }
+
+    #[test]
+    fn the_super_hint_does_nothing_on_enter() {
+        assert_eq!(Actions::new().activate(&super_offer()), Outcome::Nothing);
     }
 
     #[test]

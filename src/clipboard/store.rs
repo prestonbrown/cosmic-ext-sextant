@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::mime::{self, Content};
+use crate::ipc::log;
 
 /// Unpinned entries kept, newest first.
 pub const MAX_ENTRIES: usize = 500;
@@ -175,26 +176,56 @@ impl Store {
         DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
         let mut entries = Vec::new();
-        if let Ok(text) = fs::read_to_string(dir.join(INDEX)) {
-            for line in text.lines().skip(1) {
-                if let Some(e) = Entry::from_line(line) {
-                    if dir.join(blob_name(e.id)).is_file() {
-                        entries.push(e);
+        // Only an index read and understood in full can say which blobs are
+        // leftovers; anything less keeps every blob.
+        let mut clean = false;
+        match fs::read_to_string(dir.join(INDEX)) {
+            Ok(text) => {
+                let mut lines = text.lines();
+                clean = lines.next() == Some(HEADER);
+                for line in lines {
+                    match Entry::from_line(line) {
+                        Some(e) if dir.join(blob_name(e.id)).is_file() => entries.push(e),
+                        Some(_) => {}
+                        None => clean = false,
                     }
                 }
+                if !clean {
+                    log(&format!(
+                        "clipboard: {} in {} is not fully readable; keeping every saved blob",
+                        INDEX,
+                        dir.display()
+                    ));
+                }
             }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => clean = true,
+            Err(e) => log(&format!(
+                "clipboard: cannot read {INDEX}: {e}; keeping every saved blob"
+            )),
         }
         entries.sort_by_key(|e| (e.time, e.id));
-        let known: HashSet<String> = entries.iter().map(|e| blob_name(e.id)).collect();
+        let known: HashSet<u64> = entries.iter().map(|e| e.id).collect();
+        let newest_known = known.iter().copied().max().unwrap_or(0);
+        let mut newest_blob = 0;
         if let Ok(rd) = fs::read_dir(dir) {
             for f in rd.flatten() {
                 let name = f.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".blob") && !known.contains(&name) {
+                let Some(id) = name
+                    .strip_suffix(".blob")
+                    .and_then(|n| n.parse::<u64>().ok())
+                else {
+                    continue;
+                };
+                newest_blob = newest_blob.max(id);
+                // A blob newer than every indexed entry was written by a copy
+                // whose index update never happened.
+                if clean && id > newest_known && !known.contains(&id) {
                     let _ = fs::remove_file(f.path());
                 }
             }
         }
-        let next_id = entries.iter().map(|e| e.id).max().map_or(1, |m| m + 1);
+        // New ids start past every blob on disk, so none is ever overwritten.
+        let next_id = newest_known.max(newest_blob) + 1;
         Ok(Store {
             dir: dir.to_path_buf(),
             entries,
@@ -375,6 +406,16 @@ impl Store {
             keep
         });
         self.save_index()
+    }
+
+    /// Applies the age limit at start, before any new copy does.
+    pub fn expire(&mut self, now: i64) -> io::Result<()> {
+        let before = self.entries.len();
+        self.prune(now)?;
+        if self.entries.len() != before {
+            self.save_index()?;
+        }
+        Ok(())
     }
 
     /// Drops unpinned entries past the age, count and size limits.
@@ -643,6 +684,71 @@ mod tests {
             [1]
         );
         assert!(!dir.join("9.blob").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn reopen_with_index(tag: &str, index: impl Fn(&str) -> String) -> PathBuf {
+        let dir = scratch(tag);
+        let mut s = Store::open(&dir).unwrap();
+        s.add(Content::Text, "text/plain", b"one", T0).unwrap();
+        s.add(Content::Text, "text/plain", b"two", T0 + 1).unwrap();
+        s.set_pinned(1, true).unwrap();
+        drop(s);
+        let text = fs::read_to_string(dir.join(INDEX)).unwrap();
+        fs::write(dir.join(INDEX), index(&text)).unwrap();
+        let mut s = Store::open(&dir).unwrap();
+        assert!(dir.join("1.blob").exists() && dir.join("2.blob").exists());
+        // A new copy must not reuse a kept blob's id.
+        assert!(matches!(
+            s.add(Content::Text, "text/plain", b"three", T0 + 2)
+                .unwrap(),
+            Added::New(3)
+        ));
+        dir
+    }
+
+    #[test]
+    fn an_index_from_another_format_keeps_every_blob() {
+        let dir = reopen_with_index("newer", |t| {
+            // A later format: a new header and a new first column.
+            let mut out = String::from("sextant-clipboard-index 2\n");
+            for line in t.lines().skip(1) {
+                out.push_str(&format!("v2\t{line}\n"));
+            }
+            out
+        });
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn damaged_index_lines_keep_every_blob() {
+        let dir = reopen_with_index("badline", |t| {
+            // The right header over damaged lines.
+            let mut lines = t.lines();
+            let mut out = format!("{}\n", lines.next().unwrap());
+            for line in lines {
+                out.push_str(&format!("{}\n", line.replace('\t', " ")));
+            }
+            out
+        });
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn expired_entries_go_at_start_not_only_at_the_next_copy() {
+        let dir = scratch("expire");
+        let mut s = Store::open(&dir).unwrap();
+        s.add(Content::Text, "text/plain", b"old", T0).unwrap();
+        s.add(Content::Text, "text/plain", b"recent", T0 + 25 * DAY)
+            .unwrap();
+        drop(s);
+        let mut s = Store::open(&dir).unwrap();
+        s.expire(T0 + 31 * DAY).unwrap();
+        drop(s);
+        let s = Store::open(&dir).unwrap();
+        let left: Vec<_> = s.newest_first().iter().map(|e| e.preview.clone()).collect();
+        assert_eq!(left, ["recent"]);
+        assert!(!dir.join("1.blob").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

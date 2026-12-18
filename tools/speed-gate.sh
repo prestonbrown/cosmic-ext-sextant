@@ -32,7 +32,9 @@ for _ in $(seq 100); do [ -S "$sock" ] && break; sleep 0.05; done
 # cache (about 300 ms), and a show during that waits for it.
 for _ in $(seq 100); do grep -q 'loaded .* apps' "$log" && break; sleep 0.05; done
 grep -q 'loaded .* apps' "$log" || { echo "speed-gate: apps never loaded; see $log" >&2; exit 2; }
-ctl() { vdesk sh env SEXTANT_SOCKET="$sock" "$bin" "$1"; }
+# SEXTANT_NO_START: if the service under test died, fail rather than start a
+# fresh one (which would run against the real home folders).
+ctl() { vdesk sh env SEXTANT_NO_START=1 SEXTANT_SOCKET="$sock" "$bin" "$1"; }
 
 for _ in $(seq 20); do
   ctl show; sleep 0.3
@@ -62,13 +64,13 @@ for _ in range(150):
     time.sleep(0.05)
 EOF
 sleep 0.5
-if ! vdesk sh env SEXTANT_SOCKET="$sock" "$bin" hide 2> /dev/null; then
+if ! ctl hide 2> /dev/null; then
   echo "$(ts) speed-gate: FAIL service died during rapid show/hide; log kept at $log"
   exit 1
 fi
 
 status=0
 python3 -I "$here/speed-parse.py" "$log" --show-budget 50 --key-budget 25 \
-  --search-budget 5 --expect-shows 20 --expect-keys "$keys" || status=$?
+  --search-budget 5 --expect-shows 21 --expect-keys "$keys" || status=$?
 if [ $status -eq 0 ] && [ -z "${SEXTANT_GATE_KEEP:-}" ]; then rm -rf "$work"; else echo "$(ts) speed-gate: log kept at $log"; fi
 exit $status

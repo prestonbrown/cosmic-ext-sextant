@@ -153,6 +153,30 @@ def summary(name, xs):
             f"p95 {p95(s):.2f} max {s[-1]:.2f} ms")
 
 
+# A single sample this many times over budget fails the gate even when p95
+# passes: a stall the user feels is not averaged away.
+CEILING = 4
+
+
+def verdict(shows, keys, searches, show_budget, key_budget, search_budget):
+    """The reasons the run fails; empty when it passes."""
+    out = []
+    undrawn = sum(1 for x in shows if math.isinf(x))
+    if undrawn:
+        out.append(f"{undrawn} show(s) never drew")
+    if p95(shows) > show_budget:
+        out.append(f"show p95 over {show_budget} ms")
+    elif max(drawn := [x for x in shows if not math.isinf(x)] or [0]) > CEILING * show_budget:
+        out.append(f"a show took {max(drawn):.1f} ms, over {CEILING}x the budget")
+    if p95(keys) > key_budget:
+        out.append(f"key p95 over {key_budget} ms")
+    elif max(keys) > CEILING * key_budget:
+        out.append(f"a key took {max(keys):.1f} ms, over {CEILING}x the budget")
+    if searches and max(searches) > search_budget:
+        out.append(f"a keystroke's search took {max(searches):.1f} ms, over {search_budget} ms")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("log")
@@ -178,17 +202,10 @@ def main():
         print("keys: ", " ".join(f"{x:.1f}" for x in keys))
     print(summary("show", shows))
     print(summary("key ", keys))
-    failed = False
-    if p95(shows) > a.show_budget:
-        print(f"FAIL show p95 over {a.show_budget} ms")
-        failed = True
-    if p95(keys) > a.key_budget:
-        print(f"FAIL key p95 over {a.key_budget} ms")
-        failed = True
-    if searches and max(searches) > a.search_budget:
-        print(f"FAIL a keystroke's search took {max(searches):.1f} ms, over {a.search_budget} ms")
-        failed = True
-    return 1 if failed else 0
+    reasons = verdict(shows, keys, searches, a.show_budget, a.key_budget, a.search_budget)
+    for r in reasons:
+        print(f"FAIL {r}")
+    return 1 if reasons else 0
 
 
 if __name__ == "__main__":

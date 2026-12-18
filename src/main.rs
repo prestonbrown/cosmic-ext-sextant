@@ -57,9 +57,11 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Sends one command. With `start`, a missing service is started and the
-/// command retried for up to three seconds.
+/// command retried for up to three seconds, unless SEXTANT_NO_START is set
+/// (test runs, where a fresh service would use the real home folders).
 fn send(cmd: Command, start: bool) -> std::io::Result<()> {
     let path = ipc::socket_path();
+    let start = start && std::env::var_os("SEXTANT_NO_START").is_none();
     let mut stream = match UnixStream::connect(&path) {
         Ok(s) => s,
         Err(_) if start => {

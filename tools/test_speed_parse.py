@@ -174,5 +174,25 @@ class Latencies(unittest.TestCase):
         self.assertEqual(sp.p95([float(x) for x in range(1, 21)]), 19.0)
 
 
+class Verdict(unittest.TestCase):
+    def check(self, shows, keys, searches=()):
+        return sp.verdict(shows, keys, list(searches), 50, 25, 5)
+
+    def test_fast_runs_pass(self):
+        self.assertEqual(self.check([5.0] * 21, [8.0] * 52, [0.5]), [])
+
+    def test_one_show_that_never_draws_fails_though_p95_is_fine(self):
+        self.assertEqual(len(self.check([5.0] * 20 + [math.inf], [8.0] * 52)), 1)
+
+    def test_two_keys_taking_seconds_fail_though_p95_is_fine(self):
+        self.assertEqual(len(self.check([5.0] * 21, [8.0] * 50 + [5000.0] * 2)), 1)
+
+    def test_a_key_just_under_the_ceiling_passes(self):
+        self.assertEqual(self.check([5.0] * 21, [8.0] * 51 + [99.0]), [])
+
+    def test_slow_search_fails(self):
+        self.assertEqual(len(self.check([5.0] * 21, [8.0] * 52, [6.0])), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

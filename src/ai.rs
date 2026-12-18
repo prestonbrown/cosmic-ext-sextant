@@ -77,7 +77,8 @@ impl Cli {
                 if let Some(m) = model {
                     v.extend(["--model".into(), m.into()]);
                 }
-                v.push(prompt.into());
+                // A question starting with "-" is still the question.
+                v.extend(["--".into(), prompt.into()]);
             }
             Cli::Codex => {
                 v.extend(["exec", "--skip-git-repo-check"].map(String::from));
@@ -155,7 +156,7 @@ pub enum Event {
 }
 
 /// Runs one question and sends the answer as it arrives. Dropping the
-/// receiver, or the task, stops the tool.
+/// receiver stops the tool.
 pub async fn ask(
     cli: Cli,
     model: Option<String>,
@@ -188,12 +189,33 @@ async fn run(cli: Cli, argv: Vec<String>, out: mpsc::UnboundedSender<Event>) {
             return;
         }
     };
-    let Some(stdout) = child.stdout.take() else {
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return;
     };
+    // Read stderr while the tool runs: a tool that logs there (Codex writes
+    // its whole transcript) would otherwise fill the pipe and stall. The last
+    // line becomes the error message.
+    let errors = tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        let mut last = String::new();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if !line.trim().is_empty() {
+                last = line.trim().chars().take(300).collect();
+            }
+        }
+        last
+    });
     let mut lines = BufReader::new(stdout).lines();
     let mut first = true;
-    while let Ok(Some(line)) = lines.next_line().await {
+    let mut failed = false;
+    loop {
+        // Nobody listening any more (the answer was dismissed): returning
+        // drops the child, and kill_on_drop stops the tool.
+        let line = tokio::select! {
+            line = lines.next_line() => line,
+            _ = out.closed() => return,
+        };
+        let Ok(Some(line)) = line else { break };
         let event = match cli {
             Cli::Claude => match (claude_text(&line), claude_error(&line)) {
                 (Some(t), _) => Event::Text(t),
@@ -203,30 +225,27 @@ async fn run(cli: Cli, argv: Vec<String>, out: mpsc::UnboundedSender<Event>) {
             _ => Event::Text(if first { line } else { format!("\n{line}") }),
         };
         first = false;
+        failed |= matches!(event, Event::Failed(_));
         if out.send(event).is_err() {
-            return; // nobody is listening; kill_on_drop stops the tool
+            return;
         }
     }
-    match child.wait().await {
+    let status = tokio::select! {
+        status = child.wait() => status,
+        _ = out.closed() => return,
+    };
+    let last_error = errors.await.unwrap_or_default();
+    match status {
         Ok(s) if s.success() => {
             let _ = out.send(Event::Finished);
         }
+        // The tool already said what went wrong; its exit status adds nothing.
+        _ if failed => {}
         status => {
-            let mut err = String::new();
-            if let Some(mut e) = child.stderr.take() {
-                use tokio::io::AsyncReadExt;
-                let _ = e.read_to_string(&mut err).await;
-            }
-            let last = err
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("")
-                .trim();
-            let _ = out.send(Event::Failed(if last.is_empty() {
+            let _ = out.send(Event::Failed(if last_error.is_empty() {
                 format!("{} exited with {status:?}", cli.program())
             } else {
-                last.to_string()
+                last_error
             }));
         }
     }
@@ -314,7 +333,11 @@ mod tests {
     #[test]
     fn a_prompt_that_looks_like_a_flag_stays_the_prompt() {
         let argv = Cli::Claude.argv("--help me", None);
-        assert_eq!(argv.last().unwrap(), "--help me");
+        let n = argv.len();
+        assert_eq!(
+            (argv[n - 2].as_str(), argv[n - 1].as_str()),
+            ("--", "--help me")
+        );
     }
 
     #[test]
@@ -396,6 +419,63 @@ mod tests {
                 Event::Finished
             ]
         );
+    }
+
+    #[test]
+    fn a_tool_that_floods_stderr_still_answers() {
+        // About 170 KB of log lines, far past a pipe's 64 KiB, then the answer.
+        let script = "i=0; while [ $i -lt 4000 ]; do \
+                      echo 'thinking about it, step by careful step' >&2; \
+                      i=$((i+1)); done; echo Paris";
+        let got = events(Cli::Codex, &["sh", "-c", script]);
+        assert_eq!(got, [Event::Text("Paris".into()), Event::Finished]);
+    }
+
+    #[test]
+    fn a_dismissed_question_stops_the_tool() {
+        use std::time::Duration;
+        let pidfile =
+            std::env::temp_dir().join(format!("sextant-ai-test-{}.pid", std::process::id()));
+        let script = format!("echo $$ > {}; exec sleep 30", pidfile.display());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        rt.block_on(async {
+            let argv = vec!["sh".into(), "-c".into(), script];
+            let task = tokio::spawn(run(Cli::Codex, argv, tx));
+            for _ in 0..500 {
+                if std::fs::read_to_string(&pidfile).is_ok_and(|s| s.ends_with('\n')) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            drop(rx);
+            tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .expect("the run ends once nobody listens")
+                .unwrap();
+        });
+        let pid = std::fs::read_to_string(&pidfile).unwrap();
+        std::fs::remove_file(&pidfile).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let stat =
+            std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
+        // Gone, or a zombie waiting for the reaper: either way, not running.
+        assert!(
+            stat.is_empty() || stat.contains(") Z "),
+            "still running: {stat}"
+        );
+    }
+
+    #[test]
+    fn the_tools_own_error_is_kept_over_its_exit_status() {
+        let failed =
+            r#"{"type":"result","subtype":"error","is_error":true,"result":"Not logged in"}"#;
+        let script = format!("echo '{failed}'; echo 'some log' >&2; exit 1");
+        let got = events(Cli::Claude, &["sh", "-c", &script]);
+        assert_eq!(got, [Event::Failed("Not logged in".into())]);
     }
 
     #[test]

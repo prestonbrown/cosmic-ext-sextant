@@ -81,6 +81,9 @@ impl Index {
             .git_global(false)
             .parents(false)
             .follow_links(false)
+            // Network and FUSE mounts under home stay out: walking them costs
+            // traffic, and a dead one would hang the scan.
+            .same_file_system(true)
             .filter_entry(|e| {
                 let is_dir = e.file_type().is_some_and(|t| t.is_dir());
                 !(is_dir
