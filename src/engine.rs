@@ -105,7 +105,10 @@ impl Engine {
         !self.disabled.contains(&provider)
     }
 
+    /// Adds a provider, replacing one already added with the same id.
     pub fn add(&mut self, provider: Box<dyn Provider + Send>) {
+        let id = provider.id();
+        self.providers.retain(|p| p.id() != id);
         self.providers.push(provider);
     }
 
@@ -238,6 +241,20 @@ mod tests {
             .into_iter()
             .map(|i| i.title)
             .collect()
+    }
+
+    #[test]
+    fn adding_a_provider_again_replaces_the_old_one() {
+        let mut e = Engine::new(Vec::new(), Frecency::default());
+        e.add(Box::new(Fixed(
+            ProviderId::Apps,
+            vec![("Old app", 100, Kind::App)],
+        )));
+        e.add(Box::new(Fixed(
+            ProviderId::Apps,
+            vec![("New app", 100, Kind::App)],
+        )));
+        assert_eq!(titles(&mut e, "app"), ["New app"]);
     }
 
     #[test]

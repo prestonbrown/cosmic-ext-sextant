@@ -81,6 +81,8 @@ pub struct AiAnswer {
 
 pub struct Sextant {
     core: Core,
+    /// When the app list was last read, to notice new or removed apps.
+    apps_read_at: std::time::SystemTime,
     /// A permanent, invisible 1×1 surface; see [`anchor_surface`].
     anchor: window::Id,
     surface: Option<window::Id>,
@@ -127,6 +129,12 @@ impl Sextant {
             return Task::none();
         }
         log(&format!("show, sent at {sent_us}"));
+        let reload_apps = if crate::providers::apps::changed_since(self.apps_read_at) {
+            self.apps_read_at = std::time::SystemTime::now();
+            load_apps()
+        } else {
+            Task::none()
+        };
         let id = window::Id::unique();
         self.surface = Some(id);
         self.pending_show = Some(sent_us);
@@ -151,7 +159,7 @@ impl Sextant {
         {
             self.results.insert(0, crate::accounts::sign_in_row(&stuck));
         }
-        layer_surface::get_layer_surface(SctkLayerSurfaceSettings {
+        let surface = layer_surface::get_layer_surface(SctkLayerSurfaceSettings {
             id,
             layer: Layer::Overlay,
             keyboard_interactivity: KeyboardInteractivity::Exclusive,
@@ -163,7 +171,8 @@ impl Sextant {
             size: Some((Some(WIDTH), Some(HEIGHT))),
             exclusive_zone: 0,
             size_limits: Limits::NONE,
-        })
+        });
+        Task::batch([surface, reload_apps])
     }
 
     /// Runs the current query: instant rows now, file rows when the worker answers.
@@ -345,27 +354,10 @@ impl Application for Sextant {
             file_search: 0,
             pending_show: None,
             trace,
+            apps_read_at: std::time::SystemTime::now(),
         };
         app.apply_config(config);
-        let load_apps = cosmic::task::future(async {
-            let apps = tokio::task::spawn_blocking(|| {
-                let started = std::time::Instant::now();
-                let apps = Apps::from_system();
-                log(&format!(
-                    "loaded {} apps in {:.1} ms",
-                    apps.len(),
-                    started.elapsed().as_secs_f64() * 1000.0
-                ));
-                Box::new(apps) as Box<dyn Provider + Send>
-            })
-            .await;
-            match apps {
-                Ok(p) => {
-                    Message::Loaded(Loaded(std::sync::Arc::new(std::sync::Mutex::new(Some(p)))))
-                }
-                Err(_) => Message::Done,
-            }
-        });
+        let load_apps = load_apps();
         (app, Task::batch([anchor_surface(anchor), load_apps]))
     }
 
@@ -846,6 +838,28 @@ fn anchor_surface(id: window::Id) -> Task<Message> {
         size: Some((Some(1), Some(1))),
         exclusive_zone: 0,
         size_limits: Limits::NONE,
+    })
+}
+
+/// Reads the installed apps off the UI thread; `Message::Loaded` puts them in
+/// the engine, replacing any earlier list.
+fn load_apps() -> Task<Message> {
+    cosmic::task::future(async {
+        let apps = tokio::task::spawn_blocking(|| {
+            let started = std::time::Instant::now();
+            let apps = Apps::from_system();
+            log(&format!(
+                "loaded {} apps in {:.1} ms",
+                apps.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            ));
+            Box::new(apps) as Box<dyn Provider + Send>
+        })
+        .await;
+        match apps {
+            Ok(p) => Message::Loaded(Loaded(std::sync::Arc::new(std::sync::Mutex::new(Some(p))))),
+            Err(_) => Message::Done,
+        }
     })
 }
 
