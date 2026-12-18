@@ -87,7 +87,11 @@ history, `kind:` and `/type` filters, Tab scoping.**
 **M3: files.** plocate first, own `fst` index in the background, Alt shows path,
 Ctrl-Enter opens the folder, Shift-Space previews in cosmic-ext-previewer, drag out.
 
-**M4: clipboard history.** Data control, retention, password-manager exclusion, Ctrl-4.
+**M4: clipboard history.** Sextant's own: it watches the clipboard through data control and
+keeps its own store, so no separate clipboard manager is needed. It must be good enough for
+Preston to uninstall `cosmic-ext-applet-clipboard-manager` (Flatpak), including a one-time
+import of that applet's saved history. Retention, password-manager exclusion, Ctrl-4,
+paste into the focused window.
 
 **M5: accounts.** EDS contacts, calendar, tasks; GOA Google Drive name mirror; Gmail live
 search; browser handoff rows.
