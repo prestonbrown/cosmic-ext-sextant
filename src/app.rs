@@ -36,7 +36,8 @@ pub enum Message {
     /// Up and Down move the selection by one, Page keys by a screen.
     Move(i32),
     Activate,
-    /// Ctrl-Enter: a file's folder; any other row activates as with Enter.
+    /// Ctrl-Enter: a file's folder, a contact's address copied; any other row
+    /// activates as with Enter.
     Reveal,
     /// Ctrl-Y: preview the selected file.
     Preview,
@@ -520,10 +521,19 @@ impl Application for Sextant {
                     .get(self.selected)
                     .filter(|i| crate::providers::paths::is_file_row(i))
                 else {
-                    if matches!(message, Message::Reveal) {
-                        return self.update(Message::Activate);
+                    if !matches!(message, Message::Reveal) {
+                        return Task::none();
                     }
-                    return Task::none();
+                    let second = self
+                        .results
+                        .get(self.selected)
+                        .and_then(|item| self.engine.secondary(item));
+                    let Some(outcome) = second else {
+                        return self.update(Message::Activate);
+                    };
+                    self.history.push(&self.query);
+                    let act = run(outcome);
+                    return Task::batch([act, self.hide()]);
                 };
                 let outcome = if matches!(message, Message::Reveal) {
                     crate::providers::files::reveal(item)

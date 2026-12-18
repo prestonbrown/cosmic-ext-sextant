@@ -190,6 +190,14 @@ impl Engine {
         }
         outcome
     }
+
+    /// What Ctrl-Enter does with `item`, if its provider gives it a second action.
+    pub fn secondary(&self, item: &Item) -> Option<Outcome> {
+        self.providers
+            .iter()
+            .find(|p| p.id() == item.provider)
+            .and_then(|p| p.secondary(item))
+    }
 }
 
 #[cfg(test)]

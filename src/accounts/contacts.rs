@@ -90,7 +90,7 @@ impl Contacts {
             });
             out.push(Alternate {
                 label: format!("Write to {e}"),
-                outcome: Outcome::Spawn(vec!["xdg-open".into(), format!("mailto:{e}")]),
+                outcome: mail_to(e),
             });
         }
         for p in &c.phones {
@@ -181,6 +181,8 @@ impl Provider for Contacts {
             .collect()
     }
 
+    /// Enter writes to the first email address; a contact with none copies
+    /// its phone number, or its name.
     fn activate(&self, item: &Item) -> Outcome {
         if item.key == super::SIGN_IN_KEY {
             return super::sign_in_outcome();
@@ -188,14 +190,28 @@ impl Provider for Contacts {
         let Some(c) = self.find(item) else {
             return Outcome::Nothing;
         };
-        let text = c
-            .emails
-            .first()
-            .or(c.phones.first())
-            .unwrap_or(&c.name)
-            .clone();
-        Outcome::Copy(text)
+        match c.emails.first() {
+            Some(e) => mail_to(e),
+            None => Outcome::Copy(copy_text(c)),
+        }
     }
+
+    /// Ctrl-Enter copies the first email address, phone number or name.
+    fn secondary(&self, item: &Item) -> Option<Outcome> {
+        self.find(item).map(|c| Outcome::Copy(copy_text(c)))
+    }
+}
+
+fn mail_to(address: &str) -> Outcome {
+    Outcome::Spawn(vec!["xdg-open".into(), format!("mailto:{address}")])
+}
+
+fn copy_text(c: &Contact) -> String {
+    c.emails
+        .first()
+        .or(c.phones.first())
+        .unwrap_or(&c.name)
+        .clone()
 }
 
 #[cfg(test)]
@@ -285,15 +301,23 @@ mod tests {
     }
 
     #[test]
-    fn enter_copies_the_primary_email_then_the_phone_then_the_name() {
+    fn enter_writes_to_the_primary_email_and_otherwise_copies() {
         let mut c = book();
         let ada = c.query("lovelace").remove(0);
-        assert_eq!(c.activate(&ada), Outcome::Copy("ada@home.example".into()));
+        assert_eq!(
+            c.activate(&ada),
+            Outcome::Spawn(vec!["xdg-open".into(), "mailto:ada@home.example".into()])
+        );
+        assert_eq!(
+            c.secondary(&ada),
+            Some(Outcome::Copy("ada@home.example".into()))
+        );
         let mut only_phone = contact("5", "Phone Only");
         only_phone.phones = vec!["555 0100".into()];
         let mut c = Contacts::with_contacts(vec![only_phone, contact("6", "Bare Name")]);
         let row = c.query("phone only").remove(0);
         assert_eq!(c.activate(&row), Outcome::Copy("555 0100".into()));
+        assert_eq!(c.secondary(&row), Some(Outcome::Copy("555 0100".into())));
         let row = c.query("bare name").remove(0);
         assert_eq!(c.activate(&row), Outcome::Copy("Bare Name".into()));
     }

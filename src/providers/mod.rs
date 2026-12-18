@@ -77,4 +77,8 @@ pub trait Provider {
     /// Runs on every keystroke on the UI thread: must return within about 1 ms.
     fn query(&mut self, query: &str) -> Vec<Item>;
     fn activate(&self, item: &Item) -> Outcome;
+    /// What Ctrl-Enter does with `item`, when it differs from Enter.
+    fn secondary(&self, _item: &Item) -> Option<Outcome> {
+        None
+    }
 }
