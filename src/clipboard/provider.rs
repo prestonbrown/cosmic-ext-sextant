@@ -108,6 +108,20 @@ impl Controls {
         }
     }
 
+    /// How long unpinned entries are kept (None: forever).
+    pub fn set_retention(&self, max_age_ms: Option<i64>) {
+        if let Some(h) = &self.handle {
+            h.send(Cmd::Retention { max_age_ms });
+        }
+    }
+
+    /// Whether new copies are recorded.
+    pub fn set_recording(&self, on: bool) {
+        if let Some(h) = &self.handle {
+            h.send(Cmd::Recording(on));
+        }
+    }
+
     pub fn clear(&self, keep_pinned: bool) {
         if let Some(h) = &self.handle {
             h.send(Cmd::Clear { keep_pinned });

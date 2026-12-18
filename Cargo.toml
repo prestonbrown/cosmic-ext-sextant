@@ -10,6 +10,7 @@ repository = "https://github.com/prestonbrown/cosmic-ext-sextant"
 members = [".", "crates/sextant-answers"]
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 sextant-answers = { path = "crates/sextant-answers" }
 # Software renderer only: the GPU renderer re-initializes per surface and misses
 # the 50 ms show budget (docs/DESIGN.md).

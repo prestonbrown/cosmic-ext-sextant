@@ -253,19 +253,27 @@ async fn run(cli: Cli, argv: Vec<String>, out: mpsc::UnboundedSender<Event>) {
 
 /// The "Ask Claude" row: offered for any query of a few words' length when a
 /// tool is installed. The app runs the question itself (see [`ask`]).
+/// The tool Ask AI uses now; settings change it while the service runs.
+pub type Tool = std::sync::Arc<std::sync::Mutex<Option<Cli>>>;
+
 pub struct AskRow {
-    cli: Option<Cli>,
+    cli: Tool,
     icon: cosmic::widget::icon::Handle,
 }
 
 impl AskRow {
     pub fn new(cli: Option<Cli>) -> AskRow {
         AskRow {
-            cli,
+            cli: Tool::new(std::sync::Mutex::new(cli)),
             icon: cosmic::widget::icon::from_name("dialog-question")
                 .size(32)
                 .handle(),
         }
+    }
+
+    /// The handle settings changes the tool through.
+    pub fn tool(&self) -> Tool {
+        self.cli.clone()
     }
 }
 
@@ -276,7 +284,7 @@ impl crate::providers::Provider for AskRow {
 
     fn query(&mut self, query: &str) -> Vec<crate::providers::Item> {
         let q = query.trim();
-        let Some(cli) = self.cli else {
+        let Some(cli) = *self.cli.lock().unwrap() else {
             return Vec::new();
         };
         // One short word is a name being typed, not a question.
@@ -368,6 +376,24 @@ mod tests {
         let item = row.query("  what is a sextant ").remove(0);
         assert_eq!(item.title, "Ask Claude: “what is a sextant”");
         assert_eq!(item.kind, crate::providers::Kind::Ask);
+    }
+
+    #[test]
+    fn the_ask_row_follows_a_tool_change_and_hides_when_none() {
+        use crate::providers::Provider;
+        let mut row = AskRow::new(Some(Cli::Claude));
+        let tool = row.tool();
+        assert_eq!(
+            row.query("what is a sextant")[0].title,
+            "Ask Claude: “what is a sextant”"
+        );
+        *tool.lock().unwrap() = Some(Cli::Gemini);
+        assert_eq!(
+            row.query("what is a sextant")[0].title,
+            "Ask Gemini: “what is a sextant”"
+        );
+        *tool.lock().unwrap() = None;
+        assert!(row.query("what is a sextant").is_empty());
     }
 
     #[test]

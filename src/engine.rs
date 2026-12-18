@@ -81,6 +81,8 @@ const MAX_RESULTS: usize = 50;
 pub struct Engine {
     providers: Vec<Box<dyn Provider + Send>>,
     frecency: Frecency,
+    /// Providers the user switched off; they are skipped, not unloaded.
+    disabled: Vec<ProviderId>,
 }
 
 impl Engine {
@@ -88,7 +90,16 @@ impl Engine {
         Engine {
             providers,
             frecency,
+            disabled: Vec::new(),
         }
+    }
+
+    pub fn set_disabled(&mut self, disabled: Vec<ProviderId>) {
+        self.disabled = disabled;
+    }
+
+    pub fn enabled(&self, provider: ProviderId) -> bool {
+        !self.disabled.contains(&provider)
     }
 
     pub fn add(&mut self, provider: Box<dyn Provider + Send>) {
@@ -107,6 +118,7 @@ impl Engine {
         let items: Vec<Item> = self
             .providers
             .iter_mut()
+            .filter(|p| !self.disabled.contains(&p.id()))
             .filter(|p| only.is_none_or(|ids| ids.contains(&p.id())))
             .flat_map(|p| p.query(query))
             .collect();
@@ -212,6 +224,29 @@ mod tests {
             .into_iter()
             .map(|i| i.title)
             .collect()
+    }
+
+    #[test]
+    fn a_disabled_provider_is_skipped_everywhere_and_comes_back_when_enabled() {
+        let mut e = Engine::new(
+            vec![
+                Box::new(Fixed(ProviderId::Apps, vec![("Fire app", 100, Kind::App)])),
+                Box::new(Fixed(
+                    ProviderId::Files,
+                    vec![("Fire file", 100, Kind::File)],
+                )),
+            ],
+            Frecency::default(),
+        );
+        assert_eq!(titles(&mut e, "fire").len(), 2);
+        e.set_disabled(vec![ProviderId::Files]);
+        assert!(!e.enabled(ProviderId::Files) && e.enabled(ProviderId::Apps));
+        assert_eq!(titles(&mut e, "fire"), vec!["Fire app"]);
+        // Also when a mode or a kind: filter names the disabled provider.
+        assert!(e.search("fire", Mode::Files, NOW).is_empty());
+        assert!(e.search("kind:file fire", Mode::All, NOW).is_empty());
+        e.set_disabled(Vec::new());
+        assert_eq!(titles(&mut e, "fire").len(), 2);
     }
 
     #[test]

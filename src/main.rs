@@ -3,16 +3,19 @@
 //!   cosmic-ext-sextant serve    the resident service (started with the session)
 //!   cosmic-ext-sextant toggle   show the launcher, or hide it if shown (bind to Super)
 //!   cosmic-ext-sextant show | hide
+//!   cosmic-ext-sextant settings   the settings window
 
 mod ai;
 mod app;
 mod clipboard;
+mod config;
 mod engine;
 mod frecency;
 mod fuzzy;
 mod history;
 mod ipc;
 mod providers;
+mod settings;
 mod store;
 mod superkey;
 
@@ -29,9 +32,10 @@ fn main() {
         Some("serve") => serve(),
         Some("toggle") => send(Command::Toggle { sent_us: now_us() }, true).map_err(Into::into),
         Some("show") => send(Command::Show { sent_us: now_us() }, true).map_err(Into::into),
+        Some("settings") => settings::run(),
         Some("hide") => send(Command::Hide, false).map_err(Into::into),
         _ => {
-            eprintln!("usage: cosmic-ext-sextant serve | toggle | show | hide");
+            eprintln!("usage: cosmic-ext-sextant serve | toggle | show | hide | settings");
             std::process::exit(2);
         }
     };

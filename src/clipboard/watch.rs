@@ -53,6 +53,12 @@ pub enum Cmd {
     Clear {
         keep_pinned: bool,
     },
+    /// Keep unpinned entries this long (None: forever) and drop older ones now.
+    Retention {
+        max_age_ms: Option<i64>,
+    },
+    /// Record new copies, or stop recording them; saved history stays.
+    Recording(bool),
     /// Import the clipboard applet's history database.
     Import(PathBuf),
     /// Ends the thread; examples/clipboard-check stops with it.
@@ -345,6 +351,8 @@ struct State {
     pending: Option<Pending>,
     own: Option<Own>,
     finished: bool,
+    /// Whether new copies are saved.
+    recording: bool,
 }
 
 /// A pipe whose read end doesn't block; the write end goes to the source.
@@ -435,6 +443,10 @@ impl State {
         let Some((offer, mimes)) = offer.and_then(|o| self.offers.remove(&o.id())) else {
             return;
         };
+        if !self.recording {
+            offer.destroy();
+            return;
+        }
         if mime::is_secret(&mimes) {
             log("clipboard: skipped a copy marked secret by its source");
         }
@@ -514,6 +526,9 @@ impl State {
     }
 
     fn record(&mut self, pick: &Pick, data: &[u8]) {
+        if !self.recording {
+            return;
+        }
         match self.store.add(pick.content, &pick.mime, data, now_ms()) {
             Ok(Added::New(id)) => log(&format!(
                 "clipboard: recorded {} #{id} ({} bytes, {})",
@@ -598,6 +613,17 @@ impl State {
             Cmd::Pin(id, pinned) => self.store.set_pinned(id, pinned),
             Cmd::Delete(id) => self.store.remove(id),
             Cmd::Clear { keep_pinned } => self.store.clear(keep_pinned),
+            Cmd::Retention { max_age_ms } => self.store.set_max_age(max_age_ms, now_ms()),
+            Cmd::Recording(on) => {
+                self.recording = on;
+                if !on {
+                    // A copy being read right now is not recorded either.
+                    if let Some(p) = self.pending.take() {
+                        p.offer.destroy();
+                    }
+                }
+                Ok(())
+            }
             Cmd::Import(path) => {
                 if super::import::already_imported(self.store.dir()) {
                     return true;
@@ -695,6 +721,7 @@ fn run(dir: PathBuf, shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, wake: Arc<Ow
         pending: None,
         own: None,
         finished: false,
+        recording: true,
     };
     state.publish();
     let mut wl = match connect(&mut state) {
@@ -792,5 +819,82 @@ fn run(dir: PathBuf, shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, wake: Arc<Ow
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::mime::Content;
+    use super::*;
+
+    fn state(tag: &str) -> (State, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("sextant-watch-{tag}-{}", std::process::id()));
+        let state = State {
+            store: Store::open(&dir).unwrap(),
+            shared: Arc::new(Mutex::new(Shared::default())),
+            qh: None,
+            manager: None,
+            device: None,
+            offers: HashMap::new(),
+            pending: None,
+            own: None,
+            finished: false,
+            recording: true,
+        };
+        (state, dir)
+    }
+
+    fn text() -> Pick {
+        Pick {
+            content: Content::Text,
+            mime: "text/plain".into(),
+        }
+    }
+
+    fn listed(s: &State) -> Vec<String> {
+        s.shared
+            .lock()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.preview.clone())
+            .collect()
+    }
+
+    #[test]
+    fn recording_off_ignores_new_copies_but_keeps_and_lists_the_history() {
+        let (mut s, dir) = state("rec");
+        s.record(&text(), b"before");
+        assert!(s.command(Cmd::Recording(false)));
+        s.record(&text(), b"while off");
+        assert_eq!(listed(&s), ["before"]);
+        assert!(s.command(Cmd::Recording(true)));
+        s.record(&text(), b"after");
+        assert_eq!(listed(&s), ["after", "before"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_retention_command_drops_old_entries_at_once_and_publishes() {
+        let (mut s, dir) = state("ret");
+        let now = now_ms();
+        let day = 24 * 60 * 60 * 1000;
+        s.store
+            .add(Content::Text, "text/plain", b"old", now - 10 * day)
+            .unwrap();
+        s.store
+            .add(Content::Text, "text/plain", b"new", now)
+            .unwrap();
+        s.store.set_pinned(1, true).unwrap();
+        s.store
+            .add(Content::Text, "text/plain", b"stale", now - 9 * day)
+            .unwrap();
+        s.publish();
+        assert_eq!(listed(&s).len(), 3);
+        assert!(s.command(Cmd::Retention {
+            max_age_ms: Some(7 * day)
+        }));
+        assert_eq!(listed(&s), ["new", "old"], "pinned stays, stale goes");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

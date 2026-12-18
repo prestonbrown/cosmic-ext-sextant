@@ -323,15 +323,22 @@ Following CAD Studio's approach (`~/Code/cad-studio-cosmic`, `app/src/sheets.rs`
 
 ## Settings
 
-A libcosmic settings window (`cosmic-ext-sextant settings`, also a result). Settings are
-stored with `cosmic-config`. Sections:
-- General: shortcut, window size, theme follow.
-- Results: providers on or off and their order, excluded folders, web suggestions.
-- Quick keys: list, edit, reset.
-- Clipboard: on or off, retention (30 minutes, 8 hours, 7 days, forever), excluded apps,
-  clear.
-- AI: provider, path, Check, API key.
-- Extensions (second release).
+A libcosmic window (`cosmic-ext-sextant settings`, also the "Sextant Settings" action) in
+its own process. Settings are a cosmic-config entry (`Config` in `src/config.rs`, version 1,
+under the app id). The window writes it; the service watches it and applies each change
+without a restart. One page, four sections:
+- AI: tool (Automatic, each installed tool, Off), model (blank is the tool's default),
+  Check, which runs `<tool> --version` with a 5 s limit.
+- Clipboard: record copies on or off (history stays searchable while off), keep for
+  1, 7, 30, 90 days or forever (pinned entries are always kept), Clear history (pinned
+  stay), sent to the service as `clear-clipboard` on the control socket.
+- Results: a switch per provider (Windows, Files, Answers, Actions and COSMIC Settings
+  pages, Web, Clipboard, Ask AI). Apps cannot be switched off.
+- Super key: the same take and give-back as the actions; shows why when the shortcuts file
+  is one Sextant won't edit.
+
+Not built yet: shortcut and window size, result order, excluded folders and apps, quick
+keys, a web engine choice, API keys.
 
 ## Packaging
 
