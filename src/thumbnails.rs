@@ -9,8 +9,10 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -66,18 +68,26 @@ pub struct Config {
 impl Config {
     /// The user's real environment.
     pub fn from_system() -> Self {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        let env_dir = |key: &str, fallback: PathBuf| match std::env::var_os(key) {
-            Some(v) if !v.is_empty() => PathBuf::from(v),
-            _ => fallback,
-        };
-        let cache = env_dir("XDG_CACHE_HOME", home.join(".cache"));
-        let data_home = env_dir("XDG_DATA_HOME", home.join(".local/share"));
-        let mut data_dirs = vec![data_home];
-        match std::env::var("XDG_DATA_DIRS") {
-            Ok(v) if !v.is_empty() => data_dirs.extend(v.split(':').map(PathBuf::from)),
+        Self::from_env(|k| std::env::var_os(k))
+    }
+
+    /// Builds the config from environment lookups. Relative or empty entries are ignored,
+    /// as the XDG base-directory spec requires; with no usable `HOME` the cache sits at an
+    /// unwritable absolute path, so nothing is read from or written to the working directory.
+    fn from_env(get: impl Fn(&str) -> Option<OsString>) -> Self {
+        let absolute = |k: &str| get(k).map(PathBuf::from).filter(|p| p.is_absolute());
+        let home = absolute("HOME");
+        let env_dir =
+            |key: &str, sub: &str| absolute(key).or_else(|| home.as_ref().map(|h| h.join(sub)));
+        let cache = env_dir("XDG_CACHE_HOME", ".cache")
+            .unwrap_or_else(|| PathBuf::from("/nonexistent/cache"));
+        let mut data_dirs: Vec<PathBuf> = env_dir("XDG_DATA_HOME", ".local/share")
+            .into_iter()
+            .collect();
+        match get("XDG_DATA_DIRS") {
+            Some(v) if !v.is_empty() => {
+                data_dirs.extend(std::env::split_paths(&v).filter(|p| p.is_absolute()))
+            }
             _ => data_dirs.extend([
                 PathBuf::from("/usr/local/share"),
                 PathBuf::from("/usr/share"),
@@ -104,14 +114,14 @@ fn system_path_dirs() -> Vec<PathBuf> {
 // URI and cache key
 
 /// Characters GLib leaves unescaped in a file URI path (RFC 3986 unreserved, sub-delims,
-/// `:`, `@`, `/`). Matching GLib keeps the cache keys other applications write.
+/// `:`, `@`, `/`; `;` is escaped). Matching GLib keeps the cache keys other applications write.
 fn path_byte_is_literal(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/".contains(&b)
+    b.is_ascii_alphanumeric() || b"-._~!$&'()*+,=:@/".contains(&b)
 }
 
 /// `file://` URI of an absolute path, percent-encoded.
 pub fn file_uri(path: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
+    debug_assert!(path.is_absolute(), "file_uri needs an absolute path");
     let mut uri = String::from("file://");
     for &b in path.as_os_str().as_bytes() {
         if path_byte_is_literal(b) {
@@ -201,10 +211,6 @@ pub fn lookup(cfg: &Config, path: &Path, size: ThumbSize) -> Lookup {
     };
     let uri = file_uri(path);
     let name = format!("{}.png", thumb_name(&uri));
-    let fail = cfg.thumbs_dir.join("fail").join(&cfg.app).join(&name);
-    if text_chunks_match(&fail, &uri, mtime) {
-        return Lookup::Failed;
-    }
     let sizes: &[ThumbSize] = match size {
         ThumbSize::Large => &[ThumbSize::Large, ThumbSize::XLarge],
         ThumbSize::XLarge => &[ThumbSize::XLarge],
@@ -214,6 +220,11 @@ pub fn lookup(cfg: &Config, path: &Path, size: ThumbSize) -> Lookup {
         if text_chunks_match(&candidate, &uri, mtime) {
             return Lookup::Hit(candidate);
         }
+    }
+    // Checked last: a good thumbnail another application wrote outranks our failure.
+    let fail = cfg.thumbs_dir.join("fail").join(&cfg.app).join(&name);
+    if text_chunks_match(&fail, &uri, mtime) {
+        return Lookup::Failed;
     }
     Lookup::Miss
 }
@@ -388,8 +399,9 @@ pub fn thumbnailer_for<'a>(
         .find(|s| s.mime_types.iter().any(|m| m == mime))
 }
 
-/// Splits an `Exec` line into argv (no shell) and substitutes `%i %o %s %u %%`.
-fn exec_argv(exec: &str, input: &Path, output: &Path, size: u32, uri: &str) -> Vec<String> {
+/// Splits an `Exec` line into argv (no shell) and substitutes `%i %o %s %u %%`. Paths are
+/// substituted as raw bytes, so non-UTF-8 file names reach the thumbnailer intact.
+fn exec_argv(exec: &str, input: &Path, output: &Path, size: u32, uri: &str) -> Vec<OsString> {
     let mut tokens = Vec::new();
     let (mut cur, mut quoted, mut any) = (String::new(), false, false);
     let mut chars = exec.chars();
@@ -422,27 +434,29 @@ fn exec_argv(exec: &str, input: &Path, output: &Path, size: u32, uri: &str) -> V
     tokens
         .into_iter()
         .map(|t| {
-            let mut out = String::new();
+            let mut out: Vec<u8> = Vec::new();
             let mut it = t.chars();
             while let Some(c) = it.next() {
                 if c != '%' {
-                    out.push(c);
+                    let mut b = [0; 4];
+                    out.extend_from_slice(c.encode_utf8(&mut b).as_bytes());
                     continue;
                 }
                 match it.next() {
-                    Some('i') => out.push_str(&input.to_string_lossy()),
-                    Some('o') => out.push_str(&output.to_string_lossy()),
-                    Some('s') => out.push_str(&size.to_string()),
-                    Some('u') => out.push_str(uri),
-                    Some('%') => out.push('%'),
+                    Some('i') => out.extend_from_slice(input.as_os_str().as_bytes()),
+                    Some('o') => out.extend_from_slice(output.as_os_str().as_bytes()),
+                    Some('s') => out.extend_from_slice(size.to_string().as_bytes()),
+                    Some('u') => out.extend_from_slice(uri.as_bytes()),
+                    Some('%') => out.push(b'%'),
                     Some(other) => {
-                        out.push('%');
-                        out.push(other);
+                        out.push(b'%');
+                        let mut b = [0; 4];
+                        out.extend_from_slice(other.encode_utf8(&mut b).as_bytes());
                     }
-                    None => out.push('%'),
+                    None => out.push(b'%'),
                 }
             }
-            out
+            OsString::from_vec(out)
         })
         .collect()
 }
@@ -454,8 +468,22 @@ fn exec_argv(exec: &str, input: &Path, output: &Path, size: u32, uri: &str) -> V
 pub enum GenError {
     NoSource,
     NoThumbnailer,
+    /// The thumbnailer ran past the timeout and was killed. Not recorded as a failure: a
+    /// cold start under load must not poison the cache.
     TimedOut,
+    /// The program could not be started.
+    Spawn(String),
+    /// Reading or writing the cache failed on our side.
+    Io(String),
+    /// The thumbnailer ran and exited non-zero or produced an unusable image.
     Failed(String),
+}
+
+impl GenError {
+    /// Only "this thumbnailer ran and could not thumbnail this file" is remembered.
+    fn is_file_failure(&self) -> bool {
+        matches!(self, GenError::Failed(_))
+    }
 }
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -469,12 +497,15 @@ fn make_dir(dir: &Path) -> std::io::Result<()> {
 
 fn temp_in(dir: &Path) -> PathBuf {
     let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!(".tmp-{}-{n}.png", std::process::id()))
+    let nanos = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    dir.join(format!(".tmp-{}-{nanos:x}-{n}.png", std::process::id()))
 }
 
 /// Runs `argv` with stdin closed and no output, killing its whole process group at the
 /// timeout.
-fn run_with_timeout(argv: &[String], timeout: Duration) -> Result<(), GenError> {
+fn run_with_timeout(argv: &[OsString], timeout: Duration) -> Result<(), GenError> {
     let Some((program, args)) = argv.split_first() else {
         return Err(GenError::Failed("empty Exec".into()));
     };
@@ -485,21 +516,31 @@ fn run_with_timeout(argv: &[String], timeout: Duration) -> Result<(), GenError> 
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
-        .map_err(|e| GenError::Failed(format!("spawn {program}: {e}")))?;
-    let pgid = i32::try_from(child.id()).unwrap_or(0);
+        .map_err(|e| GenError::Spawn(format!("{}: {e}", program.to_string_lossy())))?;
     let start = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(GenError::Failed(format!("{program}: {status}"))),
+            Ok(Some(status)) => {
+                return Err(GenError::Failed(format!(
+                    "{}: {status}",
+                    program.to_string_lossy()
+                )));
+            }
             Ok(None) if start.elapsed() >= timeout => {
-                // SAFETY: signalling the process group this function created.
-                unsafe { libc::kill(-pgid, libc::SIGKILL) };
+                match i32::try_from(child.id()) {
+                    // SAFETY: signalling the process group this function created.
+                    Ok(pgid) => unsafe { libc::kill(-pgid, libc::SIGKILL) },
+                    Err(_) => {
+                        let _ = child.kill();
+                        0
+                    }
+                };
                 let _ = child.wait();
                 return Err(GenError::TimedOut);
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(e) => return Err(GenError::Failed(e.to_string())),
+            Err(e) => return Err(GenError::Io(e.to_string())),
         }
     }
 }
@@ -510,11 +551,19 @@ struct Rgba {
     px: Vec<u8>,
 }
 
+/// Largest thumbnailer output accepted, checked before the pixel buffer is allocated.
+const MAX_SIDE: u32 = 16384;
+const MAX_PIXELS: u64 = 64 * 1024 * 1024;
+
 fn decode_png(path: &Path) -> Result<Rgba, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let mut dec = png::Decoder::new(BufReader::new(file));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = dec.read_info().map_err(|e| e.to_string())?;
+    let (w, h) = (reader.info().width, reader.info().height);
+    if w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return Err(format!("image too large: {w}x{h}"));
+    }
     let size = reader.output_buffer_size().ok_or("image too large")?;
     let mut buf = vec![0; size];
     let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
@@ -610,8 +659,9 @@ fn write_fail(cfg: &Config, name: &str, uri: &str, mtime: u64) {
     let _ = fs::remove_file(&tmp);
 }
 
-/// Makes the thumbnail of `path` with `spec` and stores it in the cache. On any failure a
-/// fail entry is written so the file is not retried until it changes.
+/// Makes the thumbnail of `path` with `spec` and stores it in the cache. When the
+/// thumbnailer fails, a fail entry is written, but only when the thumbnailer ran and could not thumbnail the
+/// file; a missing program, our own I/O errors and timeouts leave no entry.
 pub fn generate(
     cfg: &Config,
     spec: &ThumbnailerSpec,
@@ -625,7 +675,7 @@ pub fn generate(
     let result = (|| {
         make_dir(&cfg.thumbs_dir)
             .and_then(|()| make_dir(&dir))
-            .map_err(|e| GenError::Failed(e.to_string()))?;
+            .map_err(|e| GenError::Io(e.to_string()))?;
         let raw = temp_in(&dir);
         let staged = temp_in(&dir);
         let finish = || -> Result<PathBuf, GenError> {
@@ -633,9 +683,9 @@ pub fn generate(
             run_with_timeout(&argv, cfg.timeout)?;
             let img = decode_png(&raw).map_err(GenError::Failed)?;
             let img = fit_within(img, size.pixels());
-            write_png(&staged, &img, &uri, mtime).map_err(GenError::Failed)?;
+            write_png(&staged, &img, &uri, mtime).map_err(GenError::Io)?;
             let target = dir.join(&name);
-            fs::rename(&staged, &target).map_err(|e| GenError::Failed(e.to_string()))?;
+            fs::rename(&staged, &target).map_err(|e| GenError::Io(e.to_string()))?;
             Ok(target)
         };
         let out = finish();
@@ -643,7 +693,7 @@ pub fn generate(
         let _ = fs::remove_file(&staged);
         out
     })();
-    if result.is_err() {
+    if result.as_ref().is_err_and(GenError::is_file_failure) {
         write_fail(cfg, &name, &uri, mtime);
     }
     result
@@ -658,6 +708,9 @@ pub fn resolve(
     path: &Path,
     size: ThumbSize,
 ) -> Option<PathBuf> {
+    if path.starts_with(&cfg.thumbs_dir) {
+        return None;
+    }
     match lookup(cfg, path, size) {
         Lookup::Hit(p) => return Some(p),
         Lookup::Failed => return None,
@@ -751,6 +804,7 @@ impl Drop for Thumbnails {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
     use std::sync::mpsc;
     use tempfile::TempDir;
 
@@ -849,16 +903,32 @@ mod tests {
         );
     }
 
+    // Written out from GLib: filename_to_uri('/tmp/a;b c!\'()*&=+,$@~.png').
+    #[test]
+    fn uri_escapes_semicolon_like_glib() {
+        assert_eq!(
+            file_uri(Path::new("/tmp/a;b c!'()*&=+,$@~.png")),
+            "file:///tmp/a%3Bb%20c!'()*&=+,$@~.png"
+        );
+    }
+
     #[test]
     fn md5_matches_known_vectors_across_block_boundaries() {
         assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
         assert_eq!(md5_hex(b"a"), "0cc175b9c0f1b6a831c399e269772661");
         // 56 bytes forces a second padding block.
         assert_eq!(md5_hex(&[b'a'; 56]), "3b0c8ac703f828b04c6c197006d17218");
+        // Three blocks: printf 'a%.0s' {1..100} | md5sum
+        assert_eq!(md5_hex(&[b'a'; 100]), "36a92cc94a9e0fa21f625f8bfb007adf");
+    }
+
+    /// The URI of a test file; the temp dir path has no characters that need escaping.
+    fn literal_uri(file: &Path) -> String {
+        format!("file://{}", file.display())
     }
 
     fn cached(cfg: &Config, dir: &str, file: &Path, mtime: &str) -> PathBuf {
-        let uri = file_uri(file);
+        let uri = literal_uri(file);
         let d = cfg.thumbs_dir.join(dir);
         fs::create_dir_all(&d).unwrap();
         let p = d.join(format!("{}.png", thumb_name(&uri)));
@@ -988,6 +1058,101 @@ mod tests {
     }
 
     #[test]
+    fn non_utf8_paths_reach_the_thumbnailer_byte_for_byte() {
+        use std::os::unix::ffi::OsStrExt;
+        let input = Path::new(OsStr::from_bytes(b"/tmp/caf\xe9.stl"));
+        let argv = exec_argv("tool %i %o", input, Path::new("/o.png"), 256, "u");
+        assert_eq!(argv[1].as_bytes(), b"/tmp/caf\xe9.stl");
+        assert_eq!(argv[2].as_bytes(), b"/o.png");
+    }
+
+    #[test]
+    fn exec_in_another_group_is_ignored() {
+        let none: [PathBuf; 0] = [];
+        let before = "[Desktop Entry]\nExec=wrong %i\n[Thumbnailer Entry]\nMimeType=image/a;\n";
+        assert_eq!(parse_thumbnailer(before, &none), None);
+        let after = "[Thumbnailer Entry]\nExec=right %i\nMimeType=image/a;\n[Other]\nExec=wrong\nMimeType=image/b;\n";
+        let spec = parse_thumbnailer(after, &none).unwrap();
+        assert_eq!(spec.exec, "right %i");
+        assert_eq!(spec.mime_types, ["image/a"]);
+    }
+
+    #[test]
+    fn the_heavier_glob_wins_and_ties_go_to_the_earlier_data_dir() {
+        let mut db = MimeDb::default();
+        db.add_globs("80:a/high:*.xx\n50:a/low:*.xx\n");
+        assert_eq!(db.mime_for(Path::new("/f.xx")).as_deref(), Some("a/high"));
+        let mut db = MimeDb::default();
+        db.add_globs("50:a/low:*.yy\n80:a/high:*.yy\n");
+        assert_eq!(db.mime_for(Path::new("/f.yy")).as_deref(), Some("a/high"));
+
+        let t = TempDir::new().unwrap();
+        let dirs = [t.path().join("first"), t.path().join("second")];
+        for (d, mime) in dirs.iter().zip(["a/first", "a/second"]) {
+            fs::create_dir_all(d.join("mime")).unwrap();
+            fs::write(d.join("mime/globs2"), format!("50:{mime}:*.zz\n")).unwrap();
+        }
+        let db = MimeDb::load(&dirs);
+        assert_eq!(db.mime_for(Path::new("/f.zz")).as_deref(), Some("a/first"));
+    }
+
+    #[test]
+    fn relative_and_empty_xdg_entries_are_ignored() {
+        let env = |pairs: &'static [(&str, &str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| OsString::from(*v))
+            }
+        };
+        let cfg = Config::from_env(env(&[
+            ("HOME", "/home/u"),
+            ("XDG_DATA_DIRS", "/usr/share::rel/share:/opt/share:"),
+            ("XDG_CACHE_HOME", "relative/cache"),
+        ]));
+        assert_eq!(cfg.thumbs_dir, Path::new("/home/u/.cache/thumbnails"));
+        assert_eq!(
+            cfg.data_dirs,
+            [
+                PathBuf::from("/home/u/.local/share"),
+                PathBuf::from("/usr/share"),
+                PathBuf::from("/opt/share")
+            ]
+        );
+        assert_eq!(
+            cfg.thumbnailer_dirs[1],
+            Path::new("/usr/share/thumbnailers")
+        );
+        let cfg = Config::from_env(env(&[]));
+        assert!(cfg.thumbs_dir.is_absolute());
+        assert!(cfg.data_dirs.iter().all(|d| d.is_absolute()));
+        assert_eq!(
+            cfg.data_dirs,
+            [
+                PathBuf::from("/usr/local/share"),
+                PathBuf::from("/usr/share")
+            ]
+        );
+    }
+
+    #[test]
+    fn dropping_the_service_ends_the_worker() {
+        let t = TempDir::new().unwrap();
+        let cfg = cfg_in(t.path());
+        let (tx, rx) = mpsc::channel::<ThumbResult>();
+        let svc = Thumbnails::new(cfg, move |r| {
+            let _ = tx.send(r);
+        });
+        drop(svc);
+        // The worker owns the only sender; it disconnects when the thread returns.
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
     fn mime_comes_from_the_longest_matching_suffix() {
         let mut db = MimeDb::default();
         db.add_globs("# comment\n50:model/stl:*.stl\n50:application/gzip:*.gz\n50:application/x-compressed-tar:*.tar.gz\n50:text/x-readme:README\n");
@@ -1022,7 +1187,7 @@ mod tests {
         let out = generate(&cfg, &spec_for(&sc), &f, ThumbSize::Large).unwrap();
         let (w, h, text) = read_png(&out);
         assert_eq!((w, h), (256, 128));
-        assert_eq!(text["Thumb::URI"], file_uri(&f));
+        assert_eq!(text["Thumb::URI"], literal_uri(&f));
         assert_eq!(text["Thumb::MTime"], "1234");
         assert_eq!(
             fs::metadata(&out).unwrap().permissions().mode() & 0o777,
@@ -1057,7 +1222,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hanging_thumbnailer_is_killed_and_recorded_as_failed() {
+    fn a_hanging_thumbnailer_is_killed_and_not_recorded_as_failed() {
         let t = TempDir::new().unwrap();
         let mut cfg = cfg_in(t.path());
         cfg.timeout = Duration::from_millis(300);
@@ -1075,7 +1240,7 @@ mod tests {
             Err(GenError::TimedOut)
         ));
         assert!(start.elapsed() < Duration::from_secs(3));
-        assert_eq!(lookup(&cfg, &f, ThumbSize::Large), Lookup::Failed);
+        assert_eq!(lookup(&cfg, &f, ThumbSize::Large), Lookup::Miss);
         let pid: i32 = fs::read_to_string(&pidfile)
             .unwrap()
             .trim()
@@ -1106,6 +1271,108 @@ mod tests {
             fs::metadata(fail).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn a_missing_program_leaves_no_fail_entry() {
+        let t = TempDir::new().unwrap();
+        let cfg = cfg_in(t.path());
+        let spec = ThumbnailerSpec {
+            exec: "/nonexistent/prog %i %o".into(),
+            mime_types: vec![],
+        };
+        let f = source(t.path(), "f.x", 9);
+        assert!(matches!(
+            generate(&cfg, &spec, &f, ThumbSize::Large),
+            Err(GenError::Spawn(_))
+        ));
+        assert_eq!(lookup(&cfg, &f, ThumbSize::Large), Lookup::Miss);
+        assert!(!cfg.thumbs_dir.join("fail").exists());
+    }
+
+    #[test]
+    fn unwritable_cache_leaves_no_fail_entry() {
+        let t = TempDir::new().unwrap();
+        let mut cfg = cfg_in(t.path());
+        let fx = fixture(t.path(), 10, 10);
+        let sc = script(t.path(), "thumb", &format!("cp {} \"$2\"", fx.display()));
+        // A file where the cache directory should be.
+        fs::write(t.path().join("blocker"), b"").unwrap();
+        cfg.thumbs_dir = t.path().join("blocker/thumbnails");
+        let f = source(t.path(), "f.x", 9);
+        assert!(matches!(
+            generate(&cfg, &spec_for(&sc), &f, ThumbSize::Large),
+            Err(GenError::Io(_))
+        ));
+        assert_eq!(lookup(&cfg, &f, ThumbSize::Large), Lookup::Miss);
+    }
+
+    #[test]
+    fn a_good_thumbnail_outranks_our_fail_entry() {
+        let t = TempDir::new().unwrap();
+        let cfg = cfg_in(t.path());
+        let f = source(t.path(), "f.stl", 1000);
+        let uri = literal_uri(&f);
+        write_fail(&cfg, &format!("{}.png", thumb_name(&uri)), &uri, 1000);
+        assert_eq!(lookup(&cfg, &f, ThumbSize::Large), Lookup::Failed);
+        let good = cached(&cfg, "large", &f, "1000");
+        assert_eq!(lookup(&cfg, &f, ThumbSize::Large), Lookup::Hit(good));
+    }
+
+    #[test]
+    fn oversized_thumbnailer_output_is_rejected_before_allocation() {
+        let t = TempDir::new().unwrap();
+        let cfg = cfg_in(t.path());
+        let fx = fixture(t.path(), 16385, 1);
+        let sc = script(t.path(), "huge", &format!("cp {} \"$2\"", fx.display()));
+        let f = source(t.path(), "f.x", 9);
+        match generate(&cfg, &spec_for(&sc), &f, ThumbSize::Large) {
+            Err(GenError::Failed(m)) => assert!(m.contains("too large"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        let ok = fixture(t.path(), 16384, 1);
+        let sc = script(t.path(), "wide", &format!("cp {} \"$2\"", ok.display()));
+        let out = generate(&cfg, &spec_for(&sc), &f, ThumbSize::Large).unwrap();
+        assert_eq!((read_png(&out).0, read_png(&out).1), (256, 1));
+    }
+
+    #[test]
+    fn files_inside_the_cache_are_not_thumbnailed() {
+        let t = TempDir::new().unwrap();
+        let cfg = cfg_in(t.path());
+        let mut mime = MimeDb::default();
+        mime.add_globs("50:image/png:*.png\n");
+        fs::create_dir_all(cfg.thumbs_dir.join("large")).unwrap();
+        let inside = cfg.thumbs_dir.join("large/x.png");
+        fs::write(&inside, b"x").unwrap();
+        let fx = fixture(t.path(), 10, 10);
+        let sc = script(t.path(), "ok", &format!("cp {} \"$2\"", fx.display()));
+        let specs = [ThumbnailerSpec {
+            exec: format!("{} %i %o", sc.display()),
+            mime_types: vec!["image/png".into()],
+        }];
+        assert_eq!(
+            resolve(&cfg, &mime, &specs, &inside, ThumbSize::Large),
+            None
+        );
+    }
+
+    #[test]
+    fn a_stale_temp_file_does_not_block_generation() {
+        let t = TempDir::new().unwrap();
+        let cfg = cfg_in(t.path());
+        let fx = fixture(t.path(), 10, 10);
+        let sc = script(t.path(), "thumb", &format!("cp {} \"$2\"", fx.display()));
+        let f = source(t.path(), "f.x", 9);
+        let dir = cfg.thumbs_dir.join("large");
+        fs::create_dir_all(&dir).unwrap();
+        let pid = std::process::id();
+        // Names the pre-randomized scheme would pick next: .tmp-<pid>-<counter>.png.
+        let next = TMP_COUNTER.load(Ordering::Relaxed);
+        for n in next..next + 200 {
+            fs::write(dir.join(format!(".tmp-{pid}-{n}.png")), b"stale").unwrap();
+        }
+        assert!(generate(&cfg, &spec_for(&sc), &f, ThumbSize::Large).is_ok());
     }
 
     #[test]
