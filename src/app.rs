@@ -290,6 +290,7 @@ impl Application for Sextant {
         clipboard.import_applet_once();
         let clip = clipboard.controls();
         let windows = crate::providers::windows::Windows::start();
+        crate::superkey::ask_once_in_background();
         let accounts = crate::accounts::Accounts::start();
         let accounts_refresh = accounts.handle();
         let files = Files::start(

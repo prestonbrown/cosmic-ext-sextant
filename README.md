@@ -17,8 +17,25 @@ sudo apt install ../cosmic-ext-sextant_*_amd64.deb
 The service starts with your next COSMIC session. To use it now, run
 `cosmic-ext-sextant toggle`.
 
-To open Sextant with Super, open it, search "super" and press Enter on **Use Sextant for
-the Super Key**. **Give the Super Key Back to COSMIC Launcher** undoes it.
+The first time the service starts, a notification asks whether Super should open Sextant.
+Later, search "super" and press Enter on **Use Sextant for the Super Key**, or use the
+switch in Sextant Settings. **Give the Super Key Back to COSMIC Launcher** undoes it.
+
+Super and Super+/ run COSMIC's Launcher action. Sextant changes what that action runs,
+and falls back to the previous launcher if Sextant is no longer installed.
+
+### By hand
+
+COSMIC Settings sets which keys open the launcher, not what it runs. To change it yourself,
+set this line in `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions`:
+
+```
+Launcher: "cosmic-ext-sextant toggle",
+```
+
+To keep Super for COSMIC Launcher and give Sextant its own key, add a custom shortcut in
+Settings → Input devices → Keyboard → Keyboard shortcuts → Custom shortcuts, with the
+command `cosmic-ext-sextant toggle` and a free key such as Super+Space.
 
 ## What to type
 
@@ -67,9 +84,9 @@ terminal to watch it there instead.
 
 ## Uninstall
 
-Give the Super key back first (search "super", **Give the Super Key Back to COSMIC
-Launcher**). Otherwise Super keeps pointing at Sextant after it is gone. The package
-can't undo that, because the shortcut lives in your own COSMIC settings. Then:
+Super keeps working after removal: it falls back to the launcher it ran before. To clean
+up the shortcut too, give the Super key back first (search "super", **Give the Super Key
+Back to COSMIC Launcher**). Then:
 
 ```sh
 sudo apt remove cosmic-ext-sextant

@@ -10,8 +10,20 @@
 
 use std::path::{Path, PathBuf};
 
-pub const OUR_COMMAND: &str = "cosmic-ext-sextant toggle";
 const KEY: &str = "Launcher";
+/// What Super runs when there is no override: COSMIC's own launcher.
+const COSMIC_DEFAULT: &str = "cosmic-launcher";
+
+/// The Launcher command Sextant writes. cosmic-comp runs it with `/bin/sh -c`;
+/// once the package is removed Super falls back to what it ran before, so an
+/// uninstall never leaves the key dead. `fi` sits on its own line so a previous
+/// command ending in `&` or a `# comment` stays valid.
+pub fn our_command(previous: Option<&str>) -> String {
+    let fallback = previous.filter(|p| !p.is_empty()).unwrap_or(COSMIC_DEFAULT);
+    format!(
+        "if command -v cosmic-ext-sextant >/dev/null; then exec cosmic-ext-sextant toggle; else {fallback}\nfi"
+    )
+}
 
 pub fn actions_file(config_home: &Path) -> PathBuf {
     config_home.join("cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions")
@@ -49,6 +61,118 @@ pub fn offer_due(config_home: &Path, state_home: &Path) -> bool {
     }
     let _ = write(&path, &(shown + 1).to_string());
     true
+}
+
+fn asked_file(state_home: &Path) -> PathBuf {
+    state_home.join("cosmic-ext-sextant/super-key-asked")
+}
+
+/// Whether the one-time notification asking to take Super is still due: never
+/// asked, and Super still opens something else.
+pub fn ask_due(config_home: &Path, state_home: &Path) -> bool {
+    state(config_home) == State::Theirs && !asked_file(state_home).exists()
+}
+
+const TAKE_ACTION: &str = "take-super";
+const LATER_ACTION: &str = "later";
+/// The login session's notification daemon can start after the service.
+const ASK_TRIES: u32 = 6;
+const ASK_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Asks once ever, by desktop notification, whether Super should open
+/// Sextant, and takes it if the user says so. Runs on its own thread; test
+/// runs set SEXTANT_NO_NOTIFY.
+pub fn ask_once_in_background() {
+    if std::env::var_os("SEXTANT_NO_NOTIFY").is_some() {
+        return;
+    }
+    let (config, state) = (config_home(), state_home());
+    if !ask_due(&config, &state) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("super-ask".into())
+        .spawn(move || {
+            for _ in 0..ASK_TRIES {
+                std::thread::sleep(ASK_EVERY);
+                match ask(&config, &state) {
+                    Ok(()) => return,
+                    Err(e) => crate::ipc::log(&format!("cannot ask about the Super key yet: {e}")),
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        crate::ipc::log(&format!("cannot start the Super key question: {e}"));
+    }
+}
+
+/// Posts the question and waits for its answer. Expired notifications stay in
+/// COSMIC's notification center with their buttons, so this waits until the
+/// user acts on it or dismisses it.
+fn ask(config: &Path, state: &Path) -> Result<(), String> {
+    use std::collections::HashMap;
+    use zbus::blocking::{Connection, Proxy};
+    use zbus::zvariant::Value;
+    let text = |e: zbus::Error| e.to_string();
+    let conn = Connection::session().map_err(text)?;
+    let proxy = Proxy::new(
+        &conn,
+        "org.freedesktop.Notifications",
+        "/org/freedesktop/Notifications",
+        "org.freedesktop.Notifications",
+    )
+    .map_err(text)?;
+    // Subscribed before posting, so an instant answer is not missed.
+    let signals = proxy.receive_all_signals().map_err(text)?;
+    let hints: HashMap<&str, Value> = HashMap::new();
+    let id: u32 = proxy
+        .call(
+            "Notify",
+            &(
+                "Sextant",
+                0u32,
+                "io.github.prestonbrown.cosmic-ext-sextant",
+                "Open Sextant with Super?",
+                "Super opens COSMIC Launcher now. Sextant Settings can change this later.",
+                vec![TAKE_ACTION, "Use Super", LATER_ACTION, "Not now"],
+                hints,
+                0i32,
+            ),
+        )
+        .map_err(text)?;
+    write(&asked_file(state), "").map_err(|e| e.to_string())?;
+    crate::ipc::log("asked once whether Super should open Sextant");
+    for msg in signals {
+        let header = msg.header();
+        let member = header.member().map(|m| m.as_str());
+        match member {
+            Some("ActionInvoked") => {
+                let Ok((nid, action)) = msg.body().deserialize::<(u32, String)>() else {
+                    continue;
+                };
+                if nid != id {
+                    continue;
+                }
+                if action == TAKE_ACTION {
+                    match take(config, state) {
+                        Ok(()) => crate::ipc::log("Super now opens Sextant"),
+                        Err(e) => crate::ipc::log(&format!("cannot change the Super key: {e}")),
+                    }
+                }
+                return Ok(());
+            }
+            Some("NotificationClosed")
+                if msg
+                    .body()
+                    .deserialize::<(u32, u32)>()
+                    .is_ok_and(|(nid, _)| nid == id) =>
+            {
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Where the replaced `Launcher` value is kept, for giving Super back.
@@ -164,9 +288,10 @@ pub fn take(config_home: &Path, state_home: &Path) -> Result<(), String> {
     }
     // An empty saved file means "there was no override": give back by removing ours.
     write(&saved_file(state_home), previous.as_deref().unwrap_or("")).map_err(|e| e.to_string())?;
+    let ours = our_command(previous.as_deref());
     match entries.iter_mut().find(|(k, _)| k == KEY) {
-        Some(e) => e.1 = OUR_COMMAND.to_string(),
-        None => entries.push((KEY.to_string(), OUR_COMMAND.to_string())),
+        Some(e) => e.1 = ours,
+        None => entries.push((KEY.to_string(), ours)),
     }
     write(&path, &render(&entries)).map_err(|e| e.to_string())
 }
@@ -202,6 +327,77 @@ mod tests {
         let root = std::env::temp_dir().join(format!("sextant-super-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         (root.clone(), root.join("config"), root.join("state"))
+    }
+
+    /// Runs a Launcher command the way cosmic-comp does (`/bin/sh -c`), with
+    /// PATH holding only `bin`, and returns what it printed.
+    fn run_launcher(command: &str, bin: &Path) -> String {
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(command)
+            .env("PATH", bin)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn fake_sextant(bin: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(bin).unwrap();
+        let exe = bin.join("cosmic-ext-sextant");
+        std::fs::write(&exe, "#!/bin/sh\necho \"sextant $1\"\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn super_opens_sextant_while_installed_and_the_old_launcher_once_removed() {
+        let (root, _, _) = dirs();
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // Faro's shape: a chain with its own fallback must survive intact.
+        let command = our_command(Some("echo faro || echo never"));
+        assert_eq!(run_launcher(&command, &bin), "faro\n");
+        fake_sextant(&bin);
+        let ran = run_launcher(&command, &bin);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(ran, "sextant toggle\n");
+    }
+
+    #[test]
+    fn with_no_earlier_override_the_fallback_is_cosmic_launcher() {
+        let command = our_command(None);
+        assert!(command.contains("else cosmic-launcher"), "{command}");
+        assert_eq!(our_command(Some("")), command);
+    }
+
+    #[test]
+    fn a_previous_command_with_a_comment_or_a_trailing_ampersand_still_runs() {
+        let (root, _, _) = dirs();
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let commented = run_launcher(&our_command(Some("echo mine # my launcher")), &bin);
+        let backgrounded = run_launcher(&our_command(Some("echo bg; true &")), &bin);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(commented, "mine\n");
+        assert_eq!(backgrounded, "bg\n");
+    }
+
+    #[test]
+    fn the_notification_asks_once_and_never_once_super_is_taken() {
+        let (root, config, state) = dirs();
+        assert!(ask_due(&config, &state));
+        write(&asked_file(&state), "").unwrap();
+        let after_asking = ask_due(&config, &state);
+        let (root2, config2, state2) = dirs();
+        take(&config2, &state2).unwrap();
+        let after_taking = ask_due(&config2, &state2);
+        write(&actions_file(&config2), "not a map").unwrap();
+        let unreadable = ask_due(&config2, &state2);
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&root2).unwrap();
+        assert!(!after_asking);
+        assert!(!after_taking);
+        assert!(!unreadable);
     }
 
     #[test]
@@ -279,7 +475,7 @@ mod tests {
         assert_eq!(super::state(&config), State::Ours);
         let after = parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(&after[..3], &parse(PRESTON).unwrap()[..]);
-        assert_eq!(after[3], ("Launcher".into(), OUR_COMMAND.into()));
+        assert_eq!(after[3], ("Launcher".into(), our_command(None)));
         give_back(&config, &state).unwrap();
         let restored = parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
@@ -314,7 +510,7 @@ mod tests {
         give_back(&config, &state).unwrap();
         let back = parse(&std::fs::read_to_string(actions_file(&config)).unwrap()).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!(e, vec![("Launcher".into(), OUR_COMMAND.into())]);
+        assert_eq!(e, vec![("Launcher".into(), our_command(None))]);
         assert!(back.is_empty());
     }
 

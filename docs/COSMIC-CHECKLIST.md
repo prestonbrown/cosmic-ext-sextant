@@ -23,6 +23,11 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
 - [ ] **Web**: "gh libcosmic" → Search GitHub; Enter opens the browser at the results.
 - [ ] **History**: run a search, reopen, press Up: the last search comes back.
 - [ ] **Rapid Super**: tap the launcher key quickly many times; it never crashes or sticks.
+- [ ] **Super question**: delete `~/.local/state/cosmic-ext-sextant/super-key-asked`, restart
+      the service: about 10 s later a notification asks "Open Sextant with Super?". **Use Super**
+      makes Super open Sextant; the question never comes back.
+- [ ] **Uninstall fallback**: with Super on Sextant, run `sudo apt remove cosmic-ext-sextant`:
+      Super opens COSMIC Launcher. Reinstall: Super opens Sextant again.
 - [ ] **Super key**: open Sextant with nothing typed: the first five opens show a hint, "Super
       still opens COSMIC Launcher" (Enter on it does nothing). Search "super", Enter on "Use
       Sextant for the Super Key", then press Super: Sextant opens. Search "super" → "Give the
