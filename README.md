@@ -20,6 +20,20 @@ The service starts with your next COSMIC session. To use it now, run
 To open Sextant with Super, open it, search "super" and press Enter on **Use Sextant for
 the Super Key**. **Give the Super Key Back to COSMIC Launcher** undoes it.
 
+## What to type
+
+- **Apps, windows, files, actions, settings pages**: part of the name. "dark", "dnd" and
+  "restart" are actions; "bluetooth" opens that Settings page.
+- **Answers**: `12*34`, `5 miles in km`, `100 usd to eur`, `3pm pst in london`. Enter copies.
+- **Web**: anything else ends in a Google row. Prefixes pick the site: `g`, `ddg`, `gh`,
+  `yt`, `w` (Wikipedia), `maps`, `crates`, and `gmail`, `drive`, `cal` for your Google
+  account in the browser.
+- **Ask AI**: `/ask <question>`, or the "Ask Claude" row above the web row. Enter streams the
+  answer, Enter again copies it. Needs the `claude`, `codex` or `gemini` command-line tool.
+- **Contacts and calendar**: names and meeting words, below apps. They come from Evolution
+  Data Server, so add your account in GNOME Online Accounts (`gnome-online-accounts-gtk`).
+- **History**: Up on an empty field brings back earlier searches.
+
 ## Settings
 
 Search "sextant settings" (or run `cosmic-ext-sextant settings`) to choose the AI tool and
@@ -40,8 +54,14 @@ running service at once.
 | Ctrl-Shift-P | Pin or unpin the selected clipboard entry |
 | Escape | Close |
 
-`kind:file`, `kind:app`, `kind:clipboard` and the rest, or a leading `/file`, narrow one
-search.
+`kind:file`, `kind:app`, `kind:clipboard`, `kind:people`, `kind:event` and the rest, or a
+leading `/file`, narrow one search.
+
+## Log
+
+The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`: each show with its latency,
+the file index size, clipboard and account status. Run `cosmic-ext-sextant serve` in a
+terminal to watch it there instead.
 
 ## Uninstall
 

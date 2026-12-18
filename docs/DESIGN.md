@@ -379,8 +379,6 @@ keys, a web engine choice, API keys.
 
 - Whether GOA's maintainers object to a non-GNOME app using its Google token for Gmail
   and Drive API search (see Accounts). Ask them before release.
-- Data control without a gate is confirmed by binary strings only; check that clipboard
-  history works on real COSMIC early (M4).
 
 ## Sources
 

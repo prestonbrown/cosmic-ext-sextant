@@ -86,6 +86,7 @@ libcosmic's icon-theme cache to build (measured 373 ms). Warm shows take 4–8 m
 
 **M2: windows, actions, quick keys, settings pages, web fallback, Ctrl-1..4 modes, Up-arrow
 history, `kind:` and `/type` filters, Tab scoping.**
+Done except Tab scoping and quick keys.
 
 **M3: files.** Done: own in-memory index of home (gitignore-aware), plocate until the first
 scan ends, worker-thread search, the folder shown under each row, Ctrl-Enter opens the
@@ -98,9 +99,13 @@ keeps its own store, so no separate clipboard manager is needed. It must be good
 Preston to uninstall `cosmic-ext-applet-clipboard-manager` (Flatpak), including a one-time
 import of that applet's saved history. Retention, password-manager exclusion, Ctrl-4,
 paste into the focused window.
+Done. On real COSMIC the watcher uses `ext_data_control_v1`.
 
 **M5: accounts.** EDS contacts, calendar, tasks; GOA Google Drive name mirror; Gmail live
 search; browser handoff rows.
+Done: EDS contacts and calendar, the `gmail`, `drive` and `cal` handoff rows. Left: tasks
+(EDS task lists are skipped), the Drive name mirror and Gmail live search, which wait on
+whether they may use the GOA Google token.
 
 **M6: Ask AI.** CLI discovery, Settings > AI with Check, one-shot streaming answer in the
 preview pane. Measured on this machine (Claude Code 2.1.352): `claude -p` with
@@ -113,8 +118,10 @@ the default; settings override the tool and model. Codex (`codex exec`) and Gemi
 (`gemini -p`) are built from their documented flags and are untested here: neither is
 installed. The row "Ask Claude" sits above the web row; Enter streams the answer into a
 panel under the field, Enter again copies it, Escape goes back to the list.
+Done.
 
 **M7: settings window, first-run Super offer, .deb.**
+Done. The 0.1.0 .deb is installed on thelio; docs/COSMIC-CHECKLIST.md is the open test pass.
 
 ## Speed gate record
 

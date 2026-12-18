@@ -53,6 +53,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         log("a service is already running");
         return Ok(());
     };
+    log_to_file_unless_terminal();
     ipc::set_listener(listener);
     let settings = cosmic::app::Settings::default()
         .no_main_window(true)
@@ -88,17 +89,30 @@ fn send(cmd: Command, start: bool) -> std::io::Result<()> {
 fn start_service() -> std::io::Result<()> {
     log("no service running; starting one");
     let exe = std::env::current_exe()?;
-    let log_path = ipc::socket_path().with_extension("log");
-    let log_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path)?;
     std::process::Command::new(exe)
         .arg("serve")
         .stdin(std::process::Stdio::null())
-        .stdout(log_file.try_clone()?)
-        .stderr(log_file)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .process_group(0)
         .spawn()?;
     Ok(())
+}
+
+/// Sends the service's stdout and stderr to the log beside the socket, however it
+/// was started (session autostart, a client, by hand), unless a terminal is watching.
+fn log_to_file_unless_terminal() {
+    use std::io::IsTerminal;
+    use std::os::fd::AsRawFd;
+    if std::io::stderr().is_terminal() {
+        return;
+    }
+    let path = ipc::socket_path().with_extension("log");
+    match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        Ok(file) => unsafe {
+            libc::dup2(file.as_raw_fd(), libc::STDOUT_FILENO);
+            libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO);
+        },
+        Err(e) => log(&format!("can't open {}: {e}", path.display())),
+    }
 }
