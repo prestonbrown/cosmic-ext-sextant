@@ -23,4 +23,8 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
 - [ ] **Web**: "gh libcosmic" → Search GitHub; Enter opens the browser at the results.
 - [ ] **History**: run a search, reopen, press Up: the last search comes back.
 - [ ] **Rapid Super**: tap the launcher key quickly many times; it never crashes or sticks.
-- [ ] **Super key**: (once M7 adds it) Sextant offers to take over Super; afterwards Super opens it.
+- [ ] **Super key**: open Sextant with nothing typed: the first five opens offer "Make the Super
+      key open Sextant?". Enter, then press Super: Sextant opens. Search "super" → "Give the
+      Super Key Back" restores COSMIC Launcher. Your other shortcut overrides (Ghostty, Faro)
+      must be unchanged in `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions`.
+- [ ] **Ask AI**: "/ask what is a sextant" → Enter streams Claude's answer; Enter copies it.

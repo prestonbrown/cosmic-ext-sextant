@@ -13,6 +13,7 @@ mod history;
 mod ipc;
 mod providers;
 mod store;
+mod superkey;
 
 use std::io::Write;
 use std::os::unix::net::UnixStream;

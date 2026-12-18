@@ -11,6 +11,8 @@ enum Run {
     Command(&'static [&'static str]),
     /// Flips a boolean in a cosmic-config store: (config id, version, key).
     Toggle(&'static str, u64, &'static str),
+    /// Points the Super key at Sextant (true) or back (false).
+    SuperKey(bool),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -24,6 +26,22 @@ struct Action {
 }
 
 const SYSTEM: &[Action] = &[
+    Action {
+        id: "super-take",
+        title: "Use Sextant for the Super Key",
+        subtitle: "Sextant · Super opens COSMIC Launcher now",
+        keywords: &["super", "launcher", "hotkey", "shortcut", "spotlight"],
+        icon: "input-keyboard",
+        run: Run::SuperKey(true),
+    },
+    Action {
+        id: "super-give-back",
+        title: "Give the Super Key Back to COSMIC Launcher",
+        subtitle: "Sextant · Super opens Sextant now",
+        keywords: &["super", "launcher", "hotkey", "shortcut", "cosmic launcher"],
+        icon: "input-keyboard",
+        run: Run::SuperKey(false),
+    },
     Action {
         id: "lock",
         title: "Lock Screen",
@@ -214,8 +232,22 @@ impl Provider for Actions {
             return Vec::new();
         };
         let mut items = Vec::new();
+        let mut super_state = None;
         for (i, a) in SYSTEM.iter().enumerate() {
             if let Some(score) = self.score(&q, a.title, a.keywords) {
+                if let Run::SuperKey(take) = a.run {
+                    let st = super_state.get_or_insert_with(|| {
+                        crate::superkey::state(&crate::superkey::config_home())
+                    });
+                    let applies = match st {
+                        crate::superkey::State::Ours => !take,
+                        crate::superkey::State::Theirs => take,
+                        crate::superkey::State::Unreadable => false,
+                    };
+                    if !applies {
+                        continue;
+                    }
+                }
                 items.push(Item {
                     provider: ProviderId::Actions,
                     key: format!("action:{}", a.id),
@@ -258,8 +290,47 @@ impl Provider for Actions {
                 toggle(config, version, key);
                 Outcome::Done
             }
+            Some(Run::SuperKey(take)) => {
+                let (config, state) = (
+                    crate::superkey::config_home(),
+                    crate::superkey::state_home(),
+                );
+                let done = if take {
+                    crate::superkey::take(&config, &state)
+                } else {
+                    crate::superkey::give_back(&config, &state)
+                };
+                match done {
+                    Ok(()) => crate::ipc::log(if take {
+                        "Super now opens Sextant"
+                    } else {
+                        "Super given back"
+                    }),
+                    Err(e) => crate::ipc::log(&format!("cannot change the Super key: {e}")),
+                }
+                Outcome::Done
+            }
             None => Outcome::Nothing,
         }
+    }
+}
+
+/// The Super-key offer as a row, for the empty query.
+pub fn super_offer() -> Item {
+    let a = SYSTEM
+        .iter()
+        .find(|a| a.id == "super-take")
+        .expect("the super-take action");
+    Item {
+        provider: ProviderId::Actions,
+        key: format!("action:{}", a.id),
+        title: "Make the Super key open Sextant?".to_string(),
+        subtitle: Some(
+            "Enter: yes · later: search “super” · it can be given back the same way".to_string(),
+        ),
+        icon: Some(icon::from_name(a.icon).size(32).handle()),
+        score: 0,
+        kind: Kind::Action,
     }
 }
 

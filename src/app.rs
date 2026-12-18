@@ -122,6 +122,12 @@ impl Sextant {
         self.recall = None;
         self.modifiers = keyboard::Modifiers::empty();
         self.files.opened();
+        if crate::superkey::offer_due(
+            &crate::superkey::config_home(),
+            &crate::superkey::state_home(),
+        ) {
+            self.results = vec![crate::providers::actions::super_offer()];
+        }
         layer_surface::get_layer_surface(SctkLayerSurfaceSettings {
             id,
             layer: Layer::Overlay,
