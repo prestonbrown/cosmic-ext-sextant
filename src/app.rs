@@ -87,6 +87,8 @@ pub struct Sextant {
     engine: Engine,
     results: Vec<Item>,
     selected: usize,
+    /// The user moved the selection since the results were last replaced.
+    moved: bool,
     mode: Mode,
     history: History,
     /// How far back Up has gone in the history, while recalling.
@@ -130,6 +132,7 @@ impl Sextant {
         self.query.clear();
         self.results.clear();
         self.selected = 0;
+        self.moved = false;
         self.mode = Mode::All;
         self.recall = None;
         self.files.opened();
@@ -166,6 +169,7 @@ impl Sextant {
     fn refresh(&mut self) -> Task<Message> {
         self.results = self.engine.search(&self.query, self.mode, now_secs());
         self.selected = default_selection(&self.results);
+        self.moved = false;
         self.file_search += 1;
         let n = self.file_search;
         let slow = self.slow_answers.clone();
@@ -323,6 +327,7 @@ impl Application for Sextant {
             engine,
             results: Vec::new(),
             selected: 0,
+            moved: false,
             mode: Mode::All,
             history: History::load(History::default_path()),
             recall: None,
@@ -461,6 +466,7 @@ impl Application for Sextant {
             }
             Message::Move(by) => {
                 self.recall = None;
+                self.moved = true;
                 if !self.results.is_empty() {
                     let last = self.results.len() as i32 - 1;
                     self.selected = (self.selected as i32 + by).clamp(0, last) as usize;
@@ -500,12 +506,10 @@ impl Application for Sextant {
             Message::LateResults(n, Some(items))
                 if n == self.file_search && self.surface.is_some() =>
             {
-                // Keep the selection on the row it was on; late rows may land above it.
                 let key = self.results.get(self.selected).map(|i| i.key.clone());
                 self.engine.merge(&mut self.results, items, now_secs());
-                self.selected = key
-                    .and_then(|k| self.results.iter().position(|i| i.key == k))
-                    .unwrap_or(0);
+                self.selected =
+                    selection_after_late_rows(&self.results, key.as_deref(), self.moved);
                 Task::none()
             }
             Message::LateResults(..) => Task::none(),
@@ -754,6 +758,19 @@ pub fn default_selection(results: &[Item]) -> usize {
         .unwrap_or(0)
 }
 
+/// Where the selection goes when late rows are merged in. Until the user
+/// moves it, it follows [`default_selection`], so a file found a moment after
+/// the instant rows wins over the web fallback; after a move it stays on the
+/// row the user chose.
+pub fn selection_after_late_rows(results: &[Item], previous: Option<&str>, moved: bool) -> usize {
+    if !moved {
+        return default_selection(results);
+    }
+    previous
+        .and_then(|k| results.iter().position(|i| i.key == k))
+        .unwrap_or(0)
+}
+
 fn ai_panel(ai: &AiAnswer) -> Element<'_, Message> {
     let body: Element<'_, Message> = match (&ai.error, ai.text.is_empty(), ai.done) {
         (Some(e), _, _) => widget::text::body(format!("Couldn’t get an answer: {e}")).into(),
@@ -889,5 +906,15 @@ mod tests {
         assert_eq!(default_selection(&[row(Kind::App), row(Kind::Ask)]), 0);
         assert_eq!(default_selection(&[row(Kind::Ask)]), 0);
         assert_eq!(default_selection(&[]), 0);
+    }
+
+    #[test]
+    fn a_late_file_row_above_the_web_fallback_takes_the_selection_until_the_user_moves() {
+        // Instant rows: Ask, Web; Web was the default. The file row lands on top.
+        let merged = [row(Kind::File), row(Kind::Ask), row(Kind::Web)];
+        assert_eq!(selection_after_late_rows(&merged, Some("Web"), false), 0);
+        // After a move, the selection stays on the row the user chose.
+        assert_eq!(selection_after_late_rows(&merged, Some("Web"), true), 2);
+        assert_eq!(selection_after_late_rows(&merged, Some("Gone"), true), 0);
     }
 }

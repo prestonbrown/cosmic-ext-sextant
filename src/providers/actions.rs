@@ -215,6 +215,9 @@ const SETTINGS_PAGES: &[(&str, &str, &[&str])] = &[
 
 pub struct Actions {
     clipboard: Option<crate::clipboard::Controls>,
+    /// Where the Super key's shortcut file and saved state live.
+    config_home: std::path::PathBuf,
+    state_home: std::path::PathBuf,
     fuzzy: Fuzzy,
     action_icons: Vec<icon::Handle>,
     settings_icon: icon::Handle,
@@ -229,6 +232,8 @@ impl Actions {
     pub fn new() -> Actions {
         Actions {
             clipboard: None,
+            config_home: crate::superkey::config_home(),
+            state_home: crate::superkey::state_home(),
             fuzzy: Fuzzy::default(),
             action_icons: SYSTEM
                 .iter()
@@ -268,9 +273,8 @@ impl Provider for Actions {
         for (i, a) in SYSTEM.iter().enumerate() {
             if let Some(score) = self.score(&q, a.title, a.keywords) {
                 if let Run::SuperKey(take) = a.run {
-                    let st = super_state.get_or_insert_with(|| {
-                        crate::superkey::state(&crate::superkey::config_home())
-                    });
+                    let st = super_state
+                        .get_or_insert_with(|| crate::superkey::state(&self.config_home));
                     let applies = match st {
                         crate::superkey::State::Ours => !take,
                         crate::superkey::State::Theirs => take,
@@ -335,14 +339,11 @@ impl Provider for Actions {
                 None => Outcome::Nothing,
             },
             Some(Run::SuperKey(take)) => {
-                let (config, state) = (
-                    crate::superkey::config_home(),
-                    crate::superkey::state_home(),
-                );
+                let (config, state) = (&self.config_home, &self.state_home);
                 let done = if take {
-                    crate::superkey::take(&config, &state)
+                    crate::superkey::take(config, state)
                 } else {
-                    crate::superkey::give_back(&config, &state)
+                    crate::superkey::give_back(config, state)
                 };
                 match done {
                     Ok(()) => crate::ipc::log(if take {
@@ -392,6 +393,18 @@ fn toggle(config: &str, version: u64, key: &str) {
 mod tests {
     use super::*;
 
+    /// Actions reading an empty scratch config: Super is COSMIC's, whatever
+    /// the desktop running the tests has set, and activating never touches it.
+    fn actions() -> Actions {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("sextant-actions-{}-{n}", std::process::id()));
+        let mut a = Actions::new();
+        a.config_home = root.join("config");
+        a.state_home = root.join("state");
+        a
+    }
+
     fn top(p: &mut Actions, q: &str) -> Option<String> {
         let mut items = p.query(q);
         items.sort_by(|a, b| b.score.cmp(&a.score));
@@ -400,7 +413,7 @@ mod tests {
 
     #[test]
     fn sextant_settings_is_found_by_its_keywords_and_opens_the_settings_window() {
-        let mut p = Actions::new();
+        let mut p = actions();
         for q in ["sextant", "preferences", "sextant sett"] {
             assert_eq!(top(&mut p, q).as_deref(), Some("Sextant Settings"), "{q}");
         }
@@ -417,12 +430,12 @@ mod tests {
 
     #[test]
     fn the_super_hint_does_nothing_on_enter() {
-        assert_eq!(Actions::new().activate(&super_offer()), Outcome::Nothing);
+        assert_eq!(actions().activate(&super_offer()), Outcome::Nothing);
     }
 
     #[test]
     fn keywords_find_actions_under_other_names() {
-        let mut p = Actions::new();
+        let mut p = actions();
         assert_eq!(top(&mut p, "reboot").as_deref(), Some("Restart…"));
         assert_eq!(top(&mut p, "dnd").as_deref(), Some("Toggle Do Not Disturb"));
         assert_eq!(top(&mut p, "lock").as_deref(), Some("Lock Screen"));
@@ -432,7 +445,7 @@ mod tests {
 
     #[test]
     fn keywords_need_the_typed_letters_together() {
-        let mut p = Actions::new();
+        let mut p = actions();
         let titles: Vec<String> = p.query("lunch").into_iter().map(|i| i.title).collect();
         assert!(!titles.iter().any(|t| t.contains("Super")), "{titles:?}");
         assert_eq!(
@@ -443,7 +456,7 @@ mod tests {
 
     #[test]
     fn power_actions_go_through_the_confirmation_screen() {
-        let mut p = Actions::new();
+        let mut p = actions();
         for q in ["shut down", "restart", "log out"] {
             let item = p.query(q).into_iter().max_by_key(|i| i.score).unwrap();
             match p.activate(&item) {
@@ -455,7 +468,7 @@ mod tests {
 
     #[test]
     fn a_settings_page_opens_cosmic_settings_at_that_page() {
-        let mut p = Actions::new();
+        let mut p = actions();
         let item = p
             .query("bluetooth")
             .into_iter()
