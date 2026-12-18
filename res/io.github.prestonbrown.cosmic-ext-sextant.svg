@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f6f8f"/>
+      <stop offset="1" stop-color="#1d4660"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+  <!-- the sextant's frame: a 60-degree sector with its graduated arc -->
+  <path d="M64 28 L34 92 A70 70 0 0 0 94 92 Z" fill="none" stroke="#e9c46a" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M38 99 A76 76 0 0 0 90 99" fill="none" stroke="#f4e3b2" stroke-width="3" stroke-dasharray="2 5"/>
+  <!-- index arm, pivoting at the apex -->
+  <line x1="64" y1="28" x2="80" y2="96" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="64" cy="28" r="7" fill="#ffffff"/>
+  <!-- telescope -->
+  <rect x="46" y="52" width="26" height="9" rx="4" fill="#f4e3b2" transform="rotate(-12 59 56)"/>
+</svg>

@@ -1,2 +1,9 @@
 /target
 __pycache__/
+.cargo/
+.cargo-vendor/
+debian/cosmic-ext-sextant/
+debian/.debhelper/
+debian/files
+debian/*.substvars
+debian/debhelper-build-stamp

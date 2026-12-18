@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sextant
+GenericName=Launcher
+Comment=Find apps, windows, files and quick answers
+Keywords=launcher;search;spotlight;raycast;calculator;converter;clipboard;
+Exec=cosmic-ext-sextant toggle
+Icon=io.github.prestonbrown.cosmic-ext-sextant
+Terminal=false
+Categories=Utility;
+StartupNotify=false

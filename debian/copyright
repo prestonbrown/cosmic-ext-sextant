@@ -1,0 +1,21 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: cosmic-ext-sextant
+Upstream-Contact: Preston Brown <7024735+prestonbrown@users.noreply.github.com>
+
+Files: *
+Copyright: 2026 Preston Brown <7024735+prestonbrown@users.noreply.github.com>
+License: GPL-3.0+
+
+Files: crates/sextant-answers/data/*
+Copyright: none (public domain, from the IANA tz database)
+License: public-domain
+ The tz database files zone1970.tab and iso3166.tab are in the public domain.
+
+License: GPL-3.0+
+ This program is free software: you can redistribute it and/or modify it
+ under the terms of the GNU General Public License as published by the Free
+ Software Foundation, either version 3 of the License, or (at your option)
+ any later version.
+ .
+ On Debian systems, the full text of the GNU General Public License version 3
+ can be found in /usr/share/common-licenses/GPL-3.

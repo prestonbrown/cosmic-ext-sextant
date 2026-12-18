@@ -1,0 +1,25 @@
+Source: cosmic-ext-sextant
+Section: utils
+Priority: optional
+Maintainer: Preston Brown <7024735+prestonbrown@users.noreply.github.com>
+Build-Depends:
+    debhelper-compat (=13),
+    just (>= 1.13),
+    libxkbcommon-dev,
+    pkg-config,
+    rust-all,
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+
+Package: cosmic-ext-sextant
+Architecture: amd64 arm64
+Depends: ${misc:Depends}, ${shlibs:Depends}, libwayland-client0, libxkbcommon0
+Recommends: plocate, xdg-utils
+Suggests: cosmic-ext-previewer
+Description: Fast launcher for the COSMIC(TM) desktop
+ Sextant finds apps, open windows, files and folders, system actions and
+ settings pages, and answers math, unit, currency and time-zone questions as
+ you type. It keeps a clipboard history and searches the web.
+ .
+ A small resident service keeps it ready, so it opens within a frame of the
+ key press.
