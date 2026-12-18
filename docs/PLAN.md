@@ -142,6 +142,20 @@ load is the likely cause, not proven. Run 4's single outliers came 5 s after ind
 finished. The key clock starts when the app dispatches the key, not when it arrives
 (review finding 6, open), so a stall before dispatch is not counted.
 
+Preview pane (branch `preview`, Dec 18), base 8cb72c1 against the pane build, run
+back to back. Show is unchanged; key p95 rises by about 7 ms:
+
+| Load | Base key p95 / max | Pane key p95 / max | Pane show p95 |
+|---|---|---|---|
+| 2.5 | 13.0 / 15.0 ms | 20.1 / 21.8 ms | 4.5 ms |
+| 2.0 | 13.5 / 14.3 ms | 20.9 / 28.3 ms | 4.0 ms |
+| 15–18 | 12.6 / 14.9 ms | 21.6 / 29.2 ms | n/a |
+
+The pane's content is not the cost: a build drawing an empty pane measured the same as
+the full one (20.7 ms at load 14), and so did one without the 340 px minimum height. The
+cause is still open (the split layout, or the wider 900 px surface); the pane is under
+budget but uses most of the margin.
+
 ## Test cases (hand-written expected values)
 
 Calculator, through `providers::calc` (fend-core with fixed rates):
