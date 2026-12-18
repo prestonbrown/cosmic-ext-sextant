@@ -92,8 +92,11 @@ typed keys go nowhere.
 - cosmic-comp provides `zcosmic_toplevel_info_v1` and `zcosmic_toplevel_manager_v1`
   (window list and activation), `ext_foreign_toplevel_list_v1`, `ext_workspace_manager_v1`,
   and both `ext_data_control_manager_v1` and `zwlr_data_control_manager_v1` (clipboard
-  history). Whether data control is gated behind an environment variable in current
-  cosmic-comp must be checked; clipboard history depends on it.
+  history). The 1.12 binary has no `COSMIC_DATA_CONTROL_ENABLED` gate, which an older
+  community clipboard applet needed. It also provides `zwp_virtual_keyboard_manager_v1`,
+  so a clipboard item or snippet can be pasted into the window that had focus.
+- xdg-desktop-portal-cosmic implements Screenshot and ScreenCast, for screenshot,
+  record-screen and copy-text-from-screen actions.
 
 ## Architecture: one resident process
 
@@ -204,6 +207,10 @@ Space-bar Quick Look, `15% of 85`) are marked "27".
 | Space-bar Quick Look (27) | Shift-Space opens cosmic-ext-previewer on the selected file (plain Space types into the query) |
 
 Plus, beyond Spotlight:
+- **Empty query**: before you type, the list shows recent files, pinned apps and folders, and
+  recently closed apps to reopen (an idea from Stardock Start11).
+- **Paste from the clipboard history** straight into the window that had focus (virtual keyboard),
+  not just copy.
 - **Windows**: every open window by title and app, activated across workspaces.
 - **Web search fallback**: "Search the web for …" as the last row, with the default browser
   and a configurable engine. Shortcut keywords (`g`, `ddg`, `gh`…) as quick keys.
@@ -267,7 +274,10 @@ refresh token goes in the Secret Service keyring.
 - **AI chat**: a follow-up conversation view on top of the first release's one-shot answers.
 - **Snippets**: text expansion. It needs a way to type into other apps; COSMIC's
   virtual-keyboard and input-method support decide what is possible.
-- **File content search**, if a cheap index turns out to be possible.
+- **File content search**, if a cheap index turns out to be possible (Recoll or
+  Tracker if installed; Start11 uses the Everything indexer on Windows).
+- **Copy text from screen** (Live Text): Screenshot portal region, then OCR (`ocrs` or
+  Tesseract), then the clipboard.
 
 ### Raycast extension compatibility
 
@@ -355,7 +365,8 @@ stored with `cosmic-config`. Sections:
 
 - Whether GOA's maintainers object to a non-GNOME app using its Google token for Gmail
   and Drive API search (see Accounts). Ask them before release.
-- Whether cosmic-comp's data control is on by default (clipboard history).
+- Data control without a gate is confirmed by binary strings only; check that clipboard
+  history works on real COSMIC early (M4).
 
 ## Sources
 
