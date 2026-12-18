@@ -53,7 +53,8 @@ before it is useful.
   `~/.codex` or `~/.gemini` token files. It runs the CLI and lets the CLI authenticate.
 - **Sending anything off the machine without the user asking.** Currency rates are
   the only automatic network call. It goes to a public rate feed and carries no query text.
-  Web suggestions are off by default.
+  Web suggestions are off by default. Query text goes to an online account (Gmail, Drive)
+  only after the user turns that account's search on, and never for one- or two-letter queries.
 
 ## Findings that shaped the design
 
@@ -177,7 +178,7 @@ Space-bar Quick Look, `15% of 85`) are marked "27".
 | Results as you type, top matches first | Same |
 | Apps | Desktop entries (`XDG_DATA_DIRS`, Flatpak exports), plus their desktop actions ("New Private Window") |
 | Files and folders by name | Own filename index of home and mounted volumes; see Files |
-| Mail, contacts, events, reminders | Through Evolution Data Server when it is installed; hidden otherwise |
+| Mail, contacts, events, reminders | Contacts, events and tasks through Evolution Data Server; mail and Drive through online accounts. See Accounts |
 | Images, movies, music, audio, PDFs, presentations, fonts, bookmarks | File kinds by MIME type; fonts via fontconfig; bookmarks from Firefox and Chromium profiles |
 | System Settings (`kind:settings`) | COSMIC Settings pages, opened directly to the page |
 | Browse modes: Command-1 apps, 2 files, 3 actions, 4 clipboard | Ctrl-1 to Ctrl-4, with buttons, same order |
@@ -192,7 +193,7 @@ Space-bar Quick Look, `15% of 85`) are marked "27".
 | Actions, "hundreds of them", run with fields filled in | Built-in actions (lock, sleep, log out, toggle dark mode, Do Not Disturb, screenshot, empty trash, eject…) and app desktop actions. Shortcuts-app equivalent: user scripts (as in pop-launcher's scripts) |
 | Quick keys (`ft Ashley`), suggested after one use | Same: user-assigned short keys for any item or action, with a suggestion after first use |
 | Clipboard history: search, copy, clear | Same, through data control; images and files included; retention setting; excludes password-manager copies (`x-kde-passwordManagerHint` and similar) |
-| Ask Siri | Ask AI (first release if the user agrees; see Open questions) |
+| Ask Siri | Ask AI: one-shot answers in the first release. See AI |
 | Hold Command to show a file's location | Hold Alt to show the path; Ctrl-Enter opens the containing folder |
 | Drag a result to copy it | Drag a file result out to a file manager |
 | Live Text in images | Not in the first release |
@@ -221,10 +222,49 @@ A launcher that waits for an index fails "out of the box". Sextant:
 - Budget: the whole home index under 100 MB on disk, and the scan never above one core
   at idle priority.
 
+## Accounts: Google and others
+
+Goal: search Gmail, Google Drive, Google Calendar and Google Contacts from Sextant, as
+fast as local results where possible. Other account types follow the same path.
+
+Three ways in, used in this order:
+
+1. **GNOME Online Accounts (GOA) plus Evolution Data Server (EDS)**. Both are installed on
+   Pop!_OS. On COSMIC, accounts are added with `gnome-online-accounts-gtk`, also installed;
+   Sextant's settings open it. GOA's Google sign-in already requests calendar, CardDAV,
+   Drive, Gmail (`https://mail.google.com/`) and Tasks scopes (read from the installed
+   `libgoa-backend`). Then:
+   - **Contacts, calendar, tasks**: EDS syncs them to a local cache. Sextant reads them
+     over EDS's D-Bus interface at startup and on change, and searches them locally.
+     They are fast-path results with no network call per keystroke.
+   - **Drive**: Sextant gets a token from GOA (`org.gnome.OnlineAccounts.OAuth2Based.GetAccessToken`)
+     and mirrors Drive file *names and metadata* into its own index with the Drive
+     changes feed: one full listing, then incremental updates. Name search is then
+     local and instant. "Search Drive contents for …" is a live API query, run only on
+     Enter or in Drive scope.
+   - **Gmail**: too large to mirror. Live `messages.list` search with Gmail's own query
+     syntax, as a slow-path provider: in Mail scope (Tab or `kind:email`) it runs after
+     typing pauses for 250 ms; in the main list it shows one "Search Gmail for …" row
+     that runs the search on Enter. Results show sender, subject and date, and open in
+     the browser at that message.
+   - The same route covers Microsoft 365 and Nextcloud (calendar and contacts via EDS,
+     files via GOA's WebDAV and Graph support), for the account types GOA offers.
+2. **The user's own Google OAuth client**, for when GOA isn't installed or its token can't
+   be used. As rclone does, the user creates a client ID in Google Cloud and pastes it into
+   Settings. Sextant cannot ship its own client for Gmail or Drive: those are Google
+   restricted scopes, and a public app using them needs Google's verification and a
+   yearly security assessment.
+3. **Browser handoff, no sign-in**: "Search Gmail / Drive / Calendar for …" rows that
+   open the web search in the default browser. Always available. It works on day one
+   with no setup.
+
+Tokens are never stored by Sextant when GOA provides them. A user-supplied client's
+refresh token goes in the Secret Service keyring.
+
 ## Second release
 
 - **Extensions**: a native extension API plus Raycast extension compatibility (below).
-- **AI chat**: a follow-up conversation view, if the first release has only single answers.
+- **AI chat**: a follow-up conversation view on top of the first release's one-shot answers.
 - **Snippets**: text expansion. It needs a way to type into other apps; COSMIC's
   virtual-keyboard and input-method support decide what is possible.
 - **File content search**, if a cheap index turns out to be possible.
@@ -278,9 +318,10 @@ stored with `cosmic-config`. Sections:
 
 ## Packaging
 
-- **.deb** first, built with the same `cargo-deb` setup as cosmic-previewer. A post-install
-  note explains how to bind Super. Sextant offers to set the `Launcher` action itself
-  on first run; it never changes it silently.
+- **.deb** first, built with the same `cargo-deb` setup as cosmic-previewer.
+- **Super key**: on first run Sextant offers to take over Super by setting the `Launcher`
+  system action, and says how to undo it. It never changes it silently. Settings has the
+  same switch. Turning it off restores the value it replaced.
 - **COSMIC Store (cosmic-flatpak)**: a launcher needs to start host apps and list host
   desktop entries. Inside Flatpak that means `flatpak-spawn --host` through
   `--talk-name=org.freedesktop.Flatpak`, which is a full sandbox escape. Reviewers may
@@ -303,15 +344,18 @@ stored with `cosmic-config`. Sections:
   focus and clipboard data control are checked by Preston on his desktop, from a checklist.
   The service logs every show's latency with a timestamp, so those checks have numbers too.
 
-## Open questions for Preston
+## Decisions
 
-1. **AI in the first release?** Spotlight parity includes "Ask Siri". Single-answer
-   "Ask AI" is small given the CLI approach; the full chat view is larger. Proposal: one-shot
-   answers in the first release, the chat view in the second.
-2. **Contacts, mail and calendar**: show them only when Evolution Data Server is present
-   (proposal), or leave them out of the first release.
-3. **Replacing Super on install**: offer it on first run (proposal), or never touch it
-   and only document it.
+- AI one-shot answers are in the first release; the chat view is in the second.
+- Contacts, calendar and mail are in the first release, through Evolution Data Server
+  and online accounts, with Google as the first account type.
+- Sextant offers to take over Super on first run.
+
+## Open questions
+
+- Whether GOA's maintainers object to a non-GNOME app using its Google token for Gmail
+  and Drive API search (see Accounts). Ask them before release.
+- Whether cosmic-comp's data control is on by default (clipboard history).
 
 ## Sources
 
