@@ -853,8 +853,7 @@ mod tests {
     fn script(root: &Path, name: &str, body: &str) -> PathBuf {
         fs::create_dir_all(root.join("bin")).unwrap();
         let p = root.join("bin").join(name);
-        fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_util::write_script(&p, body);
         p
     }
 

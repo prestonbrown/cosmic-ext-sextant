@@ -21,6 +21,8 @@ mod providers;
 mod settings;
 mod store;
 mod superkey;
+#[cfg(test)]
+mod test_util;
 mod thumbnails;
 mod view;
 

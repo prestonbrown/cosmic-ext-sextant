@@ -342,11 +342,8 @@ mod tests {
     }
 
     fn fake_sextant(bin: &Path) {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(bin).unwrap();
-        let exe = bin.join("cosmic-ext-sextant");
-        std::fs::write(&exe, "#!/bin/sh\necho \"sextant $1\"\n").unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_util::write_script(&bin.join("cosmic-ext-sextant"), "echo \"sextant $1\"");
     }
 
     #[test]
