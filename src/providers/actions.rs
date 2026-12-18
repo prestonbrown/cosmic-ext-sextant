@@ -15,6 +15,8 @@ enum Run {
     SuperKey(bool),
     /// Empties Sextant's clipboard history, keeping pinned entries.
     ClearClipboard,
+    /// Opens Sextant's own settings window.
+    OwnSettings,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -28,6 +30,14 @@ struct Action {
 }
 
 const SYSTEM: &[Action] = &[
+    Action {
+        id: "sextant-settings",
+        title: "Sextant Settings",
+        subtitle: "Sextant · AI, clipboard, results, Super key",
+        keywords: &["settings", "preferences", "sextant", "options", "configure"],
+        icon: "preferences-system",
+        run: Run::OwnSettings,
+    },
     Action {
         id: "clear-clipboard",
         title: "Clear Clipboard History",
@@ -312,6 +322,11 @@ impl Provider for Actions {
                 toggle(config, version, key);
                 Outcome::Done
             }
+            Some(Run::OwnSettings) => {
+                let exe = std::env::current_exe()
+                    .map_or_else(|_| "cosmic-ext-sextant".into(), |p| p.display().to_string());
+                Outcome::Spawn(vec![exe, "settings".into()])
+            }
             Some(Run::ClearClipboard) => match &self.clipboard {
                 Some(c) => {
                     c.clear(true);
@@ -381,6 +396,23 @@ mod tests {
         let mut items = p.query(q);
         items.sort_by(|a, b| b.score.cmp(&a.score));
         items.into_iter().next().map(|i| i.title)
+    }
+
+    #[test]
+    fn sextant_settings_is_found_by_its_keywords_and_opens_the_settings_window() {
+        let mut p = Actions::new();
+        for q in ["sextant", "preferences", "sextant sett"] {
+            assert_eq!(top(&mut p, q).as_deref(), Some("Sextant Settings"), "{q}");
+        }
+        let item = p
+            .query("sextant settings")
+            .into_iter()
+            .find(|i| i.title == "Sextant Settings")
+            .unwrap();
+        match p.activate(&item) {
+            Outcome::Spawn(argv) => assert_eq!(argv[1..], ["settings"]),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

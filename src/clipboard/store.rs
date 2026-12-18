@@ -19,7 +19,7 @@ use crate::ipc::log;
 
 /// Unpinned entries kept, newest first.
 pub const MAX_ENTRIES: usize = 500;
-/// Unpinned entries older than this are dropped.
+/// Unpinned entries older than this are dropped, until settings say otherwise.
 pub const MAX_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// Unpinned entries beyond this many blob bytes are dropped, oldest first.
 pub const MAX_TOTAL_BYTES: u64 = 1 << 30;
@@ -76,6 +76,8 @@ pub struct Store {
     /// Oldest first.
     entries: Vec<Entry>,
     next_id: u64,
+    /// Unpinned entries older than this are dropped; None keeps them.
+    max_age_ms: Option<i64>,
 }
 
 /// FNV-1a over the kind and the bytes: stable across runs and Rust versions,
@@ -230,6 +232,7 @@ impl Store {
             dir: dir.to_path_buf(),
             entries,
             next_id,
+            max_age_ms: Some(MAX_AGE_MS),
         })
     }
 
@@ -408,6 +411,12 @@ impl Store {
         self.save_index()
     }
 
+    /// Changes how long unpinned entries are kept and applies it now.
+    pub fn set_max_age(&mut self, max_age_ms: Option<i64>, now: i64) -> io::Result<()> {
+        self.max_age_ms = max_age_ms;
+        self.expire(now)
+    }
+
     /// Applies the age limit at start, before any new copy does.
     pub fn expire(&mut self, now: i64) -> io::Result<()> {
         let before = self.entries.len();
@@ -421,11 +430,12 @@ impl Store {
     /// Drops unpinned entries past the age, count and size limits.
     fn prune(&mut self, now: i64) -> io::Result<()> {
         let dir = self.dir.clone();
+        let max_age = self.max_age_ms;
         let gone = |e: &Entry| {
             let _ = fs::remove_file(dir.join(blob_name(e.id)));
         };
         self.entries.retain(|e| {
-            let keep = e.pinned || now - e.time <= MAX_AGE_MS;
+            let keep = e.pinned || max_age.is_none_or(|max| now - e.time <= max);
             if !keep {
                 gone(e);
             }
@@ -625,6 +635,33 @@ mod tests {
             .unwrap();
         let previews: Vec<_> = s.newest_first().into_iter().map(|e| e.preview).collect();
         assert_eq!(previews, ["newer", "new", "old pinned"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_shorter_retention_prunes_at_once_and_none_keeps_everything() {
+        let dir = scratch("retention");
+        let mut s = Store::open(&dir).unwrap();
+        s.add(Content::Text, "text/plain", b"ancient", T0).unwrap();
+        s.add(Content::Text, "text/plain", b"pinned", T0 + 1)
+            .unwrap();
+        s.set_pinned(2, true).unwrap();
+        s.add(Content::Text, "text/plain", b"last week", T0 + 21 * DAY)
+            .unwrap();
+        s.add(Content::Text, "text/plain", b"today", T0 + 28 * DAY)
+            .unwrap();
+        let now = T0 + 28 * DAY;
+        assert_eq!(s.len(), 4, "all within the default 30 days");
+        s.set_max_age(Some(7 * DAY), now).unwrap();
+        let previews: Vec<_> = s.newest_first().into_iter().map(|e| e.preview).collect();
+        assert_eq!(previews, ["today", "last week", "pinned"]);
+        s.set_max_age(Some(DAY), now).unwrap();
+        assert_eq!(s.len(), 2, "the pinned entry and today's");
+        // Forever: nothing is old enough.
+        s.set_max_age(None, now).unwrap();
+        s.add(Content::Text, "text/plain", b"much later", now + 400 * DAY)
+            .unwrap();
+        assert_eq!(s.len(), 3);
         fs::remove_dir_all(&dir).unwrap();
     }
 

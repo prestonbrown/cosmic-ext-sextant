@@ -20,6 +20,13 @@ The service starts with your next COSMIC session. To use it now, run
 To open Sextant with Super, open it, search "super" and press Enter on **Use Sextant for
 the Super Key**. **Give the Super Key Back to COSMIC Launcher** undoes it.
 
+## Settings
+
+Search "sextant settings" (or run `cosmic-ext-sextant settings`) to choose the AI tool and
+model, turn clipboard recording off, set how long copies are kept, clear the history,
+switch result categories off, and take or give back the Super key. Changes apply to the
+running service at once.
+
 ## Keys
 
 | Key | Does |

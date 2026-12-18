@@ -41,3 +41,9 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
       and `kind:event` narrow to each. `gmail <words>`, `drive <words>` and `cal <words>`
       open those searches in the browser.
 - [ ] **Ask AI**: "/ask what is a sextant" → Enter streams Claude's answer; Enter copies it.
+- [ ] **Settings**: search "sextant settings", Enter: a window titled Sextant Settings opens.
+      With it open, switch Files off: a file name no longer lists. Set AI to Off: no Ask row.
+      Set Keep for to 7 days, switch Record copies off and copy something: it is not listed.
+      Clear history empties the clipboard list but keeps pinned entries. The Super key switch
+      matches "search super" (on after "Use Sextant for the Super Key"). The window follows
+      COSMIC's theme and its dropdowns open with the mouse.

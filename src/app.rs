@@ -30,6 +30,8 @@ const VISIBLE_ROWS: usize = 8;
 #[derive(Debug, Clone)]
 pub enum Message {
     Control(Command),
+    /// The saved settings changed (the settings window wrote them).
+    Settings(crate::config::Config),
     Query(String),
     /// Up and Down move the selection by one, Page keys by a screen.
     Move(i32),
@@ -94,7 +96,11 @@ pub struct Sextant {
     clip: crate::clipboard::Controls,
     /// Re-reads contacts and calendars when they are stale.
     accounts: crate::accounts::Handle,
-    ai_cli: Option<crate::ai::Cli>,
+    /// The AI tools installed, in preference order.
+    installed: Vec<crate::ai::Cli>,
+    /// The tool Ask AI runs now; shared with its result row.
+    ai_tool: crate::ai::Tool,
+    config: crate::config::Config,
     /// The AI answer shown in place of the list, while one is.
     ai: Option<AiAnswer>,
     /// Stops the running question when the answer is dismissed.
@@ -156,15 +162,18 @@ impl Sextant {
         self.file_search += 1;
         let n = self.file_search;
         let slow = self.slow_answers.clone();
-        let answer = slow.take().map(|(q, calc)| {
-            cosmic::task::future(async move {
-                let item = tokio::task::spawn_blocking(move || slow.finish(&q, &calc))
-                    .await
-                    .ok()
-                    .flatten();
-                Message::LateResults(n, item.map(|i| vec![i]))
-            })
-        });
+        let answer = slow
+            .take()
+            .filter(|_| self.engine.enabled(ProviderId::Answers))
+            .map(|(q, calc)| {
+                cosmic::task::future(async move {
+                    let item = tokio::task::spawn_blocking(move || slow.finish(&q, &calc))
+                        .await
+                        .ok()
+                        .flatten();
+                    Message::LateResults(n, item.map(|i| vec![i]))
+                })
+            });
         let files = self.file_rows(n);
         Task::batch(answer.into_iter().chain(files))
     }
@@ -173,6 +182,7 @@ impl Sextant {
         let (_, text) = crate::engine::scope(&self.query, self.mode);
         // One letter matches most of home: wait for a second.
         if text.trim().chars().count() < 2
+            || !self.engine.enabled(ProviderId::Files)
             || !crate::engine::searches(&self.query, self.mode, ProviderId::Files)
         {
             return None;
@@ -183,8 +193,17 @@ impl Sextant {
         }))
     }
 
+    /// Makes the service behave as `config` says; runs at start and on every change.
+    fn apply_config(&mut self, config: crate::config::Config) {
+        *self.ai_tool.lock().unwrap() = config.ai_tool.resolve(&self.installed);
+        self.engine.set_disabled(config.disabled());
+        self.clip.set_retention(config.retention_ms());
+        self.clip.set_recording(config.clipboard_enabled);
+        self.config = config;
+    }
+
     fn start_ai(&mut self) -> Task<Message> {
-        let Some(cli) = self.ai_cli else {
+        let Some(cli) = *self.ai_tool.lock().unwrap() else {
             return Task::none();
         };
         self.stop_ai();
@@ -199,10 +218,11 @@ impl Sextant {
             done: false,
             error: None,
         });
+        let model = self.config.model();
         use cosmic::iced::futures::StreamExt;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let start = cosmic::iced::futures::stream::once(async move {
-            tokio::spawn(crate::ai::ask(cli, None, question, tx));
+            tokio::spawn(crate::ai::ask(cli, model, question, tx));
         })
         .filter_map(|_| async { None::<crate::ai::Event> });
         let events = cosmic::iced::futures::stream::unfold(rx, |mut rx| async move {
@@ -255,7 +275,9 @@ impl Application for Sextant {
         crate::providers::answers::start_rates(rates.clone());
         let answers = crate::providers::answers::Answers::new(rates);
         let slow_answers = answers.slow();
-        let ai_cli = crate::ai::installed().first().copied();
+        let installed = crate::ai::installed();
+        let config = crate::config::Config::load();
+        let ai_cli = config.ai_tool.resolve(&installed);
         let clipboard = crate::clipboard::Clipboard::start();
         // Brings in the old clipboard applet's history, once ever, on its own thread.
         clipboard.import_applet_once();
@@ -268,6 +290,8 @@ impl Application for Sextant {
                 .map(std::path::PathBuf::from)
                 .unwrap_or_default(),
         );
+        let ask = crate::ai::AskRow::new(ai_cli);
+        let ai_tool = ask.tool();
         let engine = Engine::new(
             vec![
                 Box::new(answers),
@@ -275,7 +299,7 @@ impl Application for Sextant {
                 Box::new(crate::providers::actions::Actions::new().with_clipboard(clip.clone())),
                 Box::new(crate::providers::web::Web::new()),
                 Box::new(files.clone()),
-                Box::new(crate::ai::AskRow::new(ai_cli)),
+                Box::new(ask),
                 Box::new(clipboard),
                 Box::new(accounts.contacts),
                 Box::new(accounts.calendar),
@@ -283,7 +307,7 @@ impl Application for Sextant {
             Frecency::load(Frecency::default_path()),
         );
         let anchor = window::Id::unique();
-        let app = Sextant {
+        let mut app = Sextant {
             core,
             anchor,
             surface: None,
@@ -298,13 +322,16 @@ impl Application for Sextant {
             slow_answers,
             clip,
             accounts: accounts_refresh,
-            ai_cli,
+            installed,
+            ai_tool,
+            config: config.clone(),
             ai: None,
             ai_task: None,
             file_search: 0,
             pending_show: None,
             trace,
         };
+        app.apply_config(config);
         let load_apps = cosmic::task::future(async {
             let apps = tokio::task::spawn_blocking(|| {
                 let started = std::time::Instant::now();
@@ -339,6 +366,21 @@ impl Application for Sextant {
             }
             Message::Escape if self.ai.is_some() => {
                 self.stop_ai();
+                Task::none()
+            }
+            Message::Control(Command::ClearClipboard) => {
+                log("clearing the clipboard history, pinned entries kept");
+                self.clip.clear(true);
+                Task::none()
+            }
+            Message::Settings(config) => {
+                if config != self.config {
+                    log("settings changed");
+                    self.apply_config(config);
+                    if self.surface.is_some() {
+                        return self.refresh();
+                    }
+                }
                 Task::none()
             }
             Message::Control(Command::Hide) | Message::Escape => self.hide(),
@@ -512,7 +554,12 @@ impl Application for Sextant {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let mut subs = vec![control_socket()];
+        let mut subs = vec![
+            control_socket(),
+            self.core()
+                .watch_config::<crate::config::Config>(crate::config::ID)
+                .map(|update| Message::Settings(update.config)),
+        ];
         if self.surface.is_some() {
             subs.push(event::listen_with(key_message));
         }

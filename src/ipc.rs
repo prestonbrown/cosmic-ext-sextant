@@ -1,6 +1,6 @@
 //! The control socket between `cosmic-ext-sextant toggle` and the resident service.
 //!
-//! One line per command: `toggle <µs>`, `show <µs>` or `hide`. The number is the
+//! One line per command: `toggle <µs>`, `show <µs>`, `hide` or `clear-clipboard`. The number is the
 //! client's CLOCK_REALTIME send time in microseconds, so the service can log how
 //! long a show took from the key press that caused it.
 
@@ -10,9 +10,15 @@ use std::sync::Mutex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
-    Toggle { sent_us: u128 },
-    Show { sent_us: u128 },
+    Toggle {
+        sent_us: u128,
+    },
+    Show {
+        sent_us: u128,
+    },
     Hide,
+    /// Empties the clipboard history, keeping pinned entries.
+    ClearClipboard,
 }
 
 impl Command {
@@ -30,6 +36,7 @@ impl Command {
             "toggle" => Command::Toggle { sent_us: sent_us() },
             "show" => Command::Show { sent_us: sent_us() },
             "hide" => Command::Hide,
+            "clear-clipboard" => Command::ClearClipboard,
             _ => return None,
         };
         Some(cmd)
@@ -40,6 +47,7 @@ impl Command {
             Command::Toggle { sent_us } => format!("toggle {sent_us}\n"),
             Command::Show { sent_us } => format!("show {sent_us}\n"),
             Command::Hide => "hide\n".to_string(),
+            Command::ClearClipboard => "clear-clipboard\n".to_string(),
         }
     }
 }
@@ -119,6 +127,10 @@ mod tests {
             Some(Command::Show { sent_us: 42 })
         );
         assert_eq!(Command::parse("hide"), Some(Command::Hide));
+        assert_eq!(
+            Command::parse("clear-clipboard\n"),
+            Some(Command::ClearClipboard)
+        );
     }
 
     #[test]
@@ -162,6 +174,7 @@ mod tests {
             Command::Toggle { sent_us: 7 },
             Command::Show { sent_us: 9 },
             Command::Hide,
+            Command::ClearClipboard,
         ] {
             assert_eq!(Command::parse(&c.to_line()), Some(c));
         }
