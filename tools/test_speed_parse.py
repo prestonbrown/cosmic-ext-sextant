@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Tests for speed-parse.py on hand-written logs. Run: python3 -I tools/test_speed_parse.py"""
+import importlib.util
+import pathlib
+import unittest
+
+spec = importlib.util.spec_from_file_location(
+    "speed_parse", pathlib.Path(__file__).with_name("speed-parse.py"))
+sp = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sp)
+
+# 2026-12-18 04:00:00 UTC in epoch µs.
+BASE = 1797566400_000000
+
+
+def svc(us_after_base, text):
+    return f"[{BASE + us_after_base}] {text}"
+
+
+class Latencies(unittest.TestCase):
+    def test_show_runs_from_client_send_to_first_attach(self):
+        log = [
+            svc(0, "show, sent at %d" % (BASE - 1000)),           # sent 1 ms before the log line
+            "[04:00:00.004000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",
+            "[04:00:00.020000]  -> wl_surface#47.attach(wl_buffer#55, 0, 0)",
+        ]
+        shows, keys = sp.latencies(log)
+        self.assertEqual(shows, [5.0])
+        self.assertEqual(keys, [])
+
+    def test_key_ignores_an_attach_before_the_text_was_applied(self):
+        log = [
+            svc(0, "service ready"),
+            "[04:00:01.000000] wl_keyboard#20.key(31, 1000, 30, 1)",
+            "[04:00:01.002000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",  # cursor blink
+            svc(1_003000, "query applied, 1 chars"),
+            "[04:00:01.009000]  -> wl_surface#47.attach(wl_buffer#55, 0, 0)",
+        ]
+        _, keys = sp.latencies(log)
+        self.assertEqual(keys, [9.0])
+
+    def test_a_key_release_is_not_a_press(self):
+        log = [
+            svc(0, "service ready"),
+            "[04:00:01.000000] wl_keyboard#20.key(31, 1000, 30, 0)",
+            svc(1_001000, "query applied, 1 chars"),
+            "[04:00:01.004000]  -> wl_surface#47.attach(wl_buffer#55, 0, 0)",
+        ]
+        self.assertEqual(sp.latencies(log)[1], [])
+
+    def test_one_press_seen_by_several_keyboards_counts_once(self):
+        log = [
+            svc(0, "service ready"),
+            "[04:00:01.000000] wl_keyboard#21.key(40, 1000, 30, 1)",
+            "[04:00:01.000500] wl_keyboard#45.key(40, 1000, 30, 1)",
+            svc(1_001000, "query applied, 1 chars"),
+            "[04:00:01.003000]  -> wl_surface#47.attach(wl_buffer#55, 0, 0)",
+            "[04:00:01.010000] wl_keyboard#64.key(40, 1000, 30, 1)",   # late copy of the same press
+            "[04:00:01.090000] wl_keyboard#21.key(42, 1080, 31, 1)",
+            svc(1_091000, "query applied, 2 chars"),
+            "[04:00:01.094000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",
+        ]
+        self.assertEqual(sp.latencies(log)[1], [3.0, 4.0])
+
+    def test_a_press_that_changes_no_text_is_not_charged_to_the_next(self):
+        log = [
+            svc(0, "service ready"),
+            "[04:00:01.000000] wl_keyboard#21.key(50, 1000, 42, 1)",   # Shift: no text change
+            "[04:00:01.002000]  -> wl_surface#47.attach(wl_buffer#55, 0, 0)",
+            "[04:00:01.080000] wl_keyboard#21.key(52, 1080, 30, 1)",
+            svc(1_081000, "query applied, 1 chars"),
+            "[04:00:01.085000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",
+        ]
+        self.assertEqual(sp.latencies(log)[1], [5.0])
+
+    def test_trace_crossing_utc_midnight(self):
+        before_midnight = BASE - 4 * 3600 * 1_000_000 - 2000   # 23:59:59.998 the day before
+        log = [
+            f"[{before_midnight}] show, sent at {before_midnight}",
+            "[00:00:00.003000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",
+        ]
+        self.assertEqual(sp.latencies(log)[0], [5.0])
+
+    def test_p95_picks_the_high_tail(self):
+        self.assertEqual(sp.p95([float(x) for x in range(1, 21)]), 19.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

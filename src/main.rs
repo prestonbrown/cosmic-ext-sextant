@@ -1,0 +1,80 @@
+//! cosmic-ext-sextant: a fast keyboard launcher for COSMIC.
+//!
+//!   cosmic-ext-sextant serve    the resident service (started with the session)
+//!   cosmic-ext-sextant toggle   show the launcher, or hide it if shown (bind to Super)
+//!   cosmic-ext-sextant show | hide
+
+mod app;
+mod ipc;
+
+use std::io::Write;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::time::{Duration, Instant};
+
+use ipc::{Command, log, now_us};
+
+fn main() {
+    let arg = std::env::args().nth(1);
+    let result: Result<(), Box<dyn std::error::Error>> = match arg.as_deref() {
+        Some("serve") => serve(),
+        Some("toggle") => send(Command::Toggle { sent_us: now_us() }, true).map_err(Into::into),
+        Some("show") => send(Command::Show { sent_us: now_us() }, true).map_err(Into::into),
+        Some("hide") => send(Command::Hide, false).map_err(Into::into),
+        _ => {
+            eprintln!("usage: cosmic-ext-sextant serve | toggle | show | hide");
+            std::process::exit(2);
+        }
+    };
+    if let Err(e) = result {
+        log(&format!("error: {e}"));
+        std::process::exit(1);
+    }
+}
+
+fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    if UnixStream::connect(ipc::socket_path()).is_ok() {
+        log("a service is already running");
+        return Ok(());
+    }
+    let settings = cosmic::app::Settings::default().no_main_window(true).exit_on_close(false);
+    cosmic::app::run::<app::Sextant>(settings, ())?;
+    Ok(())
+}
+
+/// Sends one command. With `start`, a missing service is started and the
+/// command retried for up to three seconds.
+fn send(cmd: Command, start: bool) -> std::io::Result<()> {
+    let path = ipc::socket_path();
+    let mut stream = match UnixStream::connect(&path) {
+        Ok(s) => s,
+        Err(_) if start => {
+            start_service()?;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                match UnixStream::connect(&path) {
+                    Ok(s) => break s,
+                    Err(e) if Instant::now() > deadline => return Err(e),
+                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                }
+            }
+        }
+        Err(e) => return Err(e),
+    };
+    stream.write_all(cmd.to_line().as_bytes())
+}
+
+fn start_service() -> std::io::Result<()> {
+    log("no service running; starting one");
+    let exe = std::env::current_exe()?;
+    let log_path = ipc::socket_path().with_extension("log");
+    let log_file = std::fs::OpenOptions::new().create(true).append(true).open(log_path)?;
+    std::process::Command::new(exe)
+        .arg("serve")
+        .stdin(std::process::Stdio::null())
+        .stdout(log_file.try_clone()?)
+        .stderr(log_file)
+        .process_group(0)
+        .spawn()?;
+    Ok(())
+}
