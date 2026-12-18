@@ -66,7 +66,7 @@ running service at once.
 |-----|------|
 | Enter | Open the selected row |
 | Ctrl-Enter | Show a file in its folder |
-| Ctrl-Y | Preview a file |
+| Alt-Space | Preview a file, with its thumbnail in the side pane (the key the previewer's quick preview is bound to; needs cosmic-ext-previewer) |
 | Ctrl-1 … 4 | Apps, Files, Actions, Clipboard only (again for everything) |
 | Ctrl-N / Ctrl-P, ↓ / ↑ | Move |
 | Ctrl-D | Forget the selected clipboard entry |

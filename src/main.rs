@@ -17,10 +17,12 @@ mod history;
 mod ipc;
 mod layout;
 mod pane;
+mod previewer;
 mod providers;
 mod settings;
 mod store;
 mod superkey;
+mod thumb_image;
 mod thumbnails;
 mod view;
 

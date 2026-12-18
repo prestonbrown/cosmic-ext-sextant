@@ -5,8 +5,6 @@
 //! `file://` URI, a cached PNG is valid only while its `Thumb::MTime` equals the file's
 //! mtime, and a failed attempt is recorded under `fail/<app>/` until the mtime changes.
 //! Everything environmental (cache dir, data dirs, PATH, timeout) lives in [`Config`].
-//! The module is not wired into the UI yet.
-#![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::fs::{self, File};

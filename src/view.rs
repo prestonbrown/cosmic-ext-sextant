@@ -571,6 +571,7 @@ pub fn pane<'a>(
     pal: Palette,
     item: Option<&'a Item>,
     preview: Option<&'a Preview>,
+    preview_key: Option<&'a str>,
 ) -> Element<'a, Message> {
     let content: Element<'a, Message> = match (item, preview) {
         (Some(item), Some(preview)) if item.kind == Kind::Answer => {
@@ -578,7 +579,7 @@ pub fn pane<'a>(
             let query = item.key.strip_prefix("answer:").unwrap_or_default();
             answer_pane(pal, item, preview, query)
         }
-        (Some(item), Some(preview)) => item_pane(pal, item, preview),
+        (Some(item), Some(preview)) => item_pane(pal, item, preview, preview_key),
         _ => widget::Space::new().into(),
     };
     widget::container(content)
@@ -607,7 +608,12 @@ fn pane_text<'a>(text: impl Into<String>, color: Color) -> widget::Text<'a, Them
 /// An app, file, window or any other row: icon, title, a line about it,
 /// then any body text, the keys and facts. A clipboard entry leaves out the
 /// icon, which says nothing its text doesn't, to make room for the text.
-fn item_pane<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<'a, Message> {
+fn item_pane<'a>(
+    pal: Palette,
+    item: &'a Item,
+    preview: &'a Preview,
+    preview_key: Option<&'a str>,
+) -> Element<'a, Message> {
     let (title, description) = match layout::short_web(&item.title) {
         Some((name, quoted)) if matches!(item.kind, Kind::Web | Kind::Ask) => {
             (name, Some(quoted.to_string()))
@@ -624,8 +630,27 @@ fn item_pane<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<
             Some(h) => widget::icon(h.clone()).size(size).into(),
             None => widget::Space::new().width(size).height(size).into(),
         };
+        let picture: Element<'a, Message> = if crate::providers::paths::is_file_row(item) {
+            // Icon and thumbnail share one box, so the thumbnail arriving moves nothing.
+            let boxed = layout::PANE_THUMB_SIZE;
+            let content: Element<'a, Message> = match &preview.thumbnail {
+                Some(h) => widget::image(h.clone())
+                    .width(Length::Fixed(boxed as f32))
+                    .height(Length::Fixed(boxed as f32))
+                    .content_fit(cosmic::iced::ContentFit::Contain)
+                    .into(),
+                None => icon,
+            };
+            widget::container(content)
+                .width(Length::Fixed(boxed as f32))
+                .height(Length::Fixed(boxed as f32))
+                .align_y(cosmic::iced::alignment::Vertical::Center)
+                .into()
+        } else {
+            icon
+        };
         column = column
-            .push(icon)
+            .push(picture)
             .push(widget::Space::new().height(layout::PANE_ICON_GAP));
     }
     column = column.push(one_line(
@@ -642,7 +667,9 @@ fn item_pane<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<
             pal.muted,
         ));
     }
-    column.push(pane_rest(pal, item, preview)).into()
+    column
+        .push(pane_rest(pal, item, preview, preview_key))
+        .into()
 }
 
 /// An answer: the question's left side, the value large, related values, Copy.
@@ -661,12 +688,17 @@ fn answer_pane<'a>(
                 .font(cosmic::font::semibold()),
         ))
         .push(pane_text(answer_note(item, query), pal.muted))
-        .push(pane_rest(pal, item, preview))
+        .push(pane_rest(pal, item, preview, None))
         .into()
 }
 
 /// Below a pane's heading: body lines, the keys, then facts.
-fn pane_rest<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<'a, Message> {
+fn pane_rest<'a>(
+    pal: Palette,
+    item: &'a Item,
+    preview: &'a Preview,
+    preview_key: Option<&str>,
+) -> Element<'a, Message> {
     let mut column = widget::Column::new().spacing(layout::PANE_LINE_GAP);
     let block_gap = || widget::Space::new().height(layout::PANE_BLOCK_GAP - layout::PANE_LINE_GAP);
     if !preview.body.is_empty() {
@@ -675,7 +707,7 @@ fn pane_rest<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<
             column = column.push(pane_text(line.as_str(), pal.muted));
         }
     }
-    let actions = layout::pane_actions(item, preview.enter);
+    let actions = layout::pane_actions(item, preview.enter, preview_key);
     if !actions.is_empty() {
         column = column.push(block_gap());
     }
@@ -683,7 +715,7 @@ fn pane_rest<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<
         column = column.push(
             widget::Row::new()
                 .push(pane_text(a.label, pal.text).width(Length::Fill))
-                .push(pane_text(a.keys, pal.faint)),
+                .push(pane_text(a.keys.clone(), pal.faint)),
         );
     }
     if !preview.facts.is_empty() {

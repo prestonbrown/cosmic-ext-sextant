@@ -41,8 +41,13 @@ pub enum Message {
     /// Ctrl-Enter: a file's folder, a contact's address copied; any other row
     /// activates as with Enter.
     Reveal,
-    /// Ctrl-Y: preview the selected file.
+    /// The preview key: preview the selected file.
     Preview,
+    /// A chord with Ctrl, Alt or Super held that no fixed binding took; the
+    /// preview key may be one.
+    Chord(Key, keyboard::Modifiers),
+    /// A thumbnail for the file at this path, or none was found.
+    Thumbnail(std::path::PathBuf, Option<cosmic::widget::image::Handle>),
     /// Rows that arrived late for search number `.0` (files, a slow answer);
     /// None when a newer search superseded it.
     LateResults(u64, Option<Vec<Item>>),
@@ -130,6 +135,19 @@ pub struct Sextant {
     /// The pane as last filled. It is filled after the frame that drew the list,
     /// so it may be for the previous selection for one frame.
     pane: crate::pane::PaneSlot,
+    /// Finds file thumbnails off the UI thread; `None` unless the previewer is installed
+    /// to make them.
+    thumbs: Option<crate::thumbnails::Thumbnails>,
+    /// The key that previews a file, when the previewer is installed. Read once at startup.
+    preview_key: Option<crate::previewer::PreviewKey>,
+    /// When the query last changed, and until when a character typed along with the
+    /// preview key is dropped (the field types Alt+Space as a space).
+    query_changed_at: std::time::Instant,
+    swallow_typed_until: Option<std::time::Instant>,
+    /// The file selected before the query last changed.
+    file_before_query: Option<String>,
+    /// The pane hint for `preview_key`.
+    preview_label: Option<String>,
     /// When the last query was applied, for the pane's trace line.
     applied_at: Option<std::time::Instant>,
     /// `SEXTANT_TRACE=1`: log each applied keystroke, for the speed gate. Off by
@@ -364,6 +382,9 @@ impl Application for Sextant {
             Frecency::load(Frecency::default_path()),
         );
         let anchor = window::Id::unique();
+        let previewer = crate::previewer::installed();
+        let preview_key = previewer.then(crate::previewer::preview_key);
+        let thumbs = start_thumbnails();
         let mut app = Sextant {
             core,
             anchor,
@@ -390,6 +411,12 @@ impl Application for Sextant {
             list_top: 0,
             surface_height: 0,
             pane: crate::pane::PaneSlot::default(),
+            query_changed_at: std::time::Instant::now(),
+            swallow_typed_until: None,
+            file_before_query: None,
+            preview_label: preview_key.as_ref().map(|k| k.label()),
+            preview_key,
+            thumbs,
             applied_at: None,
             trace,
             apps_read_at: std::time::SystemTime::now(),
@@ -485,8 +512,22 @@ impl Sextant {
             // The field reports some keys (Ctrl-Delete at the end of the text)
             // without a change; re-searching would move the selection.
             Message::Query(q) if q == self.query => Task::none(),
+            Message::Query(q)
+                if self
+                    .swallow_typed_until
+                    .is_some_and(|until| std::time::Instant::now() < until)
+                    && one_char_added(&self.query, &q) =>
+            {
+                Task::none()
+            }
             Message::Query(q) => {
                 let started = std::time::Instant::now();
+                self.query_changed_at = started;
+                self.file_before_query = self
+                    .results
+                    .get(self.selected)
+                    .filter(|i| crate::providers::paths::is_file_row(i))
+                    .map(|i| i.key.clone());
                 self.recall = None;
                 self.query = q;
                 self.stop_ai();
@@ -583,11 +624,40 @@ impl Sextant {
                 Task::none()
             }
             Message::LateResults(..) => Task::none(),
+            Message::Chord(key, modifiers) => {
+                let is_preview_key = self
+                    .preview_key
+                    .as_ref()
+                    .is_some_and(|k| k.matches(&key, modifiers));
+                if is_preview_key {
+                    let now = std::time::Instant::now();
+                    self.swallow_typed_until = Some(now + TYPED_WITH_CHORD);
+                    // The field may have typed the chord's character already; that
+                    // re-searched and dropped the file row, so the file is the one
+                    // selected before it.
+                    let typed = one_char_dropped(&self.query)
+                        .filter(|_| now.duration_since(self.query_changed_at) < TYPED_WITH_CHORD)
+                        .map(str::to_string);
+                    let Some(trimmed) = typed else {
+                        return self.update(Message::Preview);
+                    };
+                    let show = self.file_before_query.take().map(preview_task);
+                    let untyped = self.update(Message::Query(trimmed));
+                    return Task::batch(show.into_iter().chain([untyped]));
+                }
+                Task::none()
+            }
+            Message::Thumbnail(path, Some(handle)) => {
+                self.pane.accept_thumbnail(&path.to_string_lossy(), handle);
+                Task::none()
+            }
+            Message::Thumbnail(..) => Task::none(),
             Message::Reveal | Message::Preview => {
                 let Some(item) = self
                     .results
                     .get(self.selected)
                     .filter(|i| crate::providers::paths::is_file_row(i))
+                    .filter(|_| self.preview_key.is_some() || !matches!(message, Message::Preview))
                 else {
                     if !matches!(message, Message::Reveal) {
                         return Task::none();
@@ -603,17 +673,13 @@ impl Sextant {
                     let act = run(outcome);
                     return Task::batch([act, self.hide()]);
                 };
-                let outcome = if matches!(message, Message::Reveal) {
-                    crate::providers::files::reveal(item)
-                } else {
-                    crate::providers::files::preview(item)
-                };
                 if matches!(message, Message::Reveal) {
+                    let outcome = crate::providers::files::reveal(item);
                     self.history.push(&self.query);
                     let act = run(outcome);
                     return Task::batch([act, self.hide()]);
                 }
-                run(outcome)
+                preview_task(item.key.clone())
             }
             Message::Done => Task::none(),
             Message::Loaded(Loaded(slot)) => {
@@ -659,6 +725,9 @@ impl Sextant {
         if self.surface.is_some() {
             subs.push(event::listen_with(key_message));
         }
+        if self.thumbs.is_some() {
+            subs.push(thumbnail_results());
+        }
         if self.pending_show.is_some() || self.pane_stale() {
             subs.push(window::frames().map(|(id, _)| Message::Frame(id)));
         }
@@ -691,6 +760,16 @@ impl Sextant {
             log(&format!(
                 "pane filled {ms:.2} ms after the query was applied"
             ));
+        }
+        if let Some(thumbs) = self
+            .thumbs
+            .as_ref()
+            .filter(|_| crate::providers::paths::is_file_row(item))
+        {
+            thumbs.request(
+                std::path::PathBuf::from(&item.key),
+                crate::thumbnails::ThumbSize::Large,
+            );
         }
         let more: Option<PaneJob> = if crate::providers::paths::is_file_row(item) {
             let path = std::path::PathBuf::from(&item.key);
@@ -811,7 +890,12 @@ impl Sextant {
             // may be a row no longer listed, until the frame after the list
             // draws fills it for the selected row.
             let shown = self.pane.shown();
-            let pane = view::pane(pal, shown.map(|(i, _)| i), shown.map(|(_, p)| p));
+            let pane = view::pane(
+                pal,
+                shown.map(|(i, _)| i),
+                shown.map(|(_, p)| p),
+                self.preview_label.as_deref(),
+            );
             body = body
                 .push(view::separator(pal))
                 .push(view::split(pal, rows, pane));
@@ -836,7 +920,6 @@ fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Opt
         Key::Named(Named::PageDown) => Some(Message::Page(1)),
         Key::Named(Named::PageUp) => Some(Message::Page(-1)),
         Key::Character(c) if modifiers.control() && c == "n" => Some(Message::Move(1)),
-        Key::Character(c) if modifiers.control() && c == "y" => Some(Message::Preview),
         Key::Named(Named::Enter) if modifiers.control() => Some(Message::Reveal),
         Key::Named(Named::Enter) => Some(Message::Activate),
         Key::Character(c) if modifiers.control() && c.eq_ignore_ascii_case("d") => {
@@ -852,8 +935,82 @@ fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Opt
             Some(Message::SetMode(Mode::BROWSE[n - 1]))
         }
         Key::Character(c) if modifiers.control() && c == "p" => Some(Message::Move(-1)),
+        _ if modifiers.alt() || modifiers.control() || modifiers.logo() => {
+            Some(Message::Chord(key.clone(), modifiers))
+        }
         _ => None,
     }
+}
+
+/// How long after the preview key a character the field typed for it is dropped.
+const TYPED_WITH_CHORD: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Shows the file at `path` in the previewer, off the UI thread.
+fn preview_task(path: String) -> Task<Message> {
+    cosmic::task::future(async move {
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::previewer::show(std::path::Path::new(&path))
+        })
+        .await;
+        Message::Done
+    })
+}
+
+/// Whether `new` is `old` with exactly one character added at the end.
+fn one_char_added(old: &str, new: &str) -> bool {
+    new.strip_prefix(old)
+        .is_some_and(|rest| rest.chars().count() == 1)
+}
+
+/// `query` without its last character, when that is a space: the one Alt+Space types.
+fn one_char_dropped(query: &str) -> Option<&str> {
+    query.strip_suffix(' ')
+}
+
+/// Thumbnail results, decoded on the thumbnail worker and waiting for the subscription.
+/// A thumbnail result: the file, and its decoded picture when there is one.
+type ThumbResult = (std::path::PathBuf, Option<cosmic::widget::image::Handle>);
+
+static THUMBNAILS: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<ThumbResult>>> =
+    std::sync::Mutex::new(None);
+
+/// Starts the thumbnail worker when the previewer is installed. Results are decoded on the
+/// worker (once per unchanged file) and handed to [`thumbnail_results`].
+fn start_thumbnails() -> Option<crate::thumbnails::Thumbnails> {
+    if !crate::previewer::installed() {
+        return None;
+    }
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    *THUMBNAILS.lock().ok()? = Some(rx);
+    let cache = std::sync::Mutex::new(crate::thumb_image::ThumbCache::default());
+    Some(crate::thumbnails::Thumbnails::new(
+        crate::thumbnails::Config::from_system(),
+        move |result| {
+            let handle = result
+                .thumbnail
+                .and_then(|png| cache.lock().ok()?.handle(&png));
+            let _ = tx.send((result.path, handle));
+        },
+    ))
+}
+
+/// Delivers thumbnail results to the app as messages.
+fn thumbnail_results() -> Subscription<Message> {
+    use cosmic::iced::futures::SinkExt;
+    use cosmic::iced::futures::channel::mpsc::Sender;
+    struct Results;
+    Subscription::run_with(std::any::TypeId::of::<Results>(), |_| {
+        cosmic::iced::stream::channel(8, |mut output: Sender<Message>| async move {
+            let Some(mut rx) = THUMBNAILS.lock().ok().and_then(|mut r| r.take()) else {
+                return;
+            };
+            while let Some((path, handle)) = rx.recv().await {
+                if output.send(Message::Thumbnail(path, handle)).await.is_err() {
+                    return;
+                }
+            }
+        })
+    })
 }
 
 /// Serves the control socket for the service's lifetime.
@@ -1062,8 +1219,37 @@ mod tests {
             press(ch("p"), Modifiers::CTRL),
             Some(Message::Move(-1))
         ));
-        assert!(press(Key::Named(Named::Delete), Modifiers::CTRL).is_none());
-        assert!(press(ch("p"), Modifiers::ALT).is_none());
+        // Chords without a fixed meaning are offered to the preview key; plain
+        // typing is not.
+        assert!(matches!(
+            press(Key::Named(Named::Delete), Modifiers::CTRL),
+            Some(Message::Chord(..))
+        ));
+        assert!(matches!(
+            press(ch("p"), Modifiers::ALT),
+            Some(Message::Chord(..))
+        ));
+        assert!(press(ch("p"), Modifiers::empty()).is_none());
+        assert!(press(ch("p"), Modifiers::SHIFT).is_none());
+    }
+
+    #[test]
+    fn the_character_typed_with_the_preview_key_is_recognized() {
+        assert!(one_char_added("report", "report "));
+        assert!(one_char_added("", "p"));
+        assert!(!one_char_added("report", "report  "));
+        assert!(!one_char_added("report", "report"));
+        assert!(!one_char_added("report", "repor"));
+        assert_eq!(one_char_dropped("report "), Some("report"));
+        assert_eq!(one_char_dropped("report"), None);
+    }
+
+    #[test]
+    fn alt_space_reaches_the_preview_key_check() {
+        assert!(matches!(
+            press(Key::Character(" ".into()), Modifiers::ALT),
+            Some(Message::Chord(Key::Character(_), m)) if m == Modifiers::ALT
+        ));
     }
 
     fn row(kind: Kind) -> Item {

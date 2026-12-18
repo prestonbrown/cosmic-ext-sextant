@@ -79,6 +79,8 @@ pub enum Outcome {
 pub struct Preview {
     /// A larger icon than the row's, when the provider can look one up.
     pub icon: Option<icon::Handle>,
+    /// A picture of the file itself, once a thumbnail is found; shown in place of the icon.
+    pub thumbnail: Option<cosmic::widget::image::Handle>,
     /// The pane's title, when it differs from the row's.
     pub title: Option<String>,
     /// One line under the title.

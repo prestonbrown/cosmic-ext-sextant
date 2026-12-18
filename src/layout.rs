@@ -64,6 +64,9 @@ pub const PANE_PAD_TOP: u16 = 22;
 pub const PANE_PAD_X: u16 = 20;
 pub const PANE_PAD_BOTTOM: u16 = 16;
 pub const PANE_ICON_SIZE: u16 = 64;
+/// The square a file's thumbnail or icon sits in; fixed so a thumbnail that arrives late
+/// moves nothing.
+pub const PANE_THUMB_SIZE: u16 = 96;
 pub const PANE_TITLE_SIZE: f32 = 19.0;
 pub const PANE_TEXT_SIZE: f32 = 13.0;
 /// Space after the icon, and between the title block, actions and facts.
@@ -294,24 +297,34 @@ pub fn pane_width(inner: u32) -> u32 {
 }
 
 /// One line of the pane's action list: what a key does with the selected row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneAction {
     pub label: &'static str,
-    pub keys: &'static str,
+    pub keys: String,
 }
 
 /// The keys that do something with `item`, as app.rs handles them. `enter`
 /// names Enter's action when the row's kind alone doesn't tell (a contact with
-/// an email address is written to; one without is copied).
-pub fn pane_actions(item: &Item, enter: Option<&'static str>) -> Vec<PaneAction> {
-    let act = |label, keys| PaneAction { label, keys };
+/// an email address is written to; one without is copied). `preview_key` is the key
+/// that previews a file, or `None` when the previewer is not installed.
+pub fn pane_actions(
+    item: &Item,
+    enter: Option<&'static str>,
+    preview_key: Option<&str>,
+) -> Vec<PaneAction> {
+    let act = |label, keys: &str| PaneAction {
+        label,
+        keys: keys.to_string(),
+    };
     let Some(primary) = enter.or_else(|| enter_hint(item)) else {
         return Vec::new();
     };
     let mut out = vec![act(primary, "↵")];
     if crate::providers::paths::is_file_row(item) {
         out.push(act("Open folder", "⌃↵"));
-        out.push(act("Quick look", "⌃Y"));
+        if let Some(key) = preview_key {
+            out.push(act("Preview", key));
+        }
     }
     match item.kind {
         Kind::Contact if primary != "Copy" => out.push(act("Copy", "⌃↵")),
@@ -805,9 +818,9 @@ mod tests {
     }
 
     fn actions(item: &Item, enter: Option<&'static str>) -> Vec<(&'static str, &'static str)> {
-        pane_actions(item, enter)
+        pane_actions(item, enter, Some("⌥Space"))
             .into_iter()
-            .map(|a| (a.label, a.keys))
+            .map(|a| (a.label, &*Box::leak(a.keys.into_boxed_str())))
             .collect()
     }
 
@@ -816,8 +829,15 @@ mod tests {
         assert_eq!(actions(&item(Kind::App, "Firefox"), None), [("Open", "↵")]);
         assert_eq!(
             actions(&item(Kind::File, "/home/p/a.pdf"), None),
-            [("Open", "↵"), ("Open folder", "⌃↵"), ("Quick look", "⌃Y")]
+            [("Open", "↵"), ("Open folder", "⌃↵"), ("Preview", "⌥Space")]
         );
+        // Without the previewer installed there is nothing to offer.
+        let file = item(Kind::File, "/home/p/a.pdf");
+        let keys: Vec<_> = pane_actions(&file, None, None)
+            .into_iter()
+            .map(|a| a.label)
+            .collect();
+        assert_eq!(keys, ["Open", "Open folder"]);
         assert_eq!(
             actions(&item(Kind::Clip, "clip:1"), None),
             [("Copy", "↵"), ("Pin or unpin", "⌃⇧P"), ("Delete", "⌃D")]
@@ -851,7 +871,7 @@ mod tests {
     fn a_hint_row_lists_no_keys() {
         let mut hint = item(Kind::Clip, "Super");
         hint.key = "hint:super".to_string();
-        assert!(pane_actions(&hint, None).is_empty());
+        assert!(pane_actions(&hint, None, Some("⌥Space")).is_empty());
     }
 
     #[test]

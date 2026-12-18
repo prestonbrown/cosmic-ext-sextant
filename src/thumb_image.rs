@@ -1,0 +1,111 @@
+//! Thumbnail PNGs decoded once into image handles for the preview pane.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use cosmic::widget::image::Handle;
+
+/// Decoded thumbnails kept; a 256 px one is about 256 KiB.
+const CAPACITY: usize = 24;
+
+/// The handle for a thumbnail PNG: decoded on first use and kept while the file is unchanged,
+/// so showing the same file again neither reads nor decodes it.
+#[derive(Default)]
+pub struct ThumbCache {
+    handles: HashMap<(PathBuf, SystemTime, u64), Handle>,
+}
+
+impl ThumbCache {
+    /// `None` when the file is missing or is not a PNG this can read.
+    pub fn handle(&mut self, png: &Path) -> Option<Handle> {
+        let meta = std::fs::metadata(png).ok()?;
+        let key = (png.to_path_buf(), meta.modified().ok()?, meta.len());
+        if let Some(h) = self.handles.get(&key) {
+            return Some(h.clone());
+        }
+        let (w, h, rgba) = decode_rgba(png)?;
+        let handle = Handle::from_rgba(w, h, rgba);
+        if self.handles.len() >= CAPACITY {
+            self.handles.clear();
+        }
+        self.handles.insert(key, handle.clone());
+        Some(handle)
+    }
+}
+
+/// Width, height and RGBA bytes of a PNG of any color type or depth.
+fn decode_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).ok()?));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    buf.truncate(info.buffer_size());
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => buf
+            .chunks_exact(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf
+            .chunks_exact(2)
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
+        png::ColorType::Indexed => return None,
+    };
+    Some((info.width, info.height, rgba))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn write_png(path: &Path, w: u32, h: u32, color: png::ColorType, data: &[u8]) {
+        let mut enc = png::Encoder::new(std::fs::File::create(path).unwrap(), w, h);
+        enc.set_color(color);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(data).unwrap();
+    }
+
+    #[test]
+    fn rgb_and_gray_pixels_come_out_as_opaque_rgba() {
+        let dir = TempDir::new().unwrap();
+        let rgb = dir.path().join("rgb.png");
+        write_png(&rgb, 2, 1, png::ColorType::Rgb, &[10, 20, 30, 40, 50, 60]);
+        assert_eq!(
+            decode_rgba(&rgb),
+            Some((2, 1, vec![10, 20, 30, 255, 40, 50, 60, 255]))
+        );
+        let gray = dir.path().join("gray.png");
+        write_png(&gray, 1, 2, png::ColorType::GrayscaleAlpha, &[7, 100, 9, 0]);
+        assert_eq!(
+            decode_rgba(&gray),
+            Some((1, 2, vec![7, 7, 7, 100, 9, 9, 9, 0]))
+        );
+    }
+
+    #[test]
+    fn a_missing_or_broken_file_has_no_handle() {
+        let dir = TempDir::new().unwrap();
+        let mut cache = ThumbCache::default();
+        assert!(cache.handle(&dir.path().join("none.png")).is_none());
+        let junk = dir.path().join("junk.png");
+        std::fs::write(&junk, "not a png").unwrap();
+        assert!(cache.handle(&junk).is_none());
+    }
+
+    #[test]
+    fn an_unchanged_file_is_decoded_once_and_a_rewritten_one_again() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("t.png");
+        write_png(&path, 1, 1, png::ColorType::Rgba, &[1, 2, 3, 4]);
+        let mut cache = ThumbCache::default();
+        let first = cache.handle(&path).unwrap();
+        assert_eq!(cache.handle(&path).unwrap().id(), first.id());
+        write_png(&path, 2, 1, png::ColorType::Rgba, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_ne!(cache.handle(&path).unwrap().id(), first.id());
+    }
+}

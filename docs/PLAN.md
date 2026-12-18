@@ -90,8 +90,9 @@ Done except Tab scoping and quick keys.
 
 **M3: files.** Done: own in-memory index of home (gitignore-aware), plocate until the first
 scan ends, worker-thread search, the folder shown under each row, Ctrl-Enter opens the
-folder, Ctrl-Y previews in cosmic-ext-previewer (Shift-Space would type a space into the
-field), Ctrl-2 and `kind:file`. Left: mounted volumes, an on-disk index for instant start,
+folder, Alt-Space (or the key the previewer's quick preview is bound to) previews in
+cosmic-ext-previewer over D-Bus `ShowFile`, with the file's thumbnail in the pane (only when
+the previewer is installed), Ctrl-2 and `kind:file`. Left: mounted volumes, an on-disk index for instant start,
 recent files on the empty query, drag out.
 
 **M4: clipboard history.** Sextant's own: it watches the clipboard through data control and

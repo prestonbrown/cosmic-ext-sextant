@@ -303,11 +303,6 @@ pub fn metadata_facts(path: &Path, now_ms: i64) -> Vec<(String, String)> {
     facts
 }
 
-/// Ctrl-Y: a quick look in cosmic-ext-previewer.
-pub fn preview(item: &Item) -> Outcome {
-    Outcome::Spawn(vec!["cosmic-ext-previewer".into(), item.key.clone()])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

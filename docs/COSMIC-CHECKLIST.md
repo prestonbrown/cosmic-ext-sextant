@@ -19,7 +19,8 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
 - [ ] **Settings pages**: "bluetooth" → Bluetooth Settings opens Settings at that page.
 - [ ] **Files**: about 5 s after the service starts the log says `indexed N files and folders`.
       Type part of a document's name: it is listed with its folder; Enter opens it, Ctrl-Enter
-      opens its folder, Ctrl-Y previews it. Ctrl-2 shows only files.
+      opens its folder, Alt-Space previews it
+      (with cosmic-ext-previewer installed; the pane lists the key). Ctrl-2 shows only files.
 - [ ] **Web**: "gh libcosmic" → Search GitHub; Enter opens the browser at the results.
 - [ ] **History**: run a search, reopen, press Up: the last search comes back.
 - [ ] **Rapid Super**: tap the launcher key quickly many times; it never crashes or sticks.
@@ -53,3 +54,9 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
       Clear history empties the clipboard list but keeps pinned entries. The Super key switch
       matches "search super" (on after "Use Sextant for the Super Key"). The window follows
       COSMIC's theme and its dropdowns open with the mouse.
+- [ ] **Preview key**: with cosmic-ext-previewer's Alt+Space shortcut installed
+      (`cosmic-ext-previewer --install-shortcut`), select a file in Sextant and press Alt+Space:
+      does the compositor grab it before Sextant's surface sees it? Expected: the previewer
+      opens on that file and a second press closes it; Sextant stays open. If COSMIC takes
+      the key first, the follow-up is a previewer-side change. Then move the shortcut in
+      Settings and reopen Sextant: the pane hint shows the new key.
