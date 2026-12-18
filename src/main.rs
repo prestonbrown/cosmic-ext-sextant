@@ -108,7 +108,11 @@ fn log_to_file_unless_terminal() {
         return;
     }
     let path = ipc::socket_path().with_extension("log");
-    match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
         Ok(file) => unsafe {
             libc::dup2(file.as_raw_fd(), libc::STDOUT_FILENO);
             libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO);

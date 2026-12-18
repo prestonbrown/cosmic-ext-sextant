@@ -32,6 +32,8 @@ the Super Key**. **Give the Super Key Back to COSMIC Launcher** undoes it.
   answer, Enter again copies it. Needs the `claude`, `codex` or `gemini` command-line tool.
 - **Contacts and calendar**: names and meeting words, below apps. They come from Evolution
   Data Server, so add your account in GNOME Online Accounts (`gnome-online-accounts-gtk`).
+  On Google's sign-in page, allow every permission. If an account stops syncing, Sextant
+  shows "Contacts and calendar can't sync" when it opens; Enter opens Online Accounts.
 - **History**: Up on an empty field brings back earlier searches.
 
 ## Settings

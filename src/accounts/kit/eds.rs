@@ -87,6 +87,8 @@ pub fn classify_source(data: &str) -> Option<SourceKind> {
 #[derive(Default)]
 pub struct Fetched {
     pub contacts: Vec<Contact>,
+    /// From [`stuck_accounts`].
+    pub stuck: Vec<String>,
     /// Occurrences inside the window, recurring events already expanded.
     pub events: Vec<Event>,
 }
@@ -100,7 +102,15 @@ fn proxy<'a>(
     Proxy::new(conn, name, path, iface).map_err(|e| e.to_string())
 }
 
-fn sources(conn: &Connection) -> Result<Vec<(String, SourceKind)>, String> {
+/// One source as the registry lists it: its key file and connection status.
+pub struct RawSource {
+    pub uid: String,
+    pub data: String,
+    /// "connected", "awaiting-credentials", ... or empty for local sources.
+    pub status: String,
+}
+
+fn raw_sources(conn: &Connection) -> Result<Vec<RawSource>, String> {
     let om = proxy(
         conn,
         SOURCES_NAME,
@@ -123,12 +133,59 @@ fn sources(conn: &Connection) -> Result<Vec<(String, SourceKind)>, String> {
         let (Some(uid), Some(data)) = (text("UID"), text("Data")) else {
             continue;
         };
-        if let Some(kind) = classify_source(&data) {
-            out.push((uid, kind));
+        let status = text("ConnectionStatus").unwrap_or_default();
+        out.push(RawSource { uid, data, status });
+    }
+    out.sort_by(|a, b| a.uid.cmp(&b.uid));
+    Ok(out)
+}
+
+/// A value from a source's `[Data Source]` section.
+fn data_source_value<'a>(data: &'a str, key: &str) -> Option<&'a str> {
+    let mut in_section = false;
+    for line in data.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_section = line == "[Data Source]";
+        } else if in_section
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim() == key
+        {
+            return Some(v.trim());
         }
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
+    None
+}
+
+/// The accounts Evolution Data Server has stopped syncing until someone signs
+/// in again, named as the account shows them (its email, for Google). Without
+/// GNOME Shell nothing prompts for that, so the account stays silent and empty.
+pub fn stuck_accounts(sources: &[RawSource]) -> Vec<String> {
+    let by_uid: HashMap<&str, &RawSource> = sources.iter().map(|s| (s.uid.as_str(), s)).collect();
+    let mut out: Vec<String> = Vec::new();
+    for s in sources {
+        let enabled =
+            data_source_value(&s.data, "Enabled").is_none_or(|v| !v.eq_ignore_ascii_case("false"));
+        if !enabled || s.status != "awaiting-credentials" {
+            continue;
+        }
+        // Name the top of the chain: the account, not one of its calendars.
+        let mut top = s;
+        for _ in 0..8 {
+            match data_source_value(&top.data, "Parent").and_then(|p| by_uid.get(p)) {
+                Some(parent) => top = parent,
+                None => break,
+            }
+        }
+        let name = data_source_value(&top.data, "DisplayName")
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&top.uid)
+            .to_string();
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
 }
 
 fn open(
@@ -195,7 +252,18 @@ pub fn fetch(conn: &Connection, zone: Tz, now: DateTime<Utc>) -> Result<Fetched,
     let mut out = Fetched::default();
     let mut raw_events = Vec::new();
     let mut failed = 0;
-    for (uid, kind) in sources(conn)? {
+    let raw = raw_sources(conn)?;
+    out.stuck = stuck_accounts(&raw);
+    if !out.stuck.is_empty() {
+        log(&format!(
+            "accounts: {} account(s) wait for a new sign-in; Online Accounts can redo it",
+            out.stuck.len()
+        ));
+    }
+    let readable = raw
+        .iter()
+        .filter_map(|r| classify_source(&r.data).map(|kind| (r.uid.clone(), kind)));
+    for (uid, kind) in readable {
         match kind {
             SourceKind::AddressBook => match read_book(conn, &uid) {
                 Ok(mut c) => out.contacts.append(&mut c),
@@ -226,6 +294,8 @@ pub fn fetch(conn: &Connection, zone: Tz, now: DateTime<Utc>) -> Result<Fetched,
 pub struct Shared {
     pub contacts: Arc<Vec<Contact>>,
     pub events: Arc<Vec<Event>>,
+    /// Accounts that need signing in again, from [`stuck_accounts`].
+    pub stuck: Vec<String>,
     /// Bumped on every successful refresh; 0 until the first.
     pub version: u64,
 }
@@ -240,6 +310,15 @@ impl Handle {
     /// Asks for a refresh if the snapshot is stale. Returns at once.
     pub fn poke(&self) {
         let _ = self.tx.send(());
+    }
+
+    /// The accounts that need signing in again, as of the last refresh. Empty
+    /// while the refresh thread holds the lock.
+    pub fn stuck(&self) -> Vec<String> {
+        self.shared
+            .try_lock()
+            .map(|s| s.stuck.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -275,6 +354,7 @@ pub fn spawn(zone: fn() -> Tz) -> Handle {
                             let mut s = for_thread.lock().unwrap();
                             s.contacts = Arc::new(f.contacts);
                             s.events = Arc::new(f.events);
+                            s.stuck = f.stuck;
                             s.version += 1;
                         }
                         Some(Err(e)) => {
@@ -328,5 +408,55 @@ mod tests {
         assert_eq!(classify_source(ldap), None);
         assert_eq!(classify_source(weather), None);
         assert_eq!(classify_source(default_on), Some(SourceKind::Calendar));
+    }
+
+    fn src(uid: &str, data: &str, status: &str) -> RawSource {
+        RawSource {
+            uid: uid.into(),
+            data: data.into(),
+            status: status.into(),
+        }
+    }
+
+    const GOOGLE: &str = "[Data Source]\nDisplayName=me@example.com\nEnabled=true\nParent=\n\n[Collection]\nBackendName=google\nCalendarEnabled=true\n";
+
+    #[test]
+    fn an_account_waiting_for_credentials_is_named_by_its_collection() {
+        // The shape Evolution Data Server leaves when Google granted no calendar
+        // or contacts scope: the collection waits, with no calendars under it.
+        let stuck = stuck_accounts(&[
+            src("google", GOOGLE, "awaiting-credentials"),
+            src(
+                "local",
+                "[Data Source]\nDisplayName=Personal\n[Calendar]\nBackendName=local\n",
+                "",
+            ),
+        ]);
+        assert_eq!(stuck, ["me@example.com"]);
+    }
+
+    #[test]
+    fn a_connected_account_is_not_stuck() {
+        assert!(stuck_accounts(&[src("google", GOOGLE, "connected")]).is_empty());
+        assert!(stuck_accounts(&[src("google", GOOGLE, "")]).is_empty());
+    }
+
+    #[test]
+    fn a_waiting_calendar_names_its_account_once() {
+        let cal = |uid: &str| {
+            src(
+                uid,
+                "[Data Source]\nDisplayName=Work\nParent=google\n[Calendar]\nBackendName=caldav\n",
+                "awaiting-credentials",
+            )
+        };
+        let stuck = stuck_accounts(&[src("google", GOOGLE, "connected"), cal("a"), cal("b")]);
+        assert_eq!(stuck, ["me@example.com"]);
+    }
+
+    #[test]
+    fn a_disabled_account_is_left_alone() {
+        let off = GOOGLE.replace("Enabled=true", "Enabled=false");
+        assert!(stuck_accounts(&[src("google", &off, "awaiting-credentials")]).is_empty());
     }
 }

@@ -182,6 +182,9 @@ impl Provider for Contacts {
     }
 
     fn activate(&self, item: &Item) -> Outcome {
+        if item.key == super::SIGN_IN_KEY {
+            return super::sign_in_outcome();
+        }
         let Some(c) = self.find(item) else {
             return Outcome::Nothing;
         };
@@ -198,6 +201,16 @@ impl Provider for Contacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enter_on_the_sign_in_warning_opens_online_accounts() {
+        let row = crate::accounts::sign_in_row(&["me@example.com".to_string()]);
+        assert!(row.subtitle.as_deref().unwrap().contains("me@example.com"));
+        match Contacts::with_contacts(Vec::new()).activate(&row) {
+            Outcome::Spawn(argv) => assert_eq!(argv, ["gnome-online-accounts-gtk"]),
+            other => panic!("{other:?}"),
+        }
+    }
 
     fn contact(uid: &str, name: &str) -> Contact {
         Contact {

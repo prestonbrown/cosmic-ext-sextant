@@ -39,7 +39,8 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
       contact's name: the person appears below apps, with their email; Enter copies it. Type
       a word from an upcoming meeting: it appears with day, time and place. `kind:people`
       and `kind:event` narrow to each. `gmail <words>`, `drive <words>` and `cal <words>`
-      open those searches in the browser.
+      open those searches in the browser. While the account needs a new sign-in, opening Sextant shows
+      "Contacts and calendar can't sync" at the top; Enter opens Online Accounts.
 - [ ] **Ask AI**: "/ask what is a sextant" → Enter streams Claude's answer; Enter copies it.
 - [ ] **Settings**: search "sextant settings", Enter: a window titled Sextant Settings opens.
       With it open, switch Files off: a file name no longer lists. Set AI to Off: no Ask row.

@@ -140,6 +140,13 @@ impl Sextant {
         ) {
             self.results = vec![crate::providers::actions::super_offer()];
         }
+        let stuck = self.accounts.stuck();
+        if !stuck.is_empty()
+            && (self.engine.enabled(ProviderId::Contacts)
+                || self.engine.enabled(ProviderId::Calendar))
+        {
+            self.results.insert(0, crate::accounts::sign_in_row(&stuck));
+        }
         layer_surface::get_layer_surface(SctkLayerSurfaceSettings {
             id,
             layer: Layer::Overlay,
