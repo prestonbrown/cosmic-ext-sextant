@@ -310,6 +310,7 @@ impl Application for Sextant {
                 Box::new(windows),
                 Box::new(crate::providers::actions::Actions::new().with_clipboard(clip.clone())),
                 Box::new(crate::providers::web::Web::new()),
+                Box::new(crate::providers::paths::Paths::new()),
                 Box::new(files.clone()),
                 Box::new(ask),
                 Box::new(clipboard),
@@ -517,7 +518,7 @@ impl Application for Sextant {
                 let Some(item) = self
                     .results
                     .get(self.selected)
-                    .filter(|i| i.kind == Kind::File)
+                    .filter(|i| crate::providers::paths::is_file_row(i))
                 else {
                     if matches!(message, Message::Reveal) {
                         return self.update(Message::Activate);

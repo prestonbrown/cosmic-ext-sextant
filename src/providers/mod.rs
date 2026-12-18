@@ -7,6 +7,7 @@ pub mod actions;
 pub mod answers;
 pub mod apps;
 pub mod files;
+pub mod paths;
 pub mod web;
 pub mod windows;
 
@@ -19,6 +20,7 @@ pub enum ProviderId {
     Windows,
     Actions,
     Files,
+    Paths,
     Ai,
     Web,
     Clipboard,
@@ -33,6 +35,8 @@ pub enum Kind {
     Window,
     Action,
     File,
+    /// A pasted path or web address.
+    Path,
     Ask,
     Web,
     Clip,
