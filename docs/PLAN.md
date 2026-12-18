@@ -152,9 +152,25 @@ back to back. Show is unchanged; key p95 rises by about 7 ms:
 | 15–18 | 12.6 / 14.9 ms | 21.6 / 29.2 ms | n/a |
 
 The pane's content is not the cost: a build drawing an empty pane measured the same as
-the full one (20.7 ms at load 14), and so did one without the 340 px minimum height. The
-cause is still open (the split layout, or the wider 900 px surface); the pane is under
-budget but uses most of the margin.
+the full one (20.7 ms at load 14), and so did one without the 340 px minimum height.
+
+The cost was the panel's two full-size rounded fills (hairline and background). The
+renderer redraws only damaged regions, but tiny-skia rasterizes a filled shape over its
+whole area and masks the result, so every damaged region redrew about 900 × 535 px twice.
+A keystroke damages 10 to 30 regions (rows, the pane's icon and text, the divider, and the
+bottom edge when the height changes), and the wider panel made each pass 18 % larger.
+Drawing the panel from corner blocks, 1 px edges and full-width 48 px bands
+(`layout::panel_pieces`) keeps the look pixel for pixel and costs each region only the
+bands it touches. Back to back, A B C order:
+
+| Load | Base key p95 | Pane key p95 | Pane, banded panel, key p95 | Main-thread CPU, 52 keys (base / pane / banded) |
+|---|---|---|---|---|
+| 1–5 (instrumented) | 13–14 ms | 20–27 ms | 10–11 ms | medians 1044 / 921 / 641 ms |
+| 35–55 | 21.8–24.4 ms | 24.8–36.0 ms | 20.7–22.3 ms | 1152–1422 / 1317–1787 / 1078–1121 ms |
+| 49–60 | 20.0–28.9 ms | 25.9–30.0 ms | 21.6–22.0 ms | 918–1265 / 1513–1757 / 1114–1321 ms |
+
+In the instrumented runs, the slowest key frame's draw (p95) went from 16–18 ms to
+8.1–8.6 ms; drawing no panel fill at all gives 4.9–6.0 ms, the floor for this layout.
 
 ## Test cases (hand-written expected values)
 
