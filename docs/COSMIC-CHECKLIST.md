@@ -27,4 +27,10 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
       key open Sextant?". Enter, then press Super: Sextant opens. Search "super" → "Give the
       Super Key Back" restores COSMIC Launcher. Your other shortcut overrides (Ghostty, Faro)
       must be unchanged in `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions`.
+- [ ] **Clipboard history**: the first time the new service starts, it imports the clipboard
+      applet's history once (the log says how many entries). Copy a few things, then Ctrl-4:
+      newest first; Enter puts an older one back (paste it somewhere); Ctrl-Delete forgets one;
+      Alt-P pins. Copy a password from your password manager: it must not appear. When this
+      all works, the applet can be uninstalled (`flatpak uninstall
+      io.github.cosmic_utils.cosmic-ext-applet-clipboard-manager`).
 - [ ] **Ask AI**: "/ask what is a sextant" → Enter streams Claude's answer; Enter copies it.
