@@ -142,6 +142,38 @@ load is the likely cause, not proven. Run 4's single outliers came 5 s after ind
 finished. The key clock starts when the app dispatches the key, not when it arrives
 (review finding 6, open), so a stall before dispatch is not counted.
 
+Preview pane (branch `preview`, Dec 18), base 8cb72c1 against the pane build, run
+back to back. Show is unchanged; key p95 rises by about 7 ms:
+
+| Load | Base key p95 / max | Pane key p95 / max | Pane show p95 |
+|---|---|---|---|
+| 2.5 | 13.0 / 15.0 ms | 20.1 / 21.8 ms | 4.5 ms |
+| 2.0 | 13.5 / 14.3 ms | 20.9 / 28.3 ms | 4.0 ms |
+| 15–18 | 12.6 / 14.9 ms | 21.6 / 29.2 ms | n/a |
+
+The cost was the panel's two full-size rounded fills (hairline and background). The
+renderer redraws only damaged regions, but tiny-skia rasterizes a filled shape over its
+whole area and masks the result, so every damaged region redrew about 900 × 535 px twice.
+A keystroke damages 10 to 30 regions (rows, the pane's icon and text, the divider, and the
+bottom edge when the height changes), and the wider panel made each pass 18 % larger.
+Drawing the panel from corner blocks, 1 px edges and full-width 48 px bands
+(`layout::panel_pieces`) keeps the look pixel for pixel and costs each region only the
+bands it touches. Back to back, A B C order:
+
+| Load | Base key p95 | Pane key p95 | Pane, banded panel, key p95 | Main-thread CPU, 52 keys (base / pane / banded) |
+|---|---|---|---|---|
+| 1–5 (instrumented) | 13–14 ms | 20–27 ms | 10–11 ms | medians 1044 / 921 / 641 ms |
+| 35–55 | 21.8–24.4 ms | 24.8–36.0 ms | 20.7–22.3 ms | 1152–1422 / 1317–1787 / 1078–1121 ms |
+| 49–60 | 20.0–28.9 ms | 25.9–30.0 ms | 21.6–22.0 ms | 918–1265 / 1513–1757 / 1114–1321 ms |
+
+In the instrumented runs, the slowest key frame's draw (p95) went from 16–18 ms to
+8.1–8.6 ms; drawing no panel fill at all gives 4.9–6.0 ms, the floor for this layout.
+
+The merged branch (pane, review fixes and banded panel) against base, `tools/speed-gate.sh`
+back to back: key p95 12.3 ms (load 63) and 12.6 ms (load 40) against base 16.0 ms
+(load 51); show p95 6–7 ms. One run of each failed in a load burst (search itself took
+49 ms), so the gate still reads high load, not the change.
+
 ## Test cases (hand-written expected values)
 
 Calculator, through `providers::calc` (fend-core with fixed rates):

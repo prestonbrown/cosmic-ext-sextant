@@ -2,9 +2,11 @@
 //! Pure logic with no UI, so it builds and tests in seconds.
 
 mod calc;
+mod related;
 mod time;
 
 pub use calc::{Calculator, Eval, Rates};
+pub use related::connector;
 pub use time::time_answer;
 
 /// One quick answer: what Enter copies, plus an optional second line.

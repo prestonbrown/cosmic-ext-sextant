@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use cosmic::desktop::fde;
 use cosmic::widget::icon;
 
-use super::{Item, Kind, Outcome, Provider, ProviderId};
+use super::{Item, Kind, Outcome, Preview, Provider, ProviderId};
 use crate::fuzzy::{Fuzzy, Prepared};
 
 #[derive(Debug, Clone)]
@@ -132,6 +132,8 @@ fn source_label(app: &App) -> String {
 pub struct Apps {
     apps: Vec<App>,
     icons: Vec<Option<icon::Handle>>,
+    /// The preview pane's larger icons, built with the list's.
+    pane_icons: Vec<Option<icon::Handle>>,
     fuzzy: Fuzzy,
 }
 
@@ -141,9 +143,18 @@ impl Apps {
             .iter()
             .map(|a| a.icon.as_deref().map(icon_handle))
             .collect();
+        let pane_icons = apps
+            .iter()
+            .map(|a| {
+                a.icon
+                    .as_deref()
+                    .map(|name| sized_icon(name, crate::layout::PANE_ICON_SIZE))
+            })
+            .collect();
         Apps {
             apps,
             icons,
+            pane_icons,
             fuzzy: Fuzzy::default(),
         }
     }
@@ -184,10 +195,28 @@ fn folders_changed_since(folders: &[std::path::PathBuf], since: std::time::Syste
 }
 
 pub fn icon_handle(name: &str) -> icon::Handle {
+    sized_icon(name, 32)
+}
+
+fn sized_icon(name: &str, size: u16) -> icon::Handle {
     if name.starts_with('/') {
         icon::from_path(PathBuf::from(name))
     } else {
-        icon::from_name(name).size(32).handle()
+        icon::from_name(name).size(size).handle()
+    }
+}
+
+/// How an app was installed, from where its desktop entry lives.
+pub fn install_source(entry: &std::path::Path) -> &'static str {
+    let path = entry.to_string_lossy();
+    if path.contains("/flatpak/") {
+        "Flatpak"
+    } else if path.contains("/snapd/") {
+        "Snap"
+    } else if path.starts_with("/usr/") {
+        "System package"
+    } else {
+        "Installed locally"
     }
 }
 
@@ -228,6 +257,20 @@ impl Provider for Apps {
                 terminal: app.terminal,
             },
             None => Outcome::Nothing,
+        }
+    }
+
+    fn preview(&self, item: &Item) -> Preview {
+        let id = item.key.strip_prefix("app:").unwrap_or(&item.key);
+        let Some(i) = self.apps.iter().position(|a| a.id == id) else {
+            return Preview::default();
+        };
+        let app = &self.apps[i];
+        Preview {
+            icon: self.pane_icons[i].clone(),
+            description: app.comment.clone(),
+            facts: vec![("Source".to_string(), install_source(&app.path).to_string())],
+            ..Preview::default()
         }
     }
 }
@@ -295,6 +338,31 @@ mod tests {
 
     fn app(id: &str, body: &str) -> App {
         App::from_entry(&entry(id, body), &[], &["COSMIC".to_string()]).unwrap()
+    }
+
+    #[test]
+    fn the_source_follows_where_the_entry_lives() {
+        let src = |p: &str| install_source(std::path::Path::new(p));
+        assert_eq!(
+            src("/usr/share/applications/firefox.desktop"),
+            "System package"
+        );
+        assert_eq!(
+            src("/var/lib/flatpak/exports/share/applications/md.obsidian.Obsidian.desktop"),
+            "Flatpak"
+        );
+        assert_eq!(
+            src("/home/p/.local/share/flatpak/exports/share/applications/x.desktop"),
+            "Flatpak"
+        );
+        assert_eq!(
+            src("/var/lib/snapd/desktop/applications/firefox_firefox.desktop"),
+            "Snap"
+        );
+        assert_eq!(
+            src("/home/p/.local/share/applications/mine.desktop"),
+            "Installed locally"
+        );
     }
 
     #[test]
