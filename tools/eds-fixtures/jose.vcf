@@ -1,0 +1,8 @@
+BEGIN:VCARD
+VERSION:3.0
+UID:fx-jose
+FN:José Müller 李雷
+N:Müller;José;;;
+NICKNAME:Zé
+EMAIL:jose@exemplo.example
+END:VCARD

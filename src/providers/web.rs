@@ -27,6 +27,23 @@ const SHORTCUTS: &[(&str, &str, &str)] = &[
         "https://www.google.com/maps/search/{}",
     ),
     ("crates", "crates.io", "https://crates.io/search?q={}"),
+    // Google account searches that need no sign-in here: the browser carries
+    // the user's own session.
+    (
+        "gmail",
+        "Gmail",
+        "https://mail.google.com/mail/u/0/#search/{}",
+    ),
+    (
+        "drive",
+        "Google Drive",
+        "https://drive.google.com/drive/search?q={}",
+    ),
+    (
+        "cal",
+        "Google Calendar",
+        "https://calendar.google.com/calendar/u/0/r/search?q={}",
+    ),
 ];
 /// The engine for a query with no shortcut.
 const DEFAULT: (&str, &str) = ("Google", "https://www.google.com/search?q={}");
@@ -125,6 +142,29 @@ mod tests {
         assert_eq!(
             item.key,
             "https://www.youtube.com/results?search_query=lofi"
+        );
+    }
+
+    #[test]
+    fn google_account_shortcuts_open_the_web_apps_search() {
+        let key = |q: &str| Web::new().query(q).remove(0).key;
+        assert_eq!(
+            key("gmail invoice from ann"),
+            "https://mail.google.com/mail/u/0/#search/invoice+from+ann"
+        );
+        assert_eq!(
+            key("drive tax return 2026"),
+            "https://drive.google.com/drive/search?q=tax+return+2026"
+        );
+        assert_eq!(
+            key("cal dentist"),
+            "https://calendar.google.com/calendar/u/0/r/search?q=dentist"
+        );
+        let item = Web::new().query("gmail café & co").remove(0);
+        assert_eq!(item.title, "Search Gmail for “café & co”");
+        assert_eq!(
+            item.key,
+            "https://mail.google.com/mail/u/0/#search/caf%C3%A9+%26+co"
         );
     }
 

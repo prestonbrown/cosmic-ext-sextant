@@ -1,0 +1,7 @@
+BEGIN:VCARD
+VERSION:3.0
+UID:fx-smith
+FN:Smith\, Jo\; Esq
+N:Smith\, Jo\;;Esq;;;
+EMAIL:jo@lawfirm.example
+END:VCARD
