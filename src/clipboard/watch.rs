@@ -597,8 +597,14 @@ impl State {
             Cmd::Delete(id) => self.store.remove(id),
             Cmd::Clear { keep_pinned } => self.store.clear(keep_pinned),
             Cmd::Import(path) => {
+                if super::import::already_imported(self.store.dir()) {
+                    return true;
+                }
                 match super::import::import_applet(&mut self.store, &path, now_ms()) {
-                    Ok(n) => log(&format!("clipboard: imported {n} entries from the applet")),
+                    Ok(n) => {
+                        super::import::mark_imported(self.store.dir());
+                        log(&format!("clipboard: imported {n} entries from the applet"));
+                    }
                     Err(e) => log(&format!("clipboard: applet import failed: {e}")),
                 }
                 Ok(())

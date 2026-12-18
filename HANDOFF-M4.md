@@ -9,7 +9,7 @@ src/app.rs or src/engine.rs. Delete this file when wired.
 use crate::clipboard::Clipboard;            // implements providers::Provider
 
 let clip = Clipboard::start();               // spawns the "clipboard" thread; call once at service start
-clip.import_applet_once();                   // call right after start(): one-time import, runs on that thread
+clip.import_applet_once();                   // call right after start(): imports once ever, on that thread
 ```
 
 - `ProviderId::Clipboard`, `Kind::Clip` added to src/providers/mod.rs. No new `Outcome`:
@@ -87,9 +87,7 @@ clip.import_applet_once();                   // call right after start(): one-ti
 ## Risks
 
 - A read-only SQLite open of a WAL database needs the `-shm` file to be accessible (it is, same
-  user); if the applet is mid-write the import waits up to 5 s per lock and then errors, leaving
-  the marker unwritten so it retries next start. NOTE: `import_applet_once` currently has no
-  marker check in the provider; `Cmd::Import` runs whenever called and re-importing is harmless
-  (duplicates skipped) but wasted work. The marker helpers `already_imported`/`mark_imported`
-  exist in import.rs; wire them or call `import_applet_once` only on first run.
+  user); if the applet is mid-write the import waits up to 5 s per lock, then errors and is
+  retried at the next start. A finished import writes `applet-imported` in the store directory
+  and later `import_applet_once` calls do nothing.
 - Text read through `from_utf8_lossy` for the preview; the blob keeps the raw bytes.
