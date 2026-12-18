@@ -22,9 +22,9 @@ mod providers;
 mod settings;
 mod store;
 mod superkey;
-mod thumb_image;
 #[cfg(test)]
 mod test_util;
+mod thumb_image;
 mod thumbnails;
 mod view;
 
