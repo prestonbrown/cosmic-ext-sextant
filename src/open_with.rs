@@ -127,7 +127,7 @@ pub fn exec_for(exec: &str, path: &str) -> Option<String> {
             }
             match chars.next() {
                 Some('f' | 'F') => out.push_str(path),
-                Some('u' | 'U') => out.push_str(&crate::providers::paths::file_uri(path)),
+                Some('u' | 'U') => out.push_str(&crate::thumbnails::file_uri(Path::new(path))),
                 Some('%') => out.push('%'),
                 _ => {}
             }

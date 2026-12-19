@@ -2,6 +2,7 @@
 //! headers, rows and the preview pane beside them. Sizes come from [`crate::layout`], so
 //! the surface can be sized to the content before it is drawn.
 
+use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use cosmic::iced::advanced::text::{Ellipsize, EllipsizeHeightLimit, Wrapping};
@@ -13,8 +14,9 @@ use cosmic::{Element, Theme};
 
 use crate::app::Message;
 use crate::engine::Mode;
-use crate::layout::{self, Entry};
+use crate::layout::{self, Entry, RowKey};
 use crate::providers::{Item, Kind, Preview};
+use crate::thumb_image::Thumb;
 
 /// Alpha of the accent behind the selected row.
 const ACCENT_SOFT_ALPHA: f32 = 0.16;
@@ -552,7 +554,13 @@ pub fn open_with_line<'a>(pal: Palette, file: &str, found: bool) -> Element<'a, 
             widget::text::caption(text).class(text_color(pal.muted)),
         ))
         .push(widget::Space::new().width(Length::Fill))
-        .push(widget::text::caption("Escape goes back").class(text_color(pal.faint)));
+        .push(text_button(
+            pal.faint,
+            pal.accent,
+            widget::text::caption("Escape goes back").into(),
+            Length::Shrink,
+            Message::Escape,
+        ));
     widget::container(line)
         .padding([layout::CHIP_PAD_Y, layout::CHIPS_PAD_X])
         .width(Length::Fill)
@@ -560,6 +568,9 @@ pub fn open_with_line<'a>(pal: Palette, file: &str, found: bool) -> Element<'a, 
         .align_y(Alignment::Start)
         .into()
 }
+
+/// Thumbnails found so far by path; `None` for a file that has none.
+pub type Thumbs = HashMap<String, Option<Thumb>>;
 
 /// The list area: lines `top..` of `entries`, as many as fit in `height`.
 #[allow(clippy::too_many_arguments)]
@@ -571,6 +582,7 @@ pub fn list<'a>(
     height: u32,
     selected: usize,
     query: &'a str,
+    thumbs: &'a Thumbs,
 ) -> Element<'a, Message> {
     let mut column = widget::Column::new();
     let mut used = 0;
@@ -583,25 +595,31 @@ pub fn list<'a>(
         used += line;
         column = column.push(match *entry {
             Entry::Header(section) => header(pal, section.label()),
-            Entry::Row(i) => row(pal, &results[i], query, i == selected),
+            Entry::Row(i) => {
+                let item = &results[i];
+                let thumb = thumbs.get(&item.key).and_then(Option::as_ref);
+                widget::mouse_area(row(pal, item, query, i == selected, thumb))
+                    .on_press(Message::Select(i))
+                    .on_double_press(Message::Activate)
+                    .into()
+            }
         });
     }
-    widget::container(
-        widget::container(column)
-            .width(Length::Fill)
-            .height(Length::Fixed(height as f32))
-            .clip(true),
-    )
-    .padding(Padding {
-        top: layout::LIST_PAD_TOP as f32,
-        bottom: layout::LIST_PAD_BOTTOM as f32,
-        left: layout::LIST_PAD_X as f32,
-        right: layout::LIST_PAD_X as f32,
-    })
-    .width(Length::Fixed(
-        layout::list_width(layout::inner_width()) as f32
-    ))
-    .into()
+    let rows = widget::container(column)
+        .width(Length::Fill)
+        .height(Length::Fixed(height as f32))
+        .clip(true);
+    widget::container(rows)
+        .padding(Padding {
+            top: layout::LIST_PAD_TOP as f32,
+            bottom: layout::LIST_PAD_BOTTOM as f32,
+            left: layout::LIST_PAD_X as f32,
+            right: layout::LIST_PAD_X as f32,
+        })
+        .width(Length::Fixed(
+            layout::list_width(layout::inner_width()) as f32
+        ))
+        .into()
 }
 
 /// The area under the separator: the list, a divider, and the pane.
@@ -640,12 +658,23 @@ fn header<'a>(pal: Palette, label: &str) -> Element<'a, Message> {
     .into()
 }
 
-fn row<'a>(pal: Palette, item: &'a Item, query: &str, selected: bool) -> Element<'a, Message> {
+fn row<'a>(
+    pal: Palette,
+    item: &'a Item,
+    query: &str,
+    selected: bool,
+    thumb: Option<&Thumb>,
+) -> Element<'a, Message> {
     let small = matches!(item.kind, Kind::Web | Kind::Ask);
     let size = if small { SMALL_ICON_SIZE } else { ICON_SIZE };
-    let icon: Element<'a, Message> = match &item.icon {
-        Some(h) => widget::icon(h.clone()).size(size).into(),
-        None => widget::Space::new().width(size).height(size).into(),
+    let icon: Element<'a, Message> = match (thumb, &item.icon) {
+        (Some(t), _) => widget::image(t.row.clone())
+            .width(Length::Fixed(size as f32))
+            .height(Length::Fixed(size as f32))
+            .content_fit(cosmic::iced::ContentFit::Contain)
+            .into(),
+        (None, Some(h)) => widget::icon(h.clone()).size(size).into(),
+        (None, None) => widget::Space::new().width(size).height(size).into(),
     };
     let (title, subtitle) = match layout::short_web(&item.title).filter(|_| small) {
         Some((name, quoted)) => (name, Some(layout::web_subtitle(item.kind, quoted))),
@@ -768,6 +797,33 @@ pub fn pane<'a>(
         .into()
 }
 
+/// Text that does something when clicked, in the accent color under the pointer.
+/// Text with no color of its own takes the button's.
+fn text_button<'a>(
+    color: Color,
+    hovered: Color,
+    content: Element<'a, Message>,
+    width: Length,
+    message: Message,
+) -> Element<'a, Message> {
+    let style = |color: Color| {
+        let mut s = widget::button::Style::new();
+        s.text_color = Some(color);
+        s
+    };
+    widget::button::custom(content)
+        .width(width)
+        .padding(0)
+        .class(cosmic::theme::Button::Custom {
+            active: Box::new(move |_, _| style(color)),
+            disabled: Box::new(move |_| style(color)),
+            hovered: Box::new(move |_, _| style(hovered)),
+            pressed: Box::new(move |_, _| style(hovered)),
+        })
+        .on_press(message)
+        .into()
+}
+
 fn pane_text<'a>(text: impl Into<String>, color: Color) -> widget::Text<'a, Theme> {
     one_line(
         widget::text(text.into())
@@ -886,11 +942,23 @@ fn pane_rest<'a>(
         column = column.push(block_gap());
     }
     for a in actions {
-        column = column.push(
-            widget::Row::new()
-                .push(pane_text(a.label, pal.text).width(Length::Fill))
-                .push(pane_text(a.keys.clone(), pal.faint)),
-        );
+        let line = widget::Row::new()
+            .push(one_line(widget::text(a.label).size(layout::PANE_TEXT_SIZE)).width(Length::Fill))
+            .push(pane_text(a.keys, pal.faint));
+        column = column.push(text_button(
+            pal.text,
+            pal.accent,
+            line.into(),
+            Length::Fill,
+            match a.does {
+                RowKey::Activate => Message::Activate,
+                RowKey::Reveal => Message::Reveal,
+                RowKey::OpenWith => Message::OpenWith,
+                RowKey::Preview => Message::Preview,
+                RowKey::Pin => Message::ClipPin,
+                RowKey::Delete => Message::ClipDelete,
+            },
+        ));
     }
     if !preview.facts.is_empty() {
         column = column.push(block_gap());

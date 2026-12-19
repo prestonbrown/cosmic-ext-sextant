@@ -1,4 +1,4 @@
-//! Thumbnail PNGs decoded once into image handles for the preview pane.
+//! Thumbnail PNGs decoded once into image handles for the preview pane and the result rows.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -6,31 +6,53 @@ use std::time::SystemTime;
 
 use cosmic::widget::image::Handle;
 
-/// Decoded thumbnails kept; a 256 px one is about 256 KiB.
-const CAPACITY: usize = 24;
+use crate::thumbnails::{Rgba, fit_within};
 
-/// The handle for a thumbnail PNG: decoded on first use and kept while the file is unchanged,
+/// Decoded thumbnails kept; a 256 px one is about 256 KiB.
+const CAPACITY: usize = 64;
+/// The longer side of a row's picture: the row's 32 px icon at scale 2.
+const ROW_PIXELS: u32 = 64;
+
+/// One file's thumbnail at both sizes it is drawn. The small one keeps a row cheap to redraw.
+#[derive(Debug, Clone)]
+pub struct Thumb {
+    pub pane: Handle,
+    pub row: Handle,
+}
+
+/// The handles for a thumbnail PNG: decoded on first use and kept while the file is unchanged,
 /// so showing the same file again neither reads nor decodes it.
 #[derive(Default)]
 pub struct ThumbCache {
-    handles: HashMap<(PathBuf, SystemTime, u64), Handle>,
+    handles: HashMap<(PathBuf, SystemTime, u64), Thumb>,
 }
 
 impl ThumbCache {
     /// `None` when the file is missing or is not a PNG this can read.
-    pub fn handle(&mut self, png: &Path) -> Option<Handle> {
+    pub fn thumb(&mut self, png: &Path) -> Option<Thumb> {
         let meta = std::fs::metadata(png).ok()?;
         let key = (png.to_path_buf(), meta.modified().ok()?, meta.len());
         if let Some(h) = self.handles.get(&key) {
             return Some(h.clone());
         }
         let (w, h, rgba) = decode_rgba(png)?;
-        let handle = Handle::from_rgba(w, h, rgba);
+        let small = fit_within(
+            Rgba {
+                w,
+                h,
+                px: rgba.clone(),
+            },
+            ROW_PIXELS,
+        );
+        let thumb = Thumb {
+            pane: Handle::from_rgba(w, h, rgba),
+            row: Handle::from_rgba(small.w, small.h, small.px),
+        };
         if self.handles.len() >= CAPACITY {
             self.handles.clear();
         }
-        self.handles.insert(key, handle.clone());
-        Some(handle)
+        self.handles.insert(key, thumb.clone());
+        Some(thumb)
     }
 }
 
@@ -91,10 +113,10 @@ mod tests {
     fn a_missing_or_broken_file_has_no_handle() {
         let dir = TempDir::new().unwrap();
         let mut cache = ThumbCache::default();
-        assert!(cache.handle(&dir.path().join("none.png")).is_none());
+        assert!(cache.thumb(&dir.path().join("none.png")).is_none());
         let junk = dir.path().join("junk.png");
         std::fs::write(&junk, "not a png").unwrap();
-        assert!(cache.handle(&junk).is_none());
+        assert!(cache.thumb(&junk).is_none());
     }
 
     #[test]
@@ -103,9 +125,9 @@ mod tests {
         let path = dir.path().join("t.png");
         write_png(&path, 1, 1, png::ColorType::Rgba, &[1, 2, 3, 4]);
         let mut cache = ThumbCache::default();
-        let first = cache.handle(&path).unwrap();
-        assert_eq!(cache.handle(&path).unwrap().id(), first.id());
+        let first = cache.thumb(&path).unwrap().pane;
+        assert_eq!(cache.thumb(&path).unwrap().pane.id(), first.id());
         write_png(&path, 2, 1, png::ColorType::Rgba, &[1, 2, 3, 4, 5, 6, 7, 8]);
-        assert_ne!(cache.handle(&path).unwrap().id(), first.id());
+        assert_ne!(cache.thumb(&path).unwrap().pane.id(), first.id());
     }
 }

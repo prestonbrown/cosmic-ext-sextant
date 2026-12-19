@@ -157,19 +157,6 @@ impl Paths {
     }
 }
 
-/// The `file://` address of an absolute path.
-pub fn file_uri(path: &str) -> String {
-    let mut uri = String::from("file://");
-    for &b in path.as_bytes() {
-        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
-            uri.push(b as char);
-        } else {
-            uri.push_str(&format!("%{b:02X}"));
-        }
-    }
-    uri
-}
-
 /// Whether the file keys (reveal, open with, preview) apply to the row: files
 /// and paths, not web addresses.
 pub fn is_file_row(item: &Item) -> bool {
@@ -198,15 +185,6 @@ mod tests {
     use super::*;
 
     const HOME: &str = "/home/p";
-
-    #[test]
-    fn a_path_becomes_an_address_with_its_odd_bytes_escaped() {
-        assert_eq!(file_uri("/a/b-c_1.txt"), "file:///a/b-c_1.txt");
-        assert_eq!(
-            file_uri("/a/50% é#?.txt"),
-            "file:///a/50%25%20%C3%A9%23%3F.txt"
-        );
-    }
 
     fn path(q: &str) -> Option<String> {
         match parse(q, Path::new(HOME)) {

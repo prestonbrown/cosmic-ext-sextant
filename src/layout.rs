@@ -260,6 +260,23 @@ pub fn rows_in_view(entries: &[Entry], heights: &[u32], top: usize, avail: u32) 
     rows.max(1)
 }
 
+/// The result rows among the lines drawn from `top` in an area of `height`:
+/// whole lines only.
+pub fn rows_drawn(entries: &[Entry], top: usize, height: u32) -> Vec<usize> {
+    let mut used = 0;
+    entries[top.min(entries.len())..]
+        .iter()
+        .take_while(|e| {
+            used += entry_height(**e);
+            used <= height
+        })
+        .filter_map(|e| match e {
+            Entry::Row(i) => Some(*i),
+            Entry::Header(_) => None,
+        })
+        .collect()
+}
+
 /// The height of the area below the separator for a list of `list` pixels:
 /// the list, or the pane's minimum when that is taller; 0 for no rows.
 pub fn area_height(list: u32) -> u32 {
@@ -301,6 +318,27 @@ pub fn pane_width(inner: u32) -> u32 {
 pub struct PaneAction {
     pub label: &'static str,
     pub keys: String,
+    pub does: RowKey,
+}
+
+/// What a key or a click does with the selected row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowKey {
+    /// Enter.
+    Activate,
+    /// Ctrl + Enter: the folder, or a contact copied.
+    Reveal,
+    OpenWith,
+    Preview,
+    Pin,
+    Delete,
+}
+
+/// Whole rows to move for a wheel or touchpad movement of `lines` rows, and
+/// what is left over for the next one.
+pub fn wheel_rows(carried: f32, lines: f32) -> (i32, f32) {
+    let total = carried + lines;
+    (total.trunc() as i32, total.fract())
 }
 
 /// The keys that do something with `item`, as app.rs handles them. `enter`
@@ -312,26 +350,27 @@ pub fn pane_actions(
     enter: Option<&'static str>,
     preview_key: Option<&str>,
 ) -> Vec<PaneAction> {
-    let act = |label, keys: &str| PaneAction {
+    let act = |label, keys: &str, does| PaneAction {
         label,
+        does,
         keys: keys.to_string(),
     };
     let Some(primary) = enter.or_else(|| enter_hint(item)) else {
         return Vec::new();
     };
-    let mut out = vec![act(primary, "↵")];
+    let mut out = vec![act(primary, "↵", RowKey::Activate)];
     if crate::providers::paths::is_file_row(item) {
-        out.push(act("Open folder", "Ctrl + Enter"));
-        out.push(act("Open with…", "Ctrl + O"));
+        out.push(act("Open folder", "Ctrl + Enter", RowKey::Reveal));
+        out.push(act("Open with…", "Ctrl + Shift + O", RowKey::OpenWith));
         if let Some(key) = preview_key {
-            out.push(act("Preview", key));
+            out.push(act("Preview", key, RowKey::Preview));
         }
     }
     match item.kind {
-        Kind::Contact if primary != "Copy" => out.push(act("Copy", "Ctrl + Enter")),
+        Kind::Contact if primary != "Copy" => out.push(act("Copy", "Ctrl + Enter", RowKey::Reveal)),
         Kind::Clip => {
-            out.push(act("Pin or unpin", "Ctrl + Shift + P"));
-            out.push(act("Delete", "Ctrl + D"));
+            out.push(act("Pin or unpin", "Ctrl + Shift + P", RowKey::Pin));
+            out.push(act("Delete", "Ctrl + D", RowKey::Delete));
         }
         _ => {}
     }
@@ -834,7 +873,7 @@ mod tests {
             [
                 "Open: ↵",
                 "Open folder: Ctrl + Enter",
-                "Open with…: Ctrl + O",
+                "Open with…: Ctrl + Shift + O",
                 "Preview: Alt + Space"
             ]
         );
@@ -855,6 +894,29 @@ mod tests {
         );
         assert_eq!(actions(&item(Kind::Answer, "8 km"), None), ["Copy: ↵"]);
         assert_eq!(actions(&item(Kind::Window, "w"), None), ["Switch: ↵"]);
+    }
+
+    #[test]
+    fn only_whole_rows_below_the_top_line_are_drawn() {
+        let lines = [
+            Entry::Header(Section::Files),
+            Entry::Row(0),
+            Entry::Row(1),
+            Entry::Row(2),
+        ];
+        // A header is 28 px and a row 46.
+        assert_eq!(rows_drawn(&lines, 0, 120), [0, 1]);
+        assert_eq!(rows_drawn(&lines, 0, 119), [0]);
+        assert_eq!(rows_drawn(&lines, 2, 92), [1, 2]);
+        assert!(rows_drawn(&lines, 9, 92).is_empty());
+    }
+
+    #[test]
+    fn small_wheel_movements_add_up_to_whole_rows() {
+        assert_eq!(wheel_rows(0.0, 1.0), (1, 0.0));
+        assert_eq!(wheel_rows(0.0, 0.5), (0, 0.5));
+        assert_eq!(wheel_rows(0.5, 0.75), (1, 0.25));
+        assert_eq!(wheel_rows(0.0, -2.5), (-2, -0.5));
     }
 
     #[test]

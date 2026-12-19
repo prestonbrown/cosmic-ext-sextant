@@ -4,6 +4,7 @@
 use cosmic::app::{Core, Task};
 use cosmic::iced::event::{self, Event};
 use cosmic::iced::keyboard::{self, Key, key::Named};
+use cosmic::iced::mouse;
 use cosmic::iced::platform_specific::runtime::wayland::layer_surface::{
     IcedMargin, IcedOutput, SctkLayerSurfaceSettings,
 };
@@ -22,6 +23,7 @@ use crate::layout::{self, Entry};
 use crate::open_with::{OpenWith, Search};
 use crate::providers::files::Files;
 use crate::providers::{Item, Kind, Outcome, Provider, ProviderId, apps::Apps};
+use crate::thumb_image::Thumb;
 use crate::view;
 
 pub const APP_ID: &str = "io.github.prestonbrown.cosmic-ext-sextant";
@@ -42,8 +44,16 @@ pub enum Message {
     /// Ctrl-Enter: a file's folder, a contact's address copied; any other row
     /// activates as with Enter.
     Reveal,
-    /// Ctrl-O on a file: list the apps that open it.
+    /// Ctrl-O: open the selected row, when opening is what Enter does with it.
+    Open,
+    /// Ctrl-Shift-O on a file: list the apps that open it.
     OpenWith,
+    /// A click on row `.0`.
+    Select(usize),
+    /// The wheel moved by this many rows, down being positive.
+    Wheel(f32),
+    /// The search field lost the keyboard (a click outside it, Escape).
+    Unfocused,
     /// The apps registered for the file in row `.1`, for lookup number `.0`.
     Openers(u64, Box<Item>, crate::open_with::Openers),
     /// The preview key: preview the selected file and hide.
@@ -53,7 +63,7 @@ pub enum Message {
     /// The preview key as bound now, read when Sextant was shown.
     PreviewKey(crate::previewer::PreviewKey, std::time::Duration),
     /// A thumbnail for the file at this path, or none was found.
-    Thumbnail(std::path::PathBuf, Option<cosmic::widget::image::Handle>),
+    Thumbnail(std::path::PathBuf, Option<Thumb>),
     /// Rows that arrived late for search number `.0` (files, a slow answer);
     /// None when a newer search superseded it.
     LateResults(u64, Option<Vec<Item>>),
@@ -148,6 +158,12 @@ pub struct Sextant {
     /// Finds file thumbnails off the UI thread; `None` unless the previewer is installed
     /// to make them.
     thumbs: Option<crate::thumbnails::Thumbnails>,
+    /// Thumbnails found since Sextant was shown.
+    found_thumbs: view::Thumbs,
+    /// The files asked for and not answered yet, in order.
+    asked_thumbs: Vec<String>,
+    /// Part of a row the wheel has moved but the list has not.
+    wheel: f32,
     /// The key that previews a file, when the previewer is installed; read again on each
     /// show, in case the user moved it.
     preview_key: Option<crate::previewer::PreviewKey>,
@@ -186,6 +202,9 @@ impl Sextant {
         self.mode = Mode::All;
         self.recall = None;
         self.files.opened();
+        self.found_thumbs.clear();
+        self.asked_thumbs.clear();
+        self.wheel = 0.0;
         self.accounts.poke();
         if crate::superkey::offer_due(
             &crate::superkey::config_home(),
@@ -512,6 +531,9 @@ impl Application for Sextant {
             preview_label: preview_key.as_ref().map(|k| k.label()),
             preview_key,
             thumbs,
+            found_thumbs: view::Thumbs::new(),
+            asked_thumbs: Vec::new(),
+            wheel: 0.0,
             applied_at: None,
             trace,
             apps_read_at: std::time::SystemTime::now(),
@@ -523,7 +545,9 @@ impl Application for Sextant {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
-        Task::batch([task, self.fit_surface()])
+        let fit = self.fit_surface();
+        self.ask_thumbnails();
+        Task::batch([task, fit])
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -652,19 +676,39 @@ impl Sextant {
                 self.refresh()
             }
             Message::Move(by) => {
-                self.recall = None;
-                self.moved = true;
-                if !self.results.is_empty() {
-                    let last = self.results.len() as i32 - 1;
-                    self.selected = (self.selected as i32 + by).clamp(0, last) as usize;
+                self.move_selection(by);
+                Task::none()
+            }
+            Message::Wheel(rows) => {
+                let (by, rest) = layout::wheel_rows(self.wheel, rows);
+                self.wheel = rest;
+                if by != 0 {
+                    self.move_selection(by);
                 }
                 Task::none()
             }
+            Message::Select(row) => {
+                self.move_selection(row as i32 - self.selected as i32);
+                Task::none()
+            }
+            Message::Unfocused if self.surface.is_some() => text_input::focus(search_id()),
+            Message::Unfocused => Task::none(),
             Message::Page(dir) => {
                 let (entries, heights) = self.lines();
                 let avail = layout::list_height(&heights);
                 let rows = layout::rows_in_view(&entries, &heights, self.list_top, avail);
                 self.handle(Message::Move(dir * rows as i32))
+            }
+            Message::Open => {
+                let opens = self.ai.is_none()
+                    && self
+                        .results
+                        .get(self.selected)
+                        .is_some_and(|i| layout::enter_hint(i) == Some("Open"));
+                if !opens {
+                    return Task::none();
+                }
+                self.handle(Message::Activate)
             }
             Message::OpenWith => self.find_openers(),
             Message::Openers(n, file, openers) => {
@@ -761,11 +805,15 @@ impl Sextant {
                 reply.send(self.surface.is_some());
                 self.preview_selected().unwrap_or_else(Task::none)
             }
-            Message::Thumbnail(path, Some(handle)) => {
-                self.pane.accept_thumbnail(&path.to_string_lossy(), handle);
+            Message::Thumbnail(path, thumb) => {
+                let key = path.to_string_lossy().into_owned();
+                if let Some(t) = &thumb {
+                    self.pane.accept_thumbnail(&key, t.pane.clone());
+                }
+                self.asked_thumbs.retain(|asked| *asked != key);
+                self.found_thumbs.insert(key, thumb);
                 Task::none()
             }
-            Message::Thumbnail(..) => Task::none(),
             Message::Reveal => {
                 let Some(item) = self
                     .results
@@ -838,7 +886,7 @@ impl Sextant {
                 .map(|update| Message::Settings(update.config)),
         ];
         if self.surface.is_some() {
-            subs.push(event::listen_with(key_message));
+            subs.push(event::listen_with(input_message));
         }
         if self.thumbs.is_some() {
             subs.push(thumbnail_results());
@@ -876,15 +924,8 @@ impl Sextant {
                 "pane filled {ms:.2} ms after the query was applied"
             ));
         }
-        if let Some(thumbs) = self
-            .thumbs
-            .as_ref()
-            .filter(|_| crate::providers::paths::is_file_row(item))
-        {
-            thumbs.request(
-                std::path::PathBuf::from(&item.key),
-                crate::thumbnails::ThumbSize::Large,
-            );
+        if let Some(Some(t)) = self.found_thumbs.get(&key) {
+            self.pane.accept_thumbnail(&key, t.pane.clone());
         }
         let more: Option<PaneJob> = if crate::providers::paths::is_file_row(item) {
             let path = std::path::PathBuf::from(&item.key);
@@ -913,6 +954,39 @@ impl Sextant {
                 Err(_) => Message::Done,
             }
         })
+    }
+
+    fn move_selection(&mut self, by: i32) {
+        self.recall = None;
+        self.moved = true;
+        if !self.results.is_empty() {
+            let last = self.results.len() as i32 - 1;
+            self.selected = (self.selected as i32 + by).clamp(0, last) as usize;
+        }
+    }
+
+    /// Asks for the thumbnails of the files in view that have none yet, the
+    /// selected one first.
+    fn ask_thumbnails(&mut self) {
+        let Some(thumbs) = self.thumbs.as_ref().filter(|_| self.surface.is_some()) else {
+            return;
+        };
+        let (entries, heights) = self.lines();
+        let height = layout::area_height(layout::list_height(&heights));
+        let wanted = wanted_thumbnails(
+            &self.results,
+            self.selected,
+            &layout::rows_drawn(&entries, self.list_top, height),
+            |key| self.found_thumbs.contains_key(key),
+        );
+        if wanted == self.asked_thumbs {
+            return;
+        }
+        thumbs.request(
+            wanted.iter().map(std::path::PathBuf::from),
+            crate::thumbnails::ThumbSize::Large,
+        );
+        self.asked_thumbs = wanted;
     }
 
     /// The surface's height for what is listed now.
@@ -980,7 +1054,8 @@ impl Sextant {
             .size(view::field_text_size())
             // Enter is read from the key event (key_message), which knows
             // whether Ctrl was held at that moment.
-            .on_input(Message::Query);
+            .on_input(Message::Query)
+            .on_unfocus(Message::Unfocused);
         let field: Element<'_, Message> = match &self.preview_key {
             Some(key) => view::capture_preview_key(input, key.clone()),
             None => input.into(),
@@ -1014,6 +1089,7 @@ impl Sextant {
                 layout::area_height(list),
                 self.selected,
                 &self.query,
+                &self.found_thumbs,
             );
             // The pane is drawn for the row it was last filled for, which
             // may be a row no longer listed, until the frame after the list
@@ -1037,6 +1113,21 @@ fn surface_width() -> u32 {
     layout::PANEL_WIDTH + 2 * layout::SHADOW_PAD
 }
 
+/// Keys and wheel movements, wherever the pointer is. A widget that scrolls by
+/// itself keeps its own.
+fn input_message(event: Event, status: event::Status, window: window::Id) -> Option<Message> {
+    match event {
+        Event::Mouse(mouse::Event::WheelScrolled { delta }) => (status == event::Status::Ignored)
+            .then(|| {
+                Message::Wheel(match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => -y,
+                    mouse::ScrollDelta::Pixels { y, .. } => -y / layout::ROW_HEIGHT as f32,
+                })
+            }),
+        event => key_message(event, status, window),
+    }
+}
+
 /// Keys the launcher handles whether or not the search field consumed them.
 fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
     let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
@@ -1052,7 +1143,11 @@ fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Opt
         Key::Named(Named::Enter) if modifiers.control() => Some(Message::Reveal),
         Key::Named(Named::Enter) => Some(Message::Activate),
         Key::Character(c) if modifiers.control() && c.eq_ignore_ascii_case("o") => {
-            Some(Message::OpenWith)
+            Some(if modifiers.shift() {
+                Message::OpenWith
+            } else {
+                Message::Open
+            })
         }
         Key::Character(c) if modifiers.control() && c.eq_ignore_ascii_case("d") => {
             Some(Message::ClipDelete)
@@ -1132,7 +1227,7 @@ impl PreviewReply {
 }
 
 /// A thumbnail result: the file, and its decoded picture when there is one.
-type ThumbResult = (std::path::PathBuf, Option<cosmic::widget::image::Handle>);
+type ThumbResult = (std::path::PathBuf, Option<Thumb>);
 
 /// Thumbnail results, decoded on the thumbnail worker and waiting for the subscription.
 static THUMBNAILS: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<ThumbResult>>> =
@@ -1150,10 +1245,10 @@ fn start_thumbnails() -> Option<crate::thumbnails::Thumbnails> {
     Some(crate::thumbnails::Thumbnails::new(
         crate::thumbnails::Config::from_system(),
         move |result| {
-            let handle = result
+            let thumb = result
                 .thumbnail
-                .and_then(|png| cache.lock().ok()?.handle(&png));
-            let _ = tx.send((result.path, handle));
+                .and_then(|png| cache.lock().ok()?.thumb(&png));
+            let _ = tx.send((result.path, thumb));
         },
     ))
 }
@@ -1272,6 +1367,22 @@ pub fn default_selection(results: &[Item]) -> usize {
         .iter()
         .position(|i| i.kind != Kind::Ask)
         .unwrap_or(0)
+}
+
+/// The files whose thumbnails to look for: the selected row, then the others in
+/// `drawn`, leaving out rows that aren't files and files already looked up.
+fn wanted_thumbnails(
+    results: &[Item],
+    selected: usize,
+    drawn: &[usize],
+    known: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    std::iter::once(selected)
+        .chain(drawn.iter().copied().filter(|&i| i != selected))
+        .filter_map(|i| results.get(i))
+        .filter(|i| crate::providers::paths::is_file_row(i) && !known(&i.key))
+        .map(|i| i.key.clone())
+        .collect()
 }
 
 /// Adds late rows to `results` and keeps `selected` on the row it should be on.
@@ -1496,6 +1607,36 @@ mod tests {
         let mut selected = 1;
         merge_late(&engine, &mut results, &mut selected, false, vec![late], 0);
         assert_eq!(selected, 0);
+    }
+
+    #[test]
+    fn thumbnails_are_wanted_for_files_in_view_the_selected_one_first() {
+        let file = |key: &str| Item {
+            key: key.to_string(),
+            ..row(Kind::File)
+        };
+        let results = [
+            file("/a"),
+            file("/b"),
+            row(Kind::Web),
+            file("/c"),
+            file("/d"),
+        ];
+        assert_eq!(
+            wanted_thumbnails(&results, 1, &[0, 1, 2, 3], |k| k == "/a"),
+            ["/b", "/c"]
+        );
+    }
+
+    #[test]
+    fn ctrl_o_opens_and_with_shift_it_lists_the_apps() {
+        let o = |c: &str, m| press(Key::Character(c.into()), m);
+        assert!(matches!(o("o", Modifiers::CTRL), Some(Message::Open)));
+        assert!(matches!(
+            o("O", Modifiers::CTRL | Modifiers::SHIFT),
+            Some(Message::OpenWith)
+        ));
+        assert!(o("o", Modifiers::empty()).is_none());
     }
 
     fn file_row() -> Item {

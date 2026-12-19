@@ -112,13 +112,16 @@ running service at once.
 |-----|------|
 | Enter | Open the selected row |
 | Ctrl + Enter | Show a file in its folder |
-| Ctrl + O | Choose an app to open a file with. Lists the apps for its type, the default first; type to find any other app. Escape goes back |
+| Ctrl + O | Open the selected row with its default app, like Enter |
+| Ctrl + Shift + O | Choose an app to open a file with. Lists the apps for its type, the default first; type to find any other app. Escape goes back |
 | Alt + Space | Preview the selected file and close Sextant. The key is the one the previewer's quick preview is bound to; needs cosmic-ext-previewer. With the previewer's global shortcut installed, COSMIC takes the key first and the previewer asks Sextant through `cosmic-ext-sextant preview`, which exits 0 whenever Sextant is open |
 | Ctrl + 1 … 4 | Apps, Files, Actions, Clipboard only (again for everything) |
 | Ctrl + N / Ctrl + P, ↓ / ↑ | Move |
 | Ctrl + D | Forget the selected clipboard entry |
 | Ctrl + Shift + P | Pin or unpin the selected clipboard entry |
 | Escape | Close |
+| Click, double-click | Select a row, open it. The actions in the preview pane can be clicked too |
+| Wheel | Move |
 
 `kind:file`, `kind:app`, `kind:clipboard`, `kind:people`, `kind:event` and the rest, or a
 leading `/file`, narrow one search.

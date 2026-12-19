@@ -61,6 +61,6 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
       clipboard is unchanged. With Sextant closed and a file selected in Files, the key
       previews that file. Then move the shortcut in Settings and reopen Sextant (no
       restart): the pane hint shows the new key.
-- [ ] **Open with**: select a PDF and press Ctrl + O: the apps for PDFs are listed, the default
+- [ ] **Open with**: select a PDF and press Ctrl + Shift + O: the apps for PDFs are listed, the default
       first. Enter opens the file in the chosen app and Sextant closes. Do the same with a
       Flatpak app, a terminal app (type its name) and a folder. Escape goes back to the search.

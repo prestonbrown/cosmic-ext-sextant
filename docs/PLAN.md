@@ -123,7 +123,7 @@ panel under the field, Enter again copies it, Escape goes back to the list.
 Done.
 
 **Open with.**
-Ctrl + O on a file row: `src/open_with.rs` asks `gio` for the registered apps on a worker, and the apps provider lists them.
+Ctrl + Shift + O on a file row: `src/open_with.rs` asks `gio` for the registered apps on a worker, and the apps provider lists them.
 Done.
 
 **M7: settings window, first-run Super offer, .deb.**
