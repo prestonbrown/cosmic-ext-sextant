@@ -5,8 +5,6 @@
 //! `file://` URI, a cached PNG is valid only while its `Thumb::MTime` equals the file's
 //! mtime, and a failed attempt is recorded under `fail/<app>/` until the mtime changes.
 //! Everything environmental (cache dir, data dirs, PATH, timeout) lives in [`Config`].
-//! The module is not wired into the UI yet.
-#![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -467,7 +465,6 @@ fn exec_argv(exec: &str, input: &Path, output: &Path, size: u32, uri: &str) -> V
 #[derive(Debug)]
 pub enum GenError {
     NoSource,
-    NoThumbnailer,
     /// The thumbnailer ran past the timeout and was killed. Not recorded as a failure: a
     /// cold start under load must not poison the cache.
     TimedOut,
@@ -477,6 +474,18 @@ pub enum GenError {
     Io(String),
     /// The thumbnailer ran and exited non-zero or produced an unusable image.
     Failed(String),
+}
+
+impl std::fmt::Display for GenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GenError::NoSource => f.write_str("the file is gone"),
+            GenError::TimedOut => f.write_str("the thumbnailer timed out"),
+            GenError::Spawn(m) => write!(f, "could not start the thumbnailer: {m}"),
+            GenError::Io(m) => write!(f, "cache error: {m}"),
+            GenError::Failed(m) => write!(f, "the thumbnailer failed: {m}"),
+        }
+    }
 }
 
 impl GenError {
@@ -717,7 +726,9 @@ pub fn resolve(
         Lookup::Miss => {}
     }
     let spec = thumbnailer_for(specs, &mime.mime_for(path)?)?;
-    generate(cfg, spec, path, size).ok()
+    generate(cfg, spec, path, size)
+        .inspect_err(|e| crate::ipc::log(&format!("thumbnail: {e}")))
+        .ok()
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1453,5 +1464,23 @@ mod tests {
         let specs = thumbnailers(&cfg);
         let out = resolve(&cfg, &mime, &specs, &file, ThumbSize::XLarge).expect("thumbnail");
         println!("THUMB {}", out.display());
+    }
+
+    #[test]
+    fn each_error_reads_as_a_sentence_with_its_detail() {
+        assert_eq!(GenError::NoSource.to_string(), "the file is gone");
+        assert_eq!(GenError::TimedOut.to_string(), "the thumbnailer timed out");
+        assert_eq!(
+            GenError::Spawn("nope: not found".into()).to_string(),
+            "could not start the thumbnailer: nope: not found"
+        );
+        assert_eq!(
+            GenError::Io("disk full".into()).to_string(),
+            "cache error: disk full"
+        );
+        assert_eq!(
+            GenError::Failed("exit 1".into()).to_string(),
+            "the thumbnailer failed: exit 1"
+        );
     }
 }

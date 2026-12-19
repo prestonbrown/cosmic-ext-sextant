@@ -41,8 +41,14 @@ pub enum Message {
     /// Ctrl-Enter: a file's folder, a contact's address copied; any other row
     /// activates as with Enter.
     Reveal,
-    /// Ctrl-Y: preview the selected file.
+    /// The preview key: preview the selected file and hide.
     Preview,
+    /// `cosmic-ext-sextant preview`: the same, and the client is told whether it happened.
+    PreviewRequest(PreviewReply),
+    /// The preview key as bound now, read when Sextant was shown.
+    PreviewKey(crate::previewer::PreviewKey, std::time::Duration),
+    /// A thumbnail for the file at this path, or none was found.
+    Thumbnail(std::path::PathBuf, Option<cosmic::widget::image::Handle>),
     /// Rows that arrived late for search number `.0` (files, a slow answer);
     /// None when a newer search superseded it.
     LateResults(u64, Option<Vec<Item>>),
@@ -130,6 +136,14 @@ pub struct Sextant {
     /// The pane as last filled. It is filled after the frame that drew the list,
     /// so it may be for the previous selection for one frame.
     pane: crate::pane::PaneSlot,
+    /// Finds file thumbnails off the UI thread; `None` unless the previewer is installed
+    /// to make them.
+    thumbs: Option<crate::thumbnails::Thumbnails>,
+    /// The key that previews a file, when the previewer is installed; read again on each
+    /// show, in case the user moved it.
+    preview_key: Option<crate::previewer::PreviewKey>,
+    /// The pane hint for `preview_key`.
+    preview_label: Option<String>,
     /// When the last query was applied, for the pane's trace line.
     applied_at: Option<std::time::Instant>,
     /// `SEXTANT_TRACE=1`: log each applied keystroke, for the speed gate. Off by
@@ -197,7 +211,7 @@ impl Sextant {
             exclusive_zone: 0,
             size_limits: Limits::NONE,
         });
-        Task::batch([surface, reload_apps])
+        Task::batch([surface, reload_apps, self.reload_preview_key()])
     }
 
     /// Runs the current query: instant rows now, file rows when the worker answers.
@@ -289,6 +303,37 @@ impl Sextant {
         task
     }
 
+    /// Hands the selected file to the previewer and hides the launcher, as Ctrl-Enter's
+    /// actions do. None when there is nothing to preview.
+    fn preview_selected(&mut self) -> Option<Task<Message>> {
+        // An AI answer covers the list, so its selected row is out of sight.
+        let path = preview_target(
+            self.surface.is_some() && self.ai.is_none(),
+            self.preview_key.is_some(),
+            self.results.get(self.selected),
+        )?
+        .to_string();
+        self.history.push(&self.query);
+        Some(Task::batch([preview_task(path), self.hide()]))
+    }
+
+    /// Reads the preview key again, off the UI thread, so a shortcut the user moved is
+    /// the one shown and matched.
+    fn reload_preview_key(&self) -> Task<Message> {
+        if self.preview_key.is_none() {
+            return Task::none();
+        }
+        cosmic::task::future(async move {
+            tokio::task::spawn_blocking(|| {
+                let started = std::time::Instant::now();
+                let key = crate::previewer::preview_key();
+                Message::PreviewKey(key, started.elapsed())
+            })
+            .await
+            .unwrap_or(Message::Done)
+        })
+    }
+
     /// Dismisses the AI answer and stops its tool.
     fn stop_ai(&mut self) {
         if let Some(h) = self.ai_task.take() {
@@ -364,6 +409,9 @@ impl Application for Sextant {
             Frecency::load(Frecency::default_path()),
         );
         let anchor = window::Id::unique();
+        let previewer = crate::previewer::installed();
+        let preview_key = previewer.then(crate::previewer::preview_key);
+        let thumbs = start_thumbnails();
         let mut app = Sextant {
             core,
             anchor,
@@ -390,6 +438,9 @@ impl Application for Sextant {
             list_top: 0,
             surface_height: 0,
             pane: crate::pane::PaneSlot::default(),
+            preview_label: preview_key.as_ref().map(|k| k.label()),
+            preview_key,
+            thumbs,
             applied_at: None,
             trace,
             apps_read_at: std::time::SystemTime::now(),
@@ -448,6 +499,7 @@ impl Sextant {
                 Task::none()
             }
             Message::Control(Command::Hide) | Message::Escape => self.hide(),
+            Message::Control(Command::Preview) => Task::none(),
             Message::ClipDelete | Message::ClipPin => {
                 let Some(item) = self
                     .results
@@ -583,15 +635,35 @@ impl Sextant {
                 Task::none()
             }
             Message::LateResults(..) => Task::none(),
-            Message::Reveal | Message::Preview => {
+            Message::PreviewKey(key, took) => {
+                if self.trace {
+                    log(&format!("preview key read in {} µs", took.as_micros()));
+                }
+                if self.preview_key.is_some() {
+                    self.preview_label = Some(key.label());
+                    self.preview_key = Some(key);
+                }
+                Task::none()
+            }
+            Message::Preview => self.preview_selected().unwrap_or_else(Task::none),
+            Message::PreviewRequest(reply) => {
+                if !reply.awaited() {
+                    return Task::none();
+                }
+                reply.send(self.surface.is_some());
+                self.preview_selected().unwrap_or_else(Task::none)
+            }
+            Message::Thumbnail(path, Some(handle)) => {
+                self.pane.accept_thumbnail(&path.to_string_lossy(), handle);
+                Task::none()
+            }
+            Message::Thumbnail(..) => Task::none(),
+            Message::Reveal => {
                 let Some(item) = self
                     .results
                     .get(self.selected)
                     .filter(|i| crate::providers::paths::is_file_row(i))
                 else {
-                    if !matches!(message, Message::Reveal) {
-                        return Task::none();
-                    }
                     let second = self
                         .results
                         .get(self.selected)
@@ -603,17 +675,10 @@ impl Sextant {
                     let act = run(outcome);
                     return Task::batch([act, self.hide()]);
                 };
-                let outcome = if matches!(message, Message::Reveal) {
-                    crate::providers::files::reveal(item)
-                } else {
-                    crate::providers::files::preview(item)
-                };
-                if matches!(message, Message::Reveal) {
-                    self.history.push(&self.query);
-                    let act = run(outcome);
-                    return Task::batch([act, self.hide()]);
-                }
-                run(outcome)
+                let outcome = crate::providers::files::reveal(item);
+                self.history.push(&self.query);
+                let act = run(outcome);
+                Task::batch([act, self.hide()])
             }
             Message::Done => Task::none(),
             Message::Loaded(Loaded(slot)) => {
@@ -659,6 +724,9 @@ impl Sextant {
         if self.surface.is_some() {
             subs.push(event::listen_with(key_message));
         }
+        if self.thumbs.is_some() {
+            subs.push(thumbnail_results());
+        }
         if self.pending_show.is_some() || self.pane_stale() {
             subs.push(window::frames().map(|(id, _)| Message::Frame(id)));
         }
@@ -691,6 +759,16 @@ impl Sextant {
             log(&format!(
                 "pane filled {ms:.2} ms after the query was applied"
             ));
+        }
+        if let Some(thumbs) = self
+            .thumbs
+            .as_ref()
+            .filter(|_| crate::providers::paths::is_file_row(item))
+        {
+            thumbs.request(
+                std::path::PathBuf::from(&item.key),
+                crate::thumbnails::ThumbSize::Large,
+            );
         }
         let more: Option<PaneJob> = if crate::providers::paths::is_file_row(item) {
             let path = std::path::PathBuf::from(&item.key);
@@ -782,9 +860,13 @@ impl Sextant {
             // Enter is read from the key event (key_message), which knows
             // whether Ctrl was held at that moment.
             .on_input(Message::Query);
+        let field: Element<'_, Message> = match &self.preview_key {
+            Some(key) => view::capture_preview_key(input, key.clone()),
+            None => input.into(),
+        };
         let mut body = widget::Column::new()
             .height(Length::Fill)
-            .push(view::field(input));
+            .push(view::field(field));
         if let Some(ai) = &self.ai {
             let height = layout::panel_height(layout::AI_LIST_HEIGHT);
             body = body.push(view::separator(pal)).push(
@@ -811,7 +893,12 @@ impl Sextant {
             // may be a row no longer listed, until the frame after the list
             // draws fills it for the selected row.
             let shown = self.pane.shown();
-            let pane = view::pane(pal, shown.map(|(i, _)| i), shown.map(|(_, p)| p));
+            let pane = view::pane(
+                pal,
+                shown.map(|(i, _)| i),
+                shown.map(|(_, p)| p),
+                self.preview_label.as_deref(),
+            );
             body = body
                 .push(view::separator(pal))
                 .push(view::split(pal, rows, pane));
@@ -836,7 +923,6 @@ fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Opt
         Key::Named(Named::PageDown) => Some(Message::Page(1)),
         Key::Named(Named::PageUp) => Some(Message::Page(-1)),
         Key::Character(c) if modifiers.control() && c == "n" => Some(Message::Move(1)),
-        Key::Character(c) if modifiers.control() && c == "y" => Some(Message::Preview),
         Key::Named(Named::Enter) if modifiers.control() => Some(Message::Reveal),
         Key::Named(Named::Enter) => Some(Message::Activate),
         Key::Character(c) if modifiers.control() && c.eq_ignore_ascii_case("d") => {
@@ -856,11 +942,117 @@ fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Opt
     }
 }
 
+/// Shows the file at `path` in the previewer, off the UI thread.
+fn preview_task(path: String) -> Task<Message> {
+    cosmic::task::future(async move {
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::previewer::show(std::path::Path::new(&path))
+        })
+        .await;
+        Message::Done
+    })
+}
+
+/// The file a preview would show: the selected row when Sextant is showing, the previewer
+/// is installed and the row is a file.
+fn preview_target(showing: bool, previewer: bool, selected: Option<&Item>) -> Option<&str> {
+    selected
+        .filter(|i| showing && previewer && crate::providers::paths::is_file_row(i))
+        .map(|i| i.key.as_str())
+}
+
+/// How long the app has to take a `preview` request. Shorter than the client's own wait
+/// (`PREVIEW_TIMEOUT` in main.rs), so a request the client gave up on is never acted on.
+const PREVIEW_DECISION: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// The control socket's `preview` request: the answer goes back to the waiting client once
+/// the app has decided.
+#[derive(Clone)]
+pub struct PreviewReply(
+    std::sync::Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<bool>>>>,
+);
+
+impl std::fmt::Debug for PreviewReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PreviewReply")
+    }
+}
+
+impl PreviewReply {
+    fn new() -> (Self, tokio::sync::oneshot::Receiver<bool>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        (
+            Self(std::sync::Arc::new(std::sync::Mutex::new(Some(tx)))),
+            rx,
+        )
+    }
+
+    /// Whether the client still waits. One that gave up has moved on to its own handling of
+    /// the key, so acting on the request now would make one press do two things.
+    fn awaited(&self) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|t| t.as_ref().is_some_and(|tx| !tx.is_closed()))
+    }
+
+    fn send(&self, handled: bool) {
+        if let Some(tx) = self.0.lock().ok().and_then(|mut t| t.take()) {
+            let _ = tx.send(handled);
+        }
+    }
+}
+
+/// A thumbnail result: the file, and its decoded picture when there is one.
+type ThumbResult = (std::path::PathBuf, Option<cosmic::widget::image::Handle>);
+
+/// Thumbnail results, decoded on the thumbnail worker and waiting for the subscription.
+static THUMBNAILS: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<ThumbResult>>> =
+    std::sync::Mutex::new(None);
+
+/// Starts the thumbnail worker when the previewer is installed. Results are decoded on the
+/// worker (once per unchanged file) and handed to [`thumbnail_results`].
+fn start_thumbnails() -> Option<crate::thumbnails::Thumbnails> {
+    if !crate::previewer::installed() {
+        return None;
+    }
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    *THUMBNAILS.lock().ok()? = Some(rx);
+    let cache = std::sync::Mutex::new(crate::thumb_image::ThumbCache::default());
+    Some(crate::thumbnails::Thumbnails::new(
+        crate::thumbnails::Config::from_system(),
+        move |result| {
+            let handle = result
+                .thumbnail
+                .and_then(|png| cache.lock().ok()?.handle(&png));
+            let _ = tx.send((result.path, handle));
+        },
+    ))
+}
+
+/// Delivers thumbnail results to the app as messages.
+fn thumbnail_results() -> Subscription<Message> {
+    use cosmic::iced::futures::SinkExt;
+    use cosmic::iced::futures::channel::mpsc::Sender;
+    struct Results;
+    Subscription::run_with(std::any::TypeId::of::<Results>(), |_| {
+        cosmic::iced::stream::channel(8, |mut output: Sender<Message>| async move {
+            let Some(mut rx) = THUMBNAILS.lock().ok().and_then(|mut r| r.take()) else {
+                return;
+            };
+            while let Some((path, handle)) = rx.recv().await {
+                if output.send(Message::Thumbnail(path, handle)).await.is_err() {
+                    return;
+                }
+            }
+        })
+    })
+}
+
 /// Serves the control socket for the service's lifetime.
 fn control_socket() -> Subscription<Message> {
     use cosmic::iced::futures::SinkExt;
     use cosmic::iced::futures::channel::mpsc::Sender;
-    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     struct Socket;
     Subscription::run_with(std::any::TypeId::of::<Socket>(), |_| {
         cosmic::iced::stream::channel(8, |mut output: Sender<Message>| async move {
@@ -881,7 +1073,8 @@ fn control_socket() -> Subscription<Message> {
                 let Ok((stream, _)) = listener.accept().await else {
                     continue;
                 };
-                let mut lines = BufReader::new(stream).lines();
+                let (read, mut write) = stream.into_split();
+                let mut lines = BufReader::new(read).lines();
                 // Clients write their line at once; one that connects and stays
                 // silent is dropped after a second rather than blocking the next.
                 let next = std::time::Duration::from_secs(1);
@@ -889,6 +1082,19 @@ fn control_socket() -> Subscription<Message> {
                     let Some(cmd) = Command::parse(&line) else {
                         continue;
                     };
+                    if cmd == Command::Preview {
+                        let (reply, answer) = PreviewReply::new();
+                        if output.send(Message::PreviewRequest(reply)).await.is_err() {
+                            return;
+                        }
+                        let handled = tokio::time::timeout(PREVIEW_DECISION, answer)
+                            .await
+                            .is_ok_and(|r| r.unwrap_or(false));
+                        let _ = write
+                            .write_all(ipc::preview_reply(handled).as_bytes())
+                            .await;
+                        continue;
+                    }
                     if output.send(Message::Control(cmd)).await.is_err() {
                         return;
                     }
@@ -1062,8 +1268,18 @@ mod tests {
             press(ch("p"), Modifiers::CTRL),
             Some(Message::Move(-1))
         ));
+        assert!(press(ch("p"), Modifiers::empty()).is_none());
+        assert!(press(ch("p"), Modifiers::SHIFT).is_none());
+    }
+
+    #[test]
+    fn chords_the_field_ignores_make_no_message() {
+        let ch = |c: &str| Key::Character(c.into());
+        assert!(press(ch(" "), Modifiers::ALT).is_none());
         assert!(press(Key::Named(Named::Delete), Modifiers::CTRL).is_none());
+        assert!(press(ch("a"), Modifiers::CTRL).is_none());
         assert!(press(ch("p"), Modifiers::ALT).is_none());
+        assert!(press(ch(" "), Modifiers::LOGO).is_none());
     }
 
     fn row(kind: Kind) -> Item {
@@ -1094,5 +1310,43 @@ mod tests {
         // After a move, the selection stays on the row the user chose.
         assert_eq!(selection_after_late_rows(&merged, Some("Web"), true), 2);
         assert_eq!(selection_after_late_rows(&merged, Some("Gone"), true), 0);
+    }
+
+    fn file_row() -> Item {
+        let mut item = row(Kind::File);
+        item.key = "/home/p/report.pdf".to_string();
+        item
+    }
+
+    #[test]
+    fn a_preview_needs_a_shown_launcher_the_previewer_and_a_file_row() {
+        let file = file_row();
+        assert_eq!(
+            preview_target(true, true, Some(&file)),
+            Some("/home/p/report.pdf")
+        );
+        assert_eq!(preview_target(false, true, Some(&file)), None);
+        assert_eq!(preview_target(true, false, Some(&file)), None);
+        assert_eq!(preview_target(true, true, Some(&row(Kind::App))), None);
+        assert_eq!(preview_target(true, true, None), None);
+    }
+
+    #[tokio::test]
+    async fn a_reply_reaches_the_client_once() {
+        let (reply, answer) = PreviewReply::new();
+        reply.send(true);
+        reply.send(false);
+        assert_eq!(answer.await, Ok(true));
+        let (dropped, answer) = PreviewReply::new();
+        drop(dropped);
+        assert!(answer.await.is_err());
+    }
+
+    #[test]
+    fn a_request_is_dropped_once_the_client_gives_up() {
+        let (reply, answer) = PreviewReply::new();
+        assert!(reply.awaited());
+        drop(answer);
+        assert!(!reply.awaited());
     }
 }

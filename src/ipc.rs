@@ -1,8 +1,9 @@
 //! The control socket between `cosmic-ext-sextant toggle` and the resident service.
 //!
-//! One line per command: `toggle <µs>`, `show <µs>`, `hide` or `clear-clipboard`. The number is the
+//! One line per command: `toggle <µs>`, `show <µs>`, `hide`, `preview` or `clear-clipboard`. The number is the
 //! client's CLOCK_REALTIME send time in microseconds, so the service can log how
-//! long a show took from the key press that caused it.
+//! long a show took from the key press that caused it. `preview` is the one command the
+//! service answers: `ok` when Sextant is showing, so the key was its to handle, `no` when not.
 
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,9 @@ pub enum Command {
         sent_us: u128,
     },
     Hide,
+    /// The preview key, sent on by the previewer. Previews the selected row if it is a
+    /// file; the reply says whether Sextant is showing.
+    Preview,
     /// Empties the clipboard history, keeping pinned entries.
     ClearClipboard,
 }
@@ -36,6 +40,7 @@ impl Command {
             "toggle" => Command::Toggle { sent_us: sent_us() },
             "show" => Command::Show { sent_us: sent_us() },
             "hide" => Command::Hide,
+            "preview" => Command::Preview,
             "clear-clipboard" => Command::ClearClipboard,
             _ => return None,
         };
@@ -47,9 +52,21 @@ impl Command {
             Command::Toggle { sent_us } => format!("toggle {sent_us}\n"),
             Command::Show { sent_us } => format!("show {sent_us}\n"),
             Command::Hide => "hide\n".to_string(),
+            Command::Preview => "preview\n".to_string(),
             Command::ClearClipboard => "clear-clipboard\n".to_string(),
         }
     }
+}
+
+/// The service's answer to `preview`.
+pub fn preview_reply(handled: bool) -> &'static str {
+    if handled { "ok\n" } else { "no\n" }
+}
+
+/// Whether an answer line says Sextant handled the key. Anything else, including no
+/// answer at all, means it did not.
+pub fn handled(reply: &str) -> bool {
+    reply.trim() == "ok"
 }
 
 /// `$SEXTANT_SOCKET` if set (tests and vdesk runs use their own), otherwise
@@ -127,6 +144,7 @@ mod tests {
             Some(Command::Show { sent_us: 42 })
         );
         assert_eq!(Command::parse("hide"), Some(Command::Hide));
+        assert_eq!(Command::parse("preview\n"), Some(Command::Preview));
         assert_eq!(
             Command::parse("clear-clipboard\n"),
             Some(Command::ClearClipboard)
@@ -174,9 +192,19 @@ mod tests {
             Command::Toggle { sent_us: 7 },
             Command::Show { sent_us: 9 },
             Command::Hide,
+            Command::Preview,
             Command::ClearClipboard,
         ] {
             assert_eq!(Command::parse(&c.to_line()), Some(c));
         }
+    }
+
+    #[test]
+    fn only_an_ok_reply_means_handled() {
+        assert!(handled(preview_reply(true)));
+        assert!(!handled(preview_reply(false)));
+        assert!(!handled(""));
+        assert!(!handled("okay"));
+        assert!(!handled("garbage\n"));
     }
 }

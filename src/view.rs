@@ -231,6 +231,154 @@ impl<'a> From<PanelBackground> for Element<'a, Message> {
     }
 }
 
+/// Wraps the search field so the preview key reaches the app before the field can type it.
+/// Every other event goes to the field untouched, and no message is made for it.
+pub fn capture_preview_key<'a>(
+    field: impl Into<Element<'a, Message>>,
+    key: crate::previewer::PreviewKey,
+) -> Element<'a, Message> {
+    Element::new(PreviewKeyCapture {
+        content: field.into(),
+        key,
+    })
+}
+
+struct PreviewKeyCapture<'a> {
+    content: Element<'a, Message>,
+    key: crate::previewer::PreviewKey,
+}
+
+impl Widget<Message, Theme, cosmic::Renderer> for PreviewKeyCapture<'_> {
+    fn tag(&self) -> advanced::widget::tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> advanced::widget::tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&mut self, tree: &mut Tree) {
+        self.content.as_widget_mut().diff(tree);
+    }
+
+    fn size(&self) -> cosmic::iced::Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> cosmic::iced::Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &cosmic::Renderer,
+        limits: &advanced::layout::Limits,
+    ) -> advanced::layout::Node {
+        self.content.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut cosmic::Renderer,
+        theme: &Theme,
+        style: &advanced::renderer::Style,
+        layout: advanced::Layout<'_>,
+        cursor: advanced::mouse::Cursor,
+        viewport: &cosmic::iced::Rectangle,
+    ) {
+        self.content
+            .as_widget()
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: advanced::Layout<'_>,
+        renderer: &cosmic::Renderer,
+        operation: &mut dyn advanced::widget::Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &cosmic::iced::Event,
+        layout: advanced::Layout<'_>,
+        cursor: advanced::mouse::Cursor,
+        renderer: &cosmic::Renderer,
+        clipboard: &mut dyn advanced::Clipboard,
+        shell: &mut advanced::Shell<'_, Message>,
+        viewport: &cosmic::iced::Rectangle,
+    ) {
+        match self.key.press(event) {
+            Some(crate::previewer::Press::Fresh) => {
+                shell.publish(Message::Preview);
+                shell.capture_event();
+            }
+            Some(crate::previewer::Press::Repeat) => shell.capture_event(),
+            None => self.content.as_widget_mut().update(
+                tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+            ),
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: advanced::Layout<'_>,
+        cursor: advanced::mouse::Cursor,
+        viewport: &cosmic::iced::Rectangle,
+        renderer: &cosmic::Renderer,
+    ) -> advanced::mouse::Interaction {
+        self.content
+            .as_widget()
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: advanced::Layout<'b>,
+        renderer: &cosmic::Renderer,
+        viewport: &cosmic::iced::Rectangle,
+        translation: cosmic::iced::Vector,
+    ) -> Option<advanced::overlay::Element<'b, Message, Theme, cosmic::Renderer>> {
+        self.content
+            .as_widget_mut()
+            .overlay(tree, layout, renderer, viewport, translation)
+    }
+
+    fn drag_destinations(
+        &self,
+        tree: &Tree,
+        layout: advanced::Layout<'_>,
+        renderer: &cosmic::Renderer,
+        rectangles: &mut advanced::clipboard::DndDestinationRectangles,
+    ) {
+        self.content
+            .as_widget()
+            .drag_destinations(tree, layout, renderer, rectangles);
+    }
+
+    fn id(&self) -> Option<widget::Id> {
+        self.content.as_widget().id()
+    }
+
+    fn set_id(&mut self, id: widget::Id) {
+        self.content.as_widget_mut().set_id(id);
+    }
+}
+
 /// `top` composited over `bottom`, as drawing one on the other gives.
 fn over(top: Color, bottom: Color) -> Color {
     let a = top.a + bottom.a * (1.0 - top.a);
@@ -371,8 +519,8 @@ pub fn chips<'a>(pal: Palette, active: Mode) -> Element<'a, Message> {
             .align_y(Alignment::Center)
             .push(widget::text::caption(mode.label()).class(text_color(label)));
         if n > 0 {
-            content =
-                content.push(widget::text::caption(format!("⌃{n}")).class(text_color(pal.faint)));
+            content = content
+                .push(widget::text::caption(format!("Ctrl + {n}")).class(text_color(pal.faint)));
         }
         let chip = widget::container(content)
             .padding([layout::CHIP_PAD_Y, layout::CHIP_PAD_X])
@@ -571,6 +719,7 @@ pub fn pane<'a>(
     pal: Palette,
     item: Option<&'a Item>,
     preview: Option<&'a Preview>,
+    preview_key: Option<&'a str>,
 ) -> Element<'a, Message> {
     let content: Element<'a, Message> = match (item, preview) {
         (Some(item), Some(preview)) if item.kind == Kind::Answer => {
@@ -578,7 +727,7 @@ pub fn pane<'a>(
             let query = item.key.strip_prefix("answer:").unwrap_or_default();
             answer_pane(pal, item, preview, query)
         }
-        (Some(item), Some(preview)) => item_pane(pal, item, preview),
+        (Some(item), Some(preview)) => item_pane(pal, item, preview, preview_key),
         _ => widget::Space::new().into(),
     };
     widget::container(content)
@@ -607,7 +756,12 @@ fn pane_text<'a>(text: impl Into<String>, color: Color) -> widget::Text<'a, Them
 /// An app, file, window or any other row: icon, title, a line about it,
 /// then any body text, the keys and facts. A clipboard entry leaves out the
 /// icon, which says nothing its text doesn't, to make room for the text.
-fn item_pane<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<'a, Message> {
+fn item_pane<'a>(
+    pal: Palette,
+    item: &'a Item,
+    preview: &'a Preview,
+    preview_key: Option<&'a str>,
+) -> Element<'a, Message> {
     let (title, description) = match layout::short_web(&item.title) {
         Some((name, quoted)) if matches!(item.kind, Kind::Web | Kind::Ask) => {
             (name, Some(quoted.to_string()))
@@ -624,8 +778,30 @@ fn item_pane<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<
             Some(h) => widget::icon(h.clone()).size(size).into(),
             None => widget::Space::new().width(size).height(size).into(),
         };
+        // Thumbnails exist only with the previewer, which is when the preview key is set.
+        let picture: Element<'a, Message> =
+            if preview_key.is_some() && crate::providers::paths::is_file_row(item) {
+                // Icon and thumbnail share one box, so the thumbnail arriving moves nothing.
+                let boxed = layout::PANE_THUMB_SIZE;
+                let content: Element<'a, Message> = match &preview.thumbnail {
+                    Some(h) => widget::image(h.clone())
+                        .width(Length::Fixed(boxed as f32))
+                        .height(Length::Fixed(boxed as f32))
+                        .content_fit(cosmic::iced::ContentFit::Contain)
+                        .into(),
+                    None => icon,
+                };
+                widget::container(content)
+                    .width(Length::Fixed(boxed as f32))
+                    .height(Length::Fixed(boxed as f32))
+                    .align_x(Alignment::Center)
+                    .align_y(cosmic::iced::alignment::Vertical::Center)
+                    .into()
+            } else {
+                icon
+            };
         column = column
-            .push(icon)
+            .push(picture)
             .push(widget::Space::new().height(layout::PANE_ICON_GAP));
     }
     column = column.push(one_line(
@@ -642,7 +818,9 @@ fn item_pane<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<
             pal.muted,
         ));
     }
-    column.push(pane_rest(pal, item, preview)).into()
+    column
+        .push(pane_rest(pal, item, preview, preview_key))
+        .into()
 }
 
 /// An answer: the question's left side, the value large, related values, Copy.
@@ -661,12 +839,17 @@ fn answer_pane<'a>(
                 .font(cosmic::font::semibold()),
         ))
         .push(pane_text(answer_note(item, query), pal.muted))
-        .push(pane_rest(pal, item, preview))
+        .push(pane_rest(pal, item, preview, None))
         .into()
 }
 
 /// Below a pane's heading: body lines, the keys, then facts.
-fn pane_rest<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<'a, Message> {
+fn pane_rest<'a>(
+    pal: Palette,
+    item: &'a Item,
+    preview: &'a Preview,
+    preview_key: Option<&str>,
+) -> Element<'a, Message> {
     let mut column = widget::Column::new().spacing(layout::PANE_LINE_GAP);
     let block_gap = || widget::Space::new().height(layout::PANE_BLOCK_GAP - layout::PANE_LINE_GAP);
     if !preview.body.is_empty() {
@@ -675,7 +858,7 @@ fn pane_rest<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<
             column = column.push(pane_text(line.as_str(), pal.muted));
         }
     }
-    let actions = layout::pane_actions(item, preview.enter);
+    let actions = layout::pane_actions(item, preview.enter, preview_key);
     if !actions.is_empty() {
         column = column.push(block_gap());
     }
@@ -683,7 +866,7 @@ fn pane_rest<'a>(pal: Palette, item: &'a Item, preview: &'a Preview) -> Element<
         column = column.push(
             widget::Row::new()
                 .push(pane_text(a.label, pal.text).width(Length::Fill))
-                .push(pane_text(a.keys, pal.faint)),
+                .push(pane_text(a.keys.clone(), pal.faint)),
         );
     }
     if !preview.facts.is_empty() {

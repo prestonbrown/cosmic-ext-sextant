@@ -1,6 +1,8 @@
 //! What the preview pane shows and whether a late worker result still
 //! belongs to it. Pure state, so the decisions test without a display.
 
+use cosmic::widget::image::Handle;
+
 use crate::providers::{Item, Preview};
 
 /// Body lines and facts a worker found for one fill.
@@ -74,6 +76,17 @@ impl PaneSlot {
         true
     }
 
+    /// Takes a thumbnail for the row keyed `key`. False when the pane shows another row,
+    /// or none. It survives later worker results for the same fill.
+    pub fn accept_thumbnail(&mut self, key: &str, thumbnail: Handle) -> bool {
+        let Some(f) = self.filled.as_mut().filter(|f| f.item.key == key) else {
+            return false;
+        };
+        f.base.thumbnail = Some(thumbnail.clone());
+        f.shown.thumbnail = Some(thumbnail);
+        true
+    }
+
     /// The row the pane shows and its content.
     pub fn shown(&self) -> Option<(&Item, &Preview)> {
         self.filled.as_ref().map(|f| (&f.item, &f.shown))
@@ -116,6 +129,23 @@ mod tests {
         assert!(!slot.accept("/a", first, size("5 B")));
         assert!(slot.accept("/a", second, size("5 B")));
         assert_eq!(facts(&slot), ["5 B"]);
+    }
+
+    #[test]
+    fn a_thumbnail_is_kept_for_its_row_and_survives_the_metadata_that_follows() {
+        let mut slot = PaneSlot::default();
+        let g = slot.fill(item("/a"), Preview::default());
+        let thumb = Handle::from_rgba(1, 1, vec![1, 2, 3, 4]);
+        assert!(!slot.accept_thumbnail("/b", thumb.clone()));
+        assert!(slot.shown().unwrap().1.thumbnail.is_none());
+        assert!(slot.accept_thumbnail("/a", thumb.clone()));
+        assert!(slot.accept("/a", g, size("5 B")));
+        assert_eq!(slot.shown().unwrap().1.thumbnail, Some(thumb.clone()));
+        // A new fill starts without it; an emptied pane takes none.
+        slot.fill(item("/b"), Preview::default());
+        assert!(slot.shown().unwrap().1.thumbnail.is_none());
+        slot.reset();
+        assert!(!slot.accept_thumbnail("/b", thumb));
     }
 
     #[test]

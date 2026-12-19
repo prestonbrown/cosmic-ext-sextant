@@ -3,6 +3,7 @@
 //!   cosmic-ext-sextant serve    the resident service (started with the session)
 //!   cosmic-ext-sextant toggle   show the launcher, or hide it if shown (bind to Super)
 //!   cosmic-ext-sextant show | hide
+//!   cosmic-ext-sextant preview   preview the selected file; exit 0 if Sextant is open
 //!   cosmic-ext-sextant settings   the settings window
 
 mod accounts;
@@ -17,12 +18,14 @@ mod history;
 mod ipc;
 mod layout;
 mod pane;
+mod previewer;
 mod providers;
 mod settings;
 mod store;
 mod superkey;
 #[cfg(test)]
 mod test_util;
+mod thumb_image;
 mod thumbnails;
 mod view;
 
@@ -41,8 +44,11 @@ fn main() {
         Some("show") => send(Command::Show { sent_us: now_us() }, true).map_err(Into::into),
         Some("settings") => settings::run(),
         Some("hide") => send(Command::Hide, false).map_err(Into::into),
+        Some("preview") => std::process::exit(if preview() { 0 } else { 1 }),
         _ => {
-            eprintln!("usage: cosmic-ext-sextant serve | toggle | show | hide | settings");
+            eprintln!(
+                "usage: cosmic-ext-sextant serve | toggle | show | hide | preview | settings"
+            );
             std::process::exit(2);
         }
     };
@@ -90,6 +96,30 @@ fn send(cmd: Command, start: bool) -> std::io::Result<()> {
         Err(e) => return Err(e),
     };
     stream.write_all(cmd.to_line().as_bytes())
+}
+
+/// How long `preview` waits for the service. The previewer's own key waits on this
+/// command, so a stuck service must not hold it up.
+const PREVIEW_TIMEOUT: Duration = Duration::from_millis(300);
+
+/// Hands the running service the preview key. True when Sextant is showing, even with
+/// nothing to preview selected: the key was meant for Sextant, and a caller that carried on
+/// would act on the window behind it. False when it is hidden or no service answers.
+fn preview() -> bool {
+    use std::io::{BufRead, BufReader};
+    let Ok(mut stream) = UnixStream::connect(ipc::socket_path()) else {
+        return false;
+    };
+    if stream.set_read_timeout(Some(PREVIEW_TIMEOUT)).is_err()
+        || stream.set_write_timeout(Some(PREVIEW_TIMEOUT)).is_err()
+        || stream
+            .write_all(Command::Preview.to_line().as_bytes())
+            .is_err()
+    {
+        return false;
+    }
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).is_ok() && ipc::handled(&reply)
 }
 
 fn start_service() -> std::io::Result<()> {

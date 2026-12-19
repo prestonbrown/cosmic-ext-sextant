@@ -157,7 +157,7 @@ impl Paths {
     }
 }
 
-/// Whether Ctrl-Enter and Ctrl-Y (reveal, preview) apply to the row: files
+/// Whether Ctrl-Enter and the preview key (reveal, preview) apply to the row: files
 /// and paths, not web addresses.
 pub fn is_file_row(item: &Item) -> bool {
     item.kind == Kind::File || (item.kind == Kind::Path && item.key.starts_with('/'))

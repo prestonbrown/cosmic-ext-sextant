@@ -170,6 +170,14 @@ class Latencies(unittest.TestCase):
         ]
         self.assertEqual(sp.latencies(log)[0], [7.0])
 
+    def test_a_trace_line_with_a_stray_bracket_still_counts(self):
+        log = [
+            svc(0, "show, sent at %d" % (BASE - 1000)),
+            "[[04:00:00.000500]  -> wl_compositor#31.create_surface(new id wl_surface#47)",
+            "[04:00:00.004000]  -> wl_surface#47.attach(wl_buffer#57, 0, 0)",
+        ]
+        self.assertEqual(sp.latencies(log)[0], [5.0])
+
     def test_p95_picks_the_high_tail(self):
         self.assertEqual(sp.p95([float(x) for x in range(1, 21)]), 19.0)
 
