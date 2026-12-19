@@ -25,6 +25,9 @@ for f in /usr/bin/cosmic-ext-sextant \
     /usr/share/applications/io.github.prestonbrown.cosmic-ext-sextant.desktop \
     /etc/xdg/autostart/io.github.prestonbrown.cosmic-ext-sextant.desktop \
     /usr/share/icons/hicolor/scalable/apps/io.github.prestonbrown.cosmic-ext-sextant.svg \
+    /usr/share/metainfo/io.github.prestonbrown.cosmic-ext-sextant.metainfo.xml \
+    /usr/share/man/man1/cosmic-ext-sextant.1.gz \
+    /usr/share/doc/cosmic-ext-sextant/THIRD-PARTY-LICENSES.md.gz \
     /usr/share/doc/cosmic-ext-sextant/copyright; do
     test -e "$f" || { echo "missing $f"; exit 1; }
 done
