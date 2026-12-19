@@ -290,6 +290,9 @@ mod tests {
         fn activate(&self, item: &Item) -> Outcome {
             Outcome::Copy(item.title.clone())
         }
+        fn open_with(&self, item: &Item, path: &str) -> Outcome {
+            Outcome::Copy(format!("{} {path}", item.title))
+        }
     }
 
     const NOW: u64 = 1_797_566_400;
@@ -391,6 +394,29 @@ mod tests {
             .unwrap();
         assert_eq!(e.activate(&b, NOW), Outcome::Copy("Fire B".into()));
         assert_eq!(titles(&mut e, "fire"), vec!["Fire B", "Fire A"]);
+    }
+
+    #[test]
+    fn opening_with_an_app_counts_for_the_file_not_the_app() {
+        let mut e = Engine::new(
+            vec![Box::new(Fixed(
+                ProviderId::Apps,
+                vec![("Fire app", 100, Kind::App)],
+            ))],
+            Frecency::default(),
+        );
+        let app = e.search("fire", Mode::All, NOW).remove(0);
+        let file = Item {
+            key: "/a/b.txt".to_string(),
+            kind: Kind::File,
+            ..app.clone()
+        };
+        assert_eq!(
+            e.open_with(&app, &file, NOW),
+            Outcome::Copy("Fire app /a/b.txt".into())
+        );
+        assert_eq!(e.frecency.picks("/a/b.txt"), 1);
+        assert_eq!(e.frecency.picks(&app.key), 0);
     }
 
     #[test]

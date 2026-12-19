@@ -139,6 +139,13 @@ show p95 <= 50 ms, key-to-redraw p95 <= 25 ms. At a load under 5, with the 0.5.0
 | 1 | 1.8 | 4.1 / 8.4 ms | 11.2 / 32 ms |
 | 2 | 4.2 | 3.9 / 9.6 ms | 10.5 / 15 ms |
 
+With "Open with…" and the pane's minimum height raised from 340 to 384 px:
+
+| Run | Load | Show p95 / max | Key p95 / max |
+|---|---|---|---|
+| 1 | 17.6 | 4.5 / 9.4 ms | 10.2 / 13.9 ms |
+| 2 | 12.4 | 5.0 / 8.8 ms | 10.4 / 13.3 ms |
+
 The gate reads high machine load as slowness: runs at load 15 and above can fail with
 nothing changed. The key clock starts when the app dispatches the key, not when it arrives,
 so a stall before dispatch is not counted.

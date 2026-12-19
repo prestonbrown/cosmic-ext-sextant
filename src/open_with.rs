@@ -15,6 +15,20 @@ pub struct OpenWith {
     pub back: Search,
 }
 
+impl OpenWith {
+    /// The file's own name; the row's title can be a phrase ("Open hosts").
+    pub fn file_name(&self) -> &str {
+        file_name(&self.file.key)
+    }
+}
+
+fn file_name(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path)
+}
+
 /// A search as it was shown.
 pub struct Search {
     pub query: String,
@@ -134,6 +148,13 @@ pub fn exec_for(exec: &str, path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_heading_uses_the_last_part_of_the_path() {
+        assert_eq!(file_name("/etc/hosts"), "hosts");
+        assert_eq!(file_name("/home/p/Documents/"), "Documents");
+        assert_eq!(file_name("/"), "/");
+    }
 
     #[test]
     fn the_default_app_comes_first_and_each_app_once() {

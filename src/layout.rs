@@ -681,8 +681,8 @@ mod tests {
         assert_eq!(panel_height(0), 100);
         // Chrome 100 + separator 1 + pads 6 + 8 around the area.
         let chrome = 115;
-        // Eight rows (368 px) are taller than the pane's minimum.
-        assert_eq!(panel_height(list_height(&[ROW_HEIGHT; 8])), chrome + 368);
+        // Nine rows (414 px) are taller than the pane's minimum.
+        assert_eq!(panel_height(list_height(&[ROW_HEIGHT; 9])), chrome + 414);
         // Many rows stop at the cap.
         assert_eq!(list_height(&[ROW_HEIGHT; 30]), 416);
         assert_eq!(panel_height(416), chrome + 416);

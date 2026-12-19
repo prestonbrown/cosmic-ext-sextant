@@ -19,19 +19,27 @@ pub struct App {
     pub icon: Option<String>,
     pub exec: String,
     pub terminal: bool,
+    /// Not listed as an app (NoDisplay); it only opens files of its types.
+    pub no_display: bool,
     /// Where the entry came from, for telling same-named installs apart.
     pub path: PathBuf,
 }
 
 impl App {
-    /// None for entries a launcher must not show: hidden, NoDisplay, no Exec, or
-    /// limited to other desktops.
+    /// None for entries that can't be started or aren't meant for this desktop. A
+    /// NoDisplay entry is kept only when it opens a file type.
     pub fn from_entry(
         de: &fde::DesktopEntry,
         locales: &[String],
         desktops: &[String],
     ) -> Option<App> {
-        if de.hidden() || de.no_display() {
+        let no_display = de.no_display();
+        if de.hidden()
+            || (no_display
+                && !de
+                    .mime_type()
+                    .is_some_and(|t| t.iter().any(|t| !t.is_empty())))
+        {
             return None;
         }
         let shown_here = |list: Option<Vec<&str>>| {
@@ -69,6 +77,7 @@ impl App {
             icon: de.icon().map(str::to_string),
             exec,
             terminal: de.terminal(),
+            no_display,
             path: de.path.clone(),
         })
     }
@@ -102,11 +111,11 @@ pub fn load(
 /// in the list: add where each comes from to its description.
 fn label_same_names(apps: &mut [App]) {
     let mut count = std::collections::HashMap::<String, usize>::new();
-    for a in apps.iter() {
+    for a in apps.iter().filter(|a| !a.no_display) {
         *count.entry(a.name.to_lowercase()).or_default() += 1;
     }
     for a in apps.iter_mut() {
-        if count[&a.name.to_lowercase()] < 2 {
+        if a.no_display || count[&a.name.to_lowercase()] < 2 {
             continue;
         }
         let label = source_label(a);
@@ -249,21 +258,26 @@ impl Provider for Apps {
             return Vec::new();
         };
         (0..self.apps.len())
-            .filter_map(|i| self.score(&q, i).map(|score| self.item(i, score)))
+            .filter_map(|i| {
+                let score = self.score(&q, i)?;
+                (!self.apps[i].no_display).then(|| self.item(i, score))
+            })
             .collect()
     }
 
     /// Nothing typed lists the apps registered for the file's type in their
     /// order, or every app that takes files when there are none. A query
-    /// searches both, the registered ones first.
+    /// searches both, ranked by match.
     fn open_with_rows(&mut self, query: &str, openers: &crate::open_with::Openers) -> Vec<Item> {
         let rank = |app: &App| openers.ids.iter().position(|id| *id == app.id);
         let q = self.fuzzy.prepare(query);
-        // Registered apps come first, by rank; the others by match, then name.
-        let mut rows: Vec<(usize, std::cmp::Reverse<u32>, usize)> = Vec::new();
+        // By match, then registered rank, then name.
+        let mut rows: Vec<(std::cmp::Reverse<u32>, usize, usize)> = Vec::new();
         for i in 0..self.apps.len() {
-            let registered = rank(&self.apps[i]);
-            if registered.is_none() && !crate::open_with::takes_files(&self.apps[i].exec) {
+            let app = &self.apps[i];
+            let registered = rank(app);
+            if registered.is_none() && (app.no_display || !crate::open_with::takes_files(&app.exec))
+            {
                 continue;
             }
             let score = match &q {
@@ -274,13 +288,13 @@ impl Provider for Apps {
                 None => 0,
             };
             rows.push((
-                registered.unwrap_or(usize::MAX),
                 std::cmp::Reverse(score),
+                registered.unwrap_or(usize::MAX),
                 i,
             ));
         }
-        if q.is_none() && rows.iter().any(|r| r.0 != usize::MAX) {
-            rows.retain(|r| r.0 != usize::MAX);
+        if q.is_none() && rows.iter().any(|r| r.1 != usize::MAX) {
+            rows.retain(|r| r.1 != usize::MAX);
         }
         rows.sort_by(|a, b| {
             (a.0, a.1)
@@ -288,7 +302,7 @@ impl Provider for Apps {
                 .then_with(|| self.apps[a.2].name.cmp(&self.apps[b.2].name))
         });
         rows.into_iter()
-            .map(|(registered, score, i)| {
+            .map(|(score, registered, i)| {
                 let mut item = self.item(i, score.0);
                 if registered == 0 && openers.has_default {
                     item.subtitle = Some("Default app".to_string());
@@ -435,6 +449,47 @@ mod tests {
         // Without a default the first app keeps its own description.
         let rows = apps.open_with_rows("", &openers(&["draw"], false));
         assert_eq!(rows[0].subtitle.as_deref(), Some("Draw things"));
+    }
+
+    #[test]
+    fn a_typed_name_beats_the_registered_order_and_a_keyword() {
+        let mut apps = Apps::new(vec![
+            app("ink", "Name=Inkscape\nKeywords=drawing;\nExec=ink %F"),
+            app("draw", "Name=Office Draw\nExec=draw %U"),
+            app("other", "Name=Drawboard\nExec=other %U"),
+            app("v1", "Name=Viewer\nExec=v1 %U"),
+            app("v2", "Name=Viewer\nExec=v2 %U"),
+        ]);
+        let found = openers(&["ink", "draw", "v2"], true);
+        let keys = |rows: Vec<Item>| rows.into_iter().map(|i| i.key).collect::<Vec<_>>();
+        assert_eq!(
+            keys(apps.open_with_rows("draw", &found)),
+            ["app:other", "app:draw", "app:ink"]
+        );
+        // Equal matches: the registered app first.
+        assert_eq!(
+            keys(apps.open_with_rows("viewer", &found)),
+            ["app:v2", "app:v1"]
+        );
+    }
+
+    #[test]
+    fn an_unlisted_app_is_offered_only_for_the_types_it_opens() {
+        let mut apps = Apps::new(vec![
+            app("edit", "Name=Editor\nExec=edit %F"),
+            app(
+                "mount",
+                "Name=Image Mounter\nExec=mount %U\nMimeType=application/x-iso;\nNoDisplay=true",
+            ),
+        ]);
+        assert!(apps.query("mounter").is_empty());
+        let rows = apps.open_with_rows("", &openers(&["mount"], true));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "Image Mounter");
+        assert!(
+            apps.open_with_rows("mounter", &openers(&["edit"], true))
+                .is_empty()
+        );
     }
 
     #[test]

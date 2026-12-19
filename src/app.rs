@@ -44,7 +44,7 @@ pub enum Message {
     Reveal,
     /// Ctrl-O on a file: list the apps that open it.
     OpenWith,
-    /// The apps registered for the file in row `.1`, for search number `.0`.
+    /// The apps registered for the file in row `.1`, for lookup number `.0`.
     Openers(u64, Box<Item>, crate::open_with::Openers),
     /// The preview key: preview the selected file and hide.
     Preview,
@@ -134,6 +134,8 @@ pub struct Sextant {
     ai_task: Option<cosmic::iced::task::Handle>,
     /// Numbers searches, so late rows for an old query are dropped.
     file_search: u64,
+    /// Numbers the lookups of a file's apps; a new search makes one under way stale.
+    openers_asked: u64,
     /// The client's send time for the show in progress, until its first frame.
     pending_show: Option<u128>,
     /// The first list line drawn; the list scrolls to keep the selection in view.
@@ -230,6 +232,7 @@ impl Sextant {
             self.moved = false;
             return Task::none();
         }
+        self.openers_asked += 1;
         let ranked = self.engine.search(&self.query, self.mode, now_secs());
         // The row Enter acts on is chosen from the ranking, then found again
         // among the grouped rows.
@@ -318,7 +321,7 @@ impl Sextant {
     }
 
     /// Asks which apps open the selected file; nothing for other rows.
-    fn find_openers(&self) -> Task<Message> {
+    fn find_openers(&mut self) -> Task<Message> {
         let Some(file) = self
             .results
             .get(self.selected)
@@ -327,7 +330,8 @@ impl Sextant {
         else {
             return Task::none();
         };
-        let n = self.file_search;
+        self.openers_asked += 1;
+        let n = self.openers_asked;
         cosmic::task::future(async move {
             let path = std::path::PathBuf::from(&file.key);
             let openers = tokio::task::spawn_blocking(move || crate::open_with::openers(&path))
@@ -340,8 +344,6 @@ impl Sextant {
     /// Lists the apps for `file` with an empty field, keeping the search to
     /// come back to.
     fn choose_app(&mut self, file: Item, openers: crate::open_with::Openers) -> Task<Message> {
-        // Late rows belong to the search being left.
-        self.file_search += 1;
         self.recall = None;
         self.open_with = Some(OpenWith {
             file,
@@ -350,10 +352,23 @@ impl Sextant {
                 query: std::mem::take(&mut self.query),
                 results: std::mem::take(&mut self.results),
                 selected: self.selected,
-                moved: self.moved,
+                // The user chose this file: late rows must not move off it.
+                moved: true,
             },
         });
         self.refresh()
+    }
+
+    /// Puts the search back that the app list replaced.
+    fn leave_apps(&mut self) {
+        let Some(OpenWith { back, .. }) = self.open_with.take() else {
+            return;
+        };
+        self.openers_asked += 1;
+        self.query = back.query;
+        self.results = back.results;
+        self.selected = back.selected;
+        self.moved = back.moved;
     }
 
     /// Hands the selected file to the previewer and hides the launcher, as Ctrl-Enter's
@@ -486,6 +501,7 @@ impl Application for Sextant {
             ai_tool,
             config: config.clone(),
             open_with: None,
+            openers_asked: 0,
             ai: None,
             ai_task: None,
             file_search: 0,
@@ -539,12 +555,7 @@ impl Sextant {
                 Task::none()
             }
             Message::Escape if self.open_with.is_some() => {
-                if let Some(OpenWith { back, .. }) = self.open_with.take() {
-                    self.query = back.query;
-                    self.results = back.results;
-                    self.selected = back.selected;
-                    self.moved = back.moved;
-                }
+                self.leave_apps();
                 text_input::move_cursor_to_end(search_id())
             }
             Message::Control(Command::Quit) => {
@@ -560,6 +571,7 @@ impl Sextant {
                 if config != self.config {
                     log("settings changed");
                     self.apply_config(config);
+                    self.leave_apps();
                     if self.surface.is_some() {
                         return self.refresh();
                     }
@@ -657,7 +669,7 @@ impl Sextant {
             Message::OpenWith => self.find_openers(),
             Message::Openers(n, file, openers) => {
                 // The user moved on while the apps were looked up.
-                let current = n == self.file_search
+                let current = n == self.openers_asked
                     && self.surface.is_some()
                     && self.ai.is_none()
                     && self.open_with.is_none()
@@ -719,22 +731,15 @@ impl Sextant {
             Message::LateResults(n, Some(items))
                 if n == self.file_search && self.surface.is_some() =>
             {
-                let key = self.results.get(self.selected).map(|i| i.key.clone());
-                self.engine.merge(&mut self.results, items, now_secs());
-                // The target row is chosen from the ranking, then found again
-                // among the grouped rows.
-                let target = self
-                    .results
-                    .get(selection_after_late_rows(
-                        &self.results,
-                        key.as_deref(),
-                        self.moved,
-                    ))
-                    .map(|i| i.key.clone());
-                self.results = layout::group(std::mem::take(&mut self.results));
-                self.selected = target
-                    .and_then(|k| self.results.iter().position(|i| i.key == k))
-                    .unwrap_or(0);
+                // While choosing an app they belong to the search behind the list.
+                let (results, selected, moved) = match &mut self.open_with {
+                    Some(choosing) => {
+                        let back = &mut choosing.back;
+                        (&mut back.results, &mut back.selected, back.moved)
+                    }
+                    None => (&mut self.results, &mut self.selected, self.moved),
+                };
+                merge_late(&self.engine, results, selected, moved, items, now_secs());
                 Task::none()
             }
             Message::LateResults(..) => Task::none(),
@@ -787,6 +792,14 @@ impl Sextant {
             Message::Loaded(Loaded(slot)) => {
                 if let Some(p) = slot.lock().ok().and_then(|mut s| s.take()) {
                     self.engine.add(p);
+                    if self.open_with.is_some() {
+                        let key = self.results.get(self.selected).map(|i| i.key.clone());
+                        let task = self.refresh();
+                        self.selected = key
+                            .and_then(|k| self.results.iter().position(|i| i.key == k))
+                            .unwrap_or(0);
+                        return task;
+                    }
                     if !self.query.is_empty() {
                         return self.refresh();
                     }
@@ -988,7 +1001,7 @@ impl Sextant {
         let list = layout::list_height(&heights);
         body = body.push(match &self.open_with {
             Some(choosing) => {
-                view::open_with_line(pal, &choosing.file.title, !self.results.is_empty())
+                view::open_with_line(pal, choosing.file_name(), !self.results.is_empty())
             }
             None => view::chips(pal, self.mode),
         });
@@ -1261,6 +1274,28 @@ pub fn default_selection(results: &[Item]) -> usize {
         .unwrap_or(0)
 }
 
+/// Adds late rows to `results` and keeps `selected` on the row it should be on.
+fn merge_late(
+    engine: &Engine,
+    results: &mut Vec<Item>,
+    selected: &mut usize,
+    moved: bool,
+    items: Vec<Item>,
+    now: u64,
+) {
+    let key = results.get(*selected).map(|i| i.key.clone());
+    engine.merge(results, items, now);
+    // The target row is chosen from the ranking, then found again among the
+    // grouped rows.
+    let target = results
+        .get(selection_after_late_rows(results, key.as_deref(), moved))
+        .map(|i| i.key.clone());
+    *results = layout::group(std::mem::take(results));
+    *selected = target
+        .and_then(|k| results.iter().position(|i| i.key == k))
+        .unwrap_or(0);
+}
+
 /// Where the selection goes when late rows are merged in. Until the user
 /// moves it, it follows [`default_selection`], so a file found a moment after
 /// the instant rows wins over the web fallback; after a move it stays on the
@@ -1426,6 +1461,41 @@ mod tests {
         // After a move, the selection stays on the row the user chose.
         assert_eq!(selection_after_late_rows(&merged, Some("Web"), true), 2);
         assert_eq!(selection_after_late_rows(&merged, Some("Gone"), true), 0);
+    }
+
+    #[test]
+    fn late_rows_join_the_search_and_leave_a_chosen_row_selected() {
+        let engine = Engine::new(Vec::new(), crate::frecency::Frecency::default());
+        let keyed = |kind, provider, key: &str| Item {
+            key: key.to_string(),
+            provider,
+            ..row(kind)
+        };
+        let path = keyed(Kind::Path, ProviderId::Paths, "/a/notes.txt");
+        let web = keyed(Kind::Web, ProviderId::Web, "web:notes");
+        let late = keyed(Kind::File, ProviderId::Files, "/b/notes.txt");
+        let keys = |rows: &[Item]| rows.iter().map(|i| i.key.clone()).collect::<Vec<_>>();
+
+        let mut results = vec![path.clone(), web.clone()];
+        let mut selected = 1;
+        merge_late(
+            &engine,
+            &mut results,
+            &mut selected,
+            true,
+            vec![late.clone()],
+            0,
+        );
+        assert_eq!(
+            keys(&results),
+            ["/a/notes.txt", "/b/notes.txt", "web:notes"]
+        );
+        assert_eq!(selected, 2);
+
+        let mut results = vec![path, web];
+        let mut selected = 1;
+        merge_late(&engine, &mut results, &mut selected, false, vec![late], 0);
+        assert_eq!(selected, 0);
     }
 
     fn file_row() -> Item {

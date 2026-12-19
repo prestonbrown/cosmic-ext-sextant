@@ -206,7 +206,7 @@ Space-bar Quick Look, `15% of 85`) are marked "27".
 | Clipboard history: search, copy, clear | Same, through data control; images and files included; retention setting; excludes password-manager copies (`x-kde-passwordManagerHint` and similar) |
 | Ask Siri | Ask AI: one-shot answers in the first release. See AI |
 | Hold Command to show a file's location | Hold Alt to show the path; Ctrl + Enter opens the containing folder |
-| Open a file with another app | Ctrl + O lists the apps for the file's type (from `gio`), the default first; typing searches every app that takes files |
+| Open a file with another app | Ctrl + O lists the apps for the file's type (from `gio`), the default first; typing ranks every app that takes files by match |
 | Drag a result to copy it | Drag a file result out to a file manager |
 | Live Text in images | Not in the first release |
 | Settings: result categories on or off | Same, per provider |
