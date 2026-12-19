@@ -8,7 +8,8 @@ Usage:
   scripts/gen-third-party.py --check     fail if the committed file is out of date
 
 Exits 1 and lists the crates on stderr when a license is not on the compatible list.
-Needs a populated cargo registry (run `cargo fetch` first).
+Needs a populated cargo registry (run `cargo fetch` first) and sources that are not vendored:
+with `cargo vendor` sources the crates in git repositories lose their license files.
 """
 import hashlib
 import json
