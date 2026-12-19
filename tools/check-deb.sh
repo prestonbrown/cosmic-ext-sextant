@@ -26,12 +26,15 @@ for f in /usr/bin/cosmic-ext-sextant \
     /etc/xdg/autostart/io.github.prestonbrown.cosmic-ext-sextant.desktop \
     /usr/share/icons/hicolor/scalable/apps/io.github.prestonbrown.cosmic-ext-sextant.svg \
     /usr/share/metainfo/io.github.prestonbrown.cosmic-ext-sextant.metainfo.xml \
-    /usr/share/man/man1/cosmic-ext-sextant.1.gz \
-    /usr/share/doc/cosmic-ext-sextant/THIRD-PARTY-LICENSES.md.gz \
     /usr/share/doc/cosmic-ext-sextant/copyright; do
     test -e "$f" || { echo "missing $f"; exit 1; }
 done
-ls /usr/share/doc/cosmic-ext-sextant/
+# Container images drop man pages and most docs from what dpkg unpacks, so these two
+# are checked in the package itself.
+for f in ./usr/share/man/man1/cosmic-ext-sextant.1.gz \
+    ./usr/share/doc/cosmic-ext-sextant/THIRD-PARTY-LICENSES.md.gz; do
+    dpkg-deb -c /pkg.deb | grep -q " $f\$" || { echo "not in the package: $f"; exit 1; }
+done
 
 echo "--- dependencies"
 dpkg -s cosmic-ext-sextant | grep -E "^(Depends|Recommends|Suggests):"
