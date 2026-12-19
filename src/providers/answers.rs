@@ -172,8 +172,15 @@ fn cache_path() -> PathBuf {
     cache.join("cosmic-ext-sextant/eurofxref-daily.xml")
 }
 
+/// Whether the rates feed should be fetched now: only while Answers is switched on, and
+/// when there is no cached copy or it is older than [`REFRESH`].
+fn refresh_due(age: Option<Duration>, answers_on: bool) -> bool {
+    answers_on && age.is_none_or(|a| a >= REFRESH)
+}
+
 /// Loads cached rates at once, then refreshes from the ECB in the background
-/// whenever the cache is older than [`REFRESH`]. The request carries no query text.
+/// whenever the cache is older than [`REFRESH`], unless the Answers switch in Settings is
+/// off. The request carries no query text.
 pub fn start_rates(slot: RatesSlot) {
     std::thread::Builder::new()
         .name("rates".into())
@@ -191,7 +198,9 @@ pub fn start_rates(slot: RatesSlot) {
                     .and_then(|m| m.modified())
                     .ok()
                     .and_then(|t| t.elapsed().ok());
-                if age.is_none_or(|a| a >= REFRESH) {
+                let answers_on =
+                    crate::config::Config::load().provider_enabled(ProviderId::Answers);
+                if refresh_due(age, answers_on) {
                     match fetch() {
                         Ok(xml) => match Rates::from_ecb_xml(&xml) {
                             Some(r) => {
@@ -242,6 +251,16 @@ mod tests {
         assert!(slow.take().is_none(), "a newer query clears it");
         a.query("hello");
         assert!(slow.take().is_none(), "not math is never handed on");
+    }
+
+    #[test]
+    fn rates_are_fetched_only_when_answers_is_on_and_the_cache_is_old_or_missing() {
+        let day = Duration::from_secs(24 * 3600);
+        assert!(refresh_due(None, true));
+        assert!(refresh_due(Some(day), true));
+        assert!(!refresh_due(Some(Duration::from_secs(60)), true));
+        assert!(!refresh_due(None, false));
+        assert!(!refresh_due(Some(day), false));
     }
 
     #[test]
