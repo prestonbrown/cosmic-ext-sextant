@@ -1,6 +1,6 @@
 //! The control socket between `cosmic-ext-sextant toggle` and the resident service.
 //!
-//! One line per command: `toggle <µs>`, `show <µs>`, `hide`, `preview` or `clear-clipboard`. The number is the
+//! One line per command: `toggle <µs>`, `show <µs>`, `hide`, `preview`, `clear-clipboard` or `quit`. The number is the
 //! client's CLOCK_REALTIME send time in microseconds, so the service can log how
 //! long a show took from the key press that caused it. `preview` is the one command the
 //! service answers: `ok` when Sextant is showing, so the key was its to handle, `no` when not.
@@ -23,6 +23,8 @@ pub enum Command {
     Preview,
     /// Empties the clipboard history, keeping pinned entries.
     ClearClipboard,
+    /// Stops the service.
+    Quit,
 }
 
 impl Command {
@@ -42,6 +44,7 @@ impl Command {
             "hide" => Command::Hide,
             "preview" => Command::Preview,
             "clear-clipboard" => Command::ClearClipboard,
+            "quit" => Command::Quit,
             _ => return None,
         };
         Some(cmd)
@@ -54,6 +57,7 @@ impl Command {
             Command::Hide => "hide\n".to_string(),
             Command::Preview => "preview\n".to_string(),
             Command::ClearClipboard => "clear-clipboard\n".to_string(),
+            Command::Quit => "quit\n".to_string(),
         }
     }
 }
@@ -149,6 +153,7 @@ mod tests {
             Command::parse("clear-clipboard\n"),
             Some(Command::ClearClipboard)
         );
+        assert_eq!(Command::parse("quit\n"), Some(Command::Quit));
     }
 
     #[test]
@@ -165,7 +170,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_and_empty_lines() {
-        assert_eq!(Command::parse("quit"), None);
+        assert_eq!(Command::parse("frobnicate"), None);
         assert_eq!(Command::parse(""), None);
     }
 
@@ -194,6 +199,7 @@ mod tests {
             Command::Hide,
             Command::Preview,
             Command::ClearClipboard,
+            Command::Quit,
         ] {
             assert_eq!(Command::parse(&c.to_line()), Some(c));
         }

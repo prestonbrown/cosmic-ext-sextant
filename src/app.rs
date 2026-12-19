@@ -483,6 +483,10 @@ impl Sextant {
                 self.stop_ai();
                 Task::none()
             }
+            Message::Control(Command::Quit) => {
+                log("quit requested");
+                cosmic::iced::exit()
+            }
             Message::Control(Command::ClearClipboard) => {
                 log("clearing the clipboard history, pinned entries kept");
                 self.clip.clear(true);

@@ -172,8 +172,8 @@ account status. It does not record queries unless `SEXTANT_TRACE=1` is set.
 
 ## Stop the service
 
-There is no quit command. Escape only closes the launcher. To stop the service, run
-`pkill -f 'cosmic-ext-sextant serve'`. It starts again at your next login, or at the next
+Escape closes the launcher; the service keeps running. To stop it, run
+`cosmic-ext-sextant quit`. It starts again at your next login, or at the next
 `cosmic-ext-sextant toggle`.
 
 ## Uninstall

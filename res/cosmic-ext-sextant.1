@@ -3,7 +3,7 @@
 cosmic-ext-sextant \- keyboard launcher for the COSMIC desktop
 .SH SYNOPSIS
 .B cosmic-ext-sextant
-.RB [ serve | toggle | show | hide | preview | settings ]
+.RB [ serve | toggle | show | hide | quit | preview | settings ]
 .br
 .B cosmic-ext-sextant
 .RB [ \-\-version | \-\-help ]
@@ -24,6 +24,9 @@ Show the launcher. Starts the service if none is running.
 .TP
 .B hide
 Hide the launcher.
+.TP
+.B quit
+Stop the service and wait until it has exited. Does nothing if it is not running.
 .TP
 .B preview
 Preview the selected file in cosmic-ext-previewer. Exits 0 when Sextant is open, 1 otherwise.
