@@ -25,7 +25,7 @@ Download `cosmic-ext-sextant_<version>_amd64.deb` from the
 [releases page](https://github.com/prestonbrown/cosmic-ext-sextant/releases) and install it:
 
 ```sh
-sudo apt install ./cosmic-ext-sextant_0.1.0_amd64.deb
+sudo apt install ./cosmic-ext-sextant_0.5.0_amd64.deb
 ```
 
 The release page also has `SHA256SUMS`. The package is built on Ubuntu 24.04 and installs on

@@ -1,6 +1,6 @@
-cosmic-ext-sextant (0.1.0) unstable; urgency=medium
+cosmic-ext-sextant (0.5.0) unstable; urgency=medium
 
-  * First release.
+  * First public release.
   * Finds apps, open windows, files, settings pages and system actions as
     you type.
   * Answers math, unit, currency and time zone questions.
