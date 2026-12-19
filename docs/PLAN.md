@@ -118,9 +118,18 @@ and stream-json answers "capital of France?" with "Paris" in 1.5 s end to end on
 3 s on). `--bare` is out: it skips OAuth, so a subscription login stops working. Haiku is
 the default; settings override the tool and model. Codex (`codex exec`) and Gemini
 (`gemini -p`) are built from their documented flags and are untested: neither was
-installed when this was written. The row "Ask Claude" sits above the web row; Enter streams the answer into a
+installed when this was written (the table of tools, Ollama and the written command are in
+the "More AI tools" item below). The row "Ask Claude" sits above the web row; Enter streams the answer into a
 panel under the field, Enter again copies it, Escape goes back to the list.
 Done.
+
+**More AI tools.**
+`src/ai/tools.rs` holds one table row per tool (Claude, Codex, Gemini, Grok, Qwen Code,
+GitHub Copilot, Mistral Vibe); `src/ai/ollama.rs` lists and streams local models;
+`src/ai/custom.rs` runs a user-written command. `tools/ai-check.sh` drives all three in
+vdesk with stand-in programs and a fake Ollama. Only `claude` was ever run against its real
+service; the other tools' flags come from their official documentation and are untested
+against the programs. Done.
 
 **Open with.**
 Ctrl + Shift + O on a file row: `src/open_with.rs` asks `gio` for the registered apps on a worker, and the apps provider lists them.

@@ -2,8 +2,9 @@
 
 A keyboard launcher for the COSMIC desktop. It finds apps, open windows, files, system
 actions and Settings pages, answers math, unit, currency and time zone questions, keeps a
-clipboard history, and searches the web. If the `claude`, `codex` or `gemini`
-command-line tool is installed, it can also pass a question to it.
+clipboard history, and searches the web. It can also pass a question to an AI
+command-line tool you have installed, to a model running on your computer through
+Ollama, or to a command you write yourself.
 
 A small resident service keeps the launcher ready, so it is on screen within a few
 milliseconds of the key press (about 3 ms in the headless test desktop). The first show after
@@ -58,7 +59,8 @@ C library (glibc); the release package is built on Ubuntu 24.04 for that reason.
   for the Alt + Space file preview.
 - Optional: `plocate` (file search before the first scan ends) and `xdg-utils` (`xdg-open`
   opens files, links and mail).
-- Optional: the `claude`, `codex` or `gemini` command-line tool for Ask AI.
+- Optional, for Ask AI: one of the tools listed under [Ask AI tools](#ask-ai-tools), Ollama,
+  or any command you can run.
 - Optional: Evolution Data Server and GNOME Online Accounts for contacts and calendar.
 
 ## The Super key
@@ -92,7 +94,8 @@ and a free key such as Super+Space.
   `yt`, `w` (Wikipedia), `maps`, `crates`, and `gmail`, `drive`, `cal` for your Google
   account in the browser.
 - **Ask AI**: `/ask <question>`, or the "Ask Claude" row above the web row. Enter streams the
-  answer, Enter again copies it. Needs the `claude`, `codex` or `gemini` command-line tool.
+  answer, Enter again copies it. Needs an AI tool, Ollama or your own command; see
+  [Ask AI tools](#ask-ai-tools).
 - **Contacts and calendar**: names and meeting words, below apps. They come from Evolution
   Data Server, so add your account in GNOME Online Accounts (`gnome-online-accounts-gtk`).
   On Google's sign-in page, allow every permission. If an account stops syncing, Sextant
@@ -105,6 +108,39 @@ Search "sextant settings" (or run `cosmic-ext-sextant settings`) to choose the A
 model, turn clipboard recording off, set how long copies are kept, clear the history,
 switch result categories off, and take or give back the Super key. Changes apply to the
 running service at once.
+
+## Ask AI tools
+
+Sextant runs a tool you are already signed in to. It never reads their sign-in files, and
+it has no API keys of its own. Tools are found on `PATH`. **Automatic** takes the first one
+installed, in this order, then a local Ollama model.
+
+| Tool | Program | Runs with |
+|---|---|---|
+| Claude | `claude` | no tools, no settings files, no saved session |
+| Codex | `codex` | `codex exec` |
+| Gemini | `gemini` | `gemini -p` |
+| Grok (xAI Grok Build) | `grok` | read-only tools only |
+| Qwen Code | `qwen` | plan mode, shell, write and edit tools removed |
+| GitHub Copilot | `copilot` | shell, file write, URL and memory tools denied; no custom instructions |
+| Mistral Vibe | `vibe` | the "ask" approval policy, which denies every tool call when nobody can approve it |
+
+- Other programs are also called `grok`. Sextant offers it only when `grok --help` mentions
+  `--single`, which is xAI's.
+- Codex and Gemini run with their own defaults; Sextant does not restrict their tools.
+- Qwen Code, Copilot, Vibe and Grok keep their own session history. They have no option to
+  turn it off.
+- A tool's project instruction files are not read: questions run in a neutral folder.
+- **Ollama.** If Ollama is running on this computer with models installed, it appears in
+  Settings; pick a model. The row reads "Ask llama3.2, on this computer". Nothing leaves the
+  machine. Only the default address `127.0.0.1:11434` is used.
+- **Another command.** In Settings choose "Another command", give a name and a command such
+  as `my-ai --model {model} {prompt}`. It is split into words once and run directly, never
+  through a shell, so the question is one argument whatever it contains. Without `{prompt}`
+  the question goes to standard input. `{model}` is the Model box; with no model the word is
+  dropped, and the flag before it too. **Check** sends one short test question and says
+  "Not found", "No answer" or what it answered. Sextant does not restrict what your
+  command does.
 
 ## Keys
 
@@ -140,8 +176,9 @@ Sextant itself makes one network connection:
 Other programs that run only when you ask:
 
 - Enter on a web row opens your browser with `xdg-open`; Sextant sends nothing itself.
-- Enter on **Ask Claude** (or Codex, Gemini) runs that tool with your question. Nothing is
-  sent while you type. What the tool sends is up to the tool.
+- Enter on the **Ask** row runs the chosen tool with your question. Nothing is sent while
+  you type. What the tool sends is up to the tool. With Ollama the question goes only to
+  `127.0.0.1:11434` on this computer, never through a proxy.
 - Contacts and calendar come from Evolution Data Server over the session D-Bus. Sextant only
   reads them; the sync with Google or another provider is Evolution's.
 - Previews run the thumbnailers installed on your system on the selected file.

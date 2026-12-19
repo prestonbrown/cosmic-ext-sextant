@@ -28,7 +28,8 @@ before it is useful.
    It is indistinguishable from a first-party COSMIC app.
 4. **Extensible.** Others can write extensions. Second release: run existing Raycast
    extensions.
-5. **AI with no new account.** It uses the user's existing Claude, Codex or Gemini
+5. **AI with no new account.** It uses the user's existing Claude, Codex, Gemini, Grok,
+   Qwen Code, Copilot or Vibe
    sign-in by calling the CLI they already installed. Settings can override this.
 6. **Ships as a .deb.** There is no Flatpak: cosmic-comp withholds layer-shell, toplevel info
    and data-control from sandboxed clients, so a sandboxed Sextant cannot show its panel, list
@@ -59,6 +60,7 @@ before it is useful.
 - **Not looking like COSMIC**: a different font size, its own theme, web-view rendering.
 - **Reading other apps' credential files.** Sextant never opens `~/.claude`,
   `~/.codex` or `~/.gemini` token files. It runs the CLI and lets the CLI authenticate.
+  It holds no API keys and calls no online AI service itself.
 - **Sending anything off the machine without the user asking.** Currency rates are
   the only automatic network call. It goes to a public rate feed and carries no query text.
   Web suggestions are off by default. Query text goes to an online account (Gmail, Drive)
@@ -128,7 +130,7 @@ Super ──► cosmic-comp ──► `cosmic-ext-sextant toggle` (tiny client, 
         │  currency · time · clipboard · actions · settings · web · history   │
         │                                                                      │
         │  Out of process, started on demand: extension host (Node) ·         │
-        │  AI CLIs (claude / codex / gemini)                                   │
+        │  AI CLIs (table in src/ai/tools.rs) · Ollama on 127.0.0.1           │
         └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -319,8 +321,13 @@ The License section explains why GPLv3 matters here.
 
 Following the approach of the author's CAD Studio app:
 - Sextant runs the user's installed CLI and streams its output: `claude -p
-  --output-format stream-json`, `codex exec --json`, or `gemini` (its non-interactive JSON
-  mode, to be checked). The CLI uses the login it already has.
+  --output-format stream-json`, `codex exec`, `gemini -p` and others. One row of the table
+  in `src/ai/tools.rs` holds a tool's program, label, argument template, output format and
+  default model. The CLI uses the login it already has.
+- A question must not change files: a tool runs with its read-only or no-tools mode, and a
+  tool with none is not added. Codex and Gemini predate this rule and run with defaults.
+- Local models: Ollama's HTTP API on `127.0.0.1:11434`, no proxy, streamed.
+- "Another command": a user-written template run directly, never through a shell.
 - It finds them on `PATH` and in the usual install locations. **Settings > AI** chooses
   the provider and executable path, with a **Check** button that runs a version and
   auth probe.

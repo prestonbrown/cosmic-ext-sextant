@@ -18,8 +18,8 @@ answering keys within a few milliseconds.
 - `src/layout.rs`: pure, unit-tested sizing and grouping; every size constant lives here.
 - `src/engine.rs`, `fuzzy.rs`, `frecency.rs`, `history.rs`: query fan-out and ranking.
 - `src/providers/`: one file per result source (apps, windows, files, answers, web, …).
-  `src/clipboard/`, `src/accounts/` (Evolution Data Server), `src/ai.rs` (Ask AI via the
-  `claude`/`codex`/`gemini` CLIs), `src/superkey.rs` (taking over COSMIC's Launcher action).
+  `src/clipboard/`, `src/accounts/` (Evolution Data Server), `src/ai.rs` and `src/ai/` (Ask AI: a table of
+  CLI tools, Ollama, a user-written command), `src/superkey.rs` (taking over COSMIC's Launcher action).
 - `crates/sextant-answers`: calculator, units, currency, time zones.
 
 ## Build and check
@@ -38,6 +38,7 @@ just gate        # speed gate in vdesk: show p95 ≤ 50 ms, key-to-redraw p95 �
 - Run the speed gate at least twice for any change to the view, layout or a provider's
   fast path, and record the load (`uptime`) next to the numbers. It flakes past ~load 15.
   Nothing merges that makes the gate slower without a recorded reason.
+- `tools/ai-check.sh` checks Ask AI with stand-in programs and a fake Ollama in vdesk.
 - `tools/clipboard-check.sh` and `tools/eds-check.sh` are end-to-end checks for the
   clipboard watcher and the EDS client; run them when you touch those areas.
 
