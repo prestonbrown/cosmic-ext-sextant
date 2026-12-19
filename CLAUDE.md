@@ -8,7 +8,7 @@ answering keys within a few milliseconds.
 - `docs/DESIGN.md`: what Sextant does and why. `docs/PLAN.md`: milestones, what is done
   and left, the speed-gate record and hand-written expected values for tests. Planned and
   in-flight work is tracked there; update it when a milestone item lands.
-- `docs/COSMIC-CHECKLIST.md`: checks only Preston's real COSMIC desktop can run. Add an
+- `docs/COSMIC-CHECKLIST.md`: checks only a real COSMIC desktop can run. Add an
   item when a feature depends on COSMIC protocols that vdesk lacks.
 
 ## Layout
@@ -46,12 +46,12 @@ just gate        # speed gate in vdesk: show p95 â‰¤ 50 ms, key-to-redraw p95 â‰
 - Test UI in **vdesk** (headless sway, `~/.local/bin/vdesk`), never on the live desktop.
   `tools/speed-gate.sh` shows how: its own `SEXTANT_SOCKET`, scratch `XDG_*` dirs, and
   `SEXTANT_NO_IMPORT=1 SEXTANT_NO_ACCOUNTS=1 SEXTANT_NO_NOTIFY=1` so a test service never
-  reads Preston's clipboard history, contacts or calendar, or asks about Super.
+  reads the maintainer's clipboard history, contacts or calendar, or asks about Super.
   `SEXTANT_TRACE=1` logs each key for timing; it is off by default so queries never
   reach a log.
-- Without `SEXTANT_SOCKET`, `toggle` talks to the installed service Preston is using.
+- Without `SEXTANT_SOCKET`, `toggle` talks to the installed service the maintainer is using.
   Restarting or replacing that service, and installing a `.deb` (`just package`, then
-  `sudo apt install ../cosmic-ext-sextant_*_amd64.deb`), is his call: ask first.
+  `sudo apt install ../cosmic-ext-sextant_*_amd64.deb`), is the maintainer's call: ask first.
 - The service logs to its socket path with a `.log` extension
   (`$XDG_RUNTIME_DIR/cosmic-ext-sextant.log` by default).
 

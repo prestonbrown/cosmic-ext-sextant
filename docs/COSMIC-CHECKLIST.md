@@ -1,6 +1,6 @@
 # Checks only real COSMIC can run
 
-vdesk (headless sway) has no COSMIC protocols, so these need Preston's desktop.
+vdesk (headless sway) has no COSMIC protocols, so these need a real COSMIC desktop.
 Start with `target/release/cosmic-ext-sextant toggle` from a terminal; Escape closes it.
 The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with its latency.
 

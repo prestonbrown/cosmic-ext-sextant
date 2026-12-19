@@ -98,7 +98,7 @@ recent files on the empty query, drag out.
 
 **M4: clipboard history.** Sextant's own: it watches the clipboard through data control and
 keeps its own store, so no separate clipboard manager is needed. It must be good enough for
-Preston to uninstall `cosmic-ext-applet-clipboard-manager` (Flatpak), including a one-time
+the maintainer to uninstall `cosmic-ext-applet-clipboard-manager` (Flatpak), including a one-time
 import of that applet's saved history. Retention, password-manager exclusion, Ctrl-4,
 paste into the focused window.
 Done. On real COSMIC the watcher uses `ext_data_control_v1`.
