@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs a .deb with apt in a fresh container, runs it, then removes it and checks that
 # nothing is left. Usage: tools/check-deb.sh <file.deb> <image>   (image: ubuntu:24.04,
-# debian:13). DOCKER_CPUS limits the container's cores.
+# debian:13). DOCKER_CPUS limits the container's cores. With OLD_DEB set to an earlier
+# package, that one is installed first and the install under test is an upgrade.
 set -euo pipefail
 
 deb=$(realpath "${1:?usage: check-deb.sh file.deb image}")
@@ -9,10 +10,18 @@ image=${2:?usage: check-deb.sh file.deb image}
 cpus=()
 [ -z "${DOCKER_CPUS:-}" ] || cpus=(--cpus "$DOCKER_CPUS")
 
-docker run --rm "${cpus[@]}" -v "$deb":/pkg.deb:ro "$image" bash -euo pipefail -c '
+old=()
+[ -z "${OLD_DEB:-}" ] || old=(-v "$(realpath "$OLD_DEB")":/old.deb:ro)
+
+docker run --rm "${cpus[@]}" "${old[@]}" -v "$deb":/pkg.deb:ro "$image" bash -euo pipefail -c '
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
+if [ -e /old.deb ]; then
+    apt-get install -y --no-install-recommends /old.deb
+    echo "--- upgrade from $(dpkg-query -W -f="\${Version}" cosmic-ext-sextant)"
+fi
 apt-get install -y --no-install-recommends /pkg.deb
+echo "installed: $(dpkg-query -W -f="\${Version}" cosmic-ext-sextant)"
 
 echo "--- version"
 cosmic-ext-sextant --version
