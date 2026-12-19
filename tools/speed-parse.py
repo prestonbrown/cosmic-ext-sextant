@@ -20,7 +20,8 @@ import math
 import re
 import sys
 
-TRACE = re.compile(r"^\[(\d\d):(\d\d):(\d\d)\.(\d{6})\]\s+(.*)$")
+# Two threads can write at once, which leaves a stray "[" before the time.
+TRACE = re.compile(r"^\[+(\d\d):(\d\d):(\d\d)\.(\d{6})\]\s+(.*)$")
 SERVICE = re.compile(r"^\[(\d{13,})\]\s+(.*)$")
 ATTACH = re.compile(r"-> wl_surface#(\d+)\.attach\(wl_buffer#")
 CREATE = re.compile(r"-> wl_compositor#\d+\.create_surface\(new id wl_surface#(\d+)\)")
