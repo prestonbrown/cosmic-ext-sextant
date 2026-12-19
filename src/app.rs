@@ -162,6 +162,9 @@ pub struct Sextant {
     found_thumbs: view::Thumbs,
     /// The files asked for and not answered yet, in order.
     asked_thumbs: Vec<String>,
+    /// The row selected by a click, until something else selects. The list does
+    /// not scroll for it, so a second click lands on the same row.
+    clicked: Option<usize>,
     /// Part of a row the wheel has moved but the list has not.
     wheel: f32,
     /// The key that previews a file, when the previewer is installed; read again on each
@@ -202,8 +205,6 @@ impl Sextant {
         self.mode = Mode::All;
         self.recall = None;
         self.files.opened();
-        self.found_thumbs.clear();
-        self.asked_thumbs.clear();
         self.wheel = 0.0;
         self.accounts.poke();
         if crate::superkey::offer_due(
@@ -221,6 +222,7 @@ impl Sextant {
         }
         self.results = layout::group(std::mem::take(&mut self.results));
         self.list_top = 0;
+        self.clicked = None;
         self.pane.reset();
         self.surface_height = self.wanted_surface_height();
         let surface = layer_surface::get_layer_surface(SctkLayerSurfaceSettings {
@@ -248,6 +250,7 @@ impl Sextant {
             self.results = self.engine.open_with_rows(&self.query, &choosing.openers);
             self.selected = 0;
             self.list_top = 0;
+            self.clicked = None;
             self.moved = false;
             return Task::none();
         }
@@ -263,6 +266,7 @@ impl Sextant {
             .and_then(|k| self.results.iter().position(|i| i.key == k))
             .unwrap_or(0);
         self.list_top = 0;
+        self.clicked = None;
         self.moved = false;
         self.file_search += 1;
         let n = self.file_search;
@@ -433,6 +437,11 @@ impl Sextant {
         self.stop_ai();
         self.open_with = None;
         self.pending_show = None;
+        self.found_thumbs.clear();
+        self.asked_thumbs.clear();
+        if let Some(thumbs) = &self.thumbs {
+            thumbs.request([], crate::thumbnails::ThumbSize::Large);
+        }
         match self.surface.take() {
             Some(id) => {
                 log("hide");
@@ -533,6 +542,7 @@ impl Application for Sextant {
             thumbs,
             found_thumbs: view::Thumbs::new(),
             asked_thumbs: Vec::new(),
+            clicked: None,
             wheel: 0.0,
             applied_at: None,
             trace,
@@ -679,6 +689,8 @@ impl Sextant {
                 self.move_selection(by);
                 Task::none()
             }
+            // An answer covers the list.
+            Message::Wheel(_) if self.ai.is_some() => Task::none(),
             Message::Wheel(rows) => {
                 let (by, rest) = layout::wheel_rows(self.wheel, rows);
                 self.wheel = rest;
@@ -689,6 +701,7 @@ impl Sextant {
             }
             Message::Select(row) => {
                 self.move_selection(row as i32 - self.selected as i32);
+                self.clicked = Some(self.selected);
                 Task::none()
             }
             Message::Unfocused if self.surface.is_some() => text_input::focus(search_id()),
@@ -807,6 +820,9 @@ impl Sextant {
             }
             Message::Thumbnail(path, thumb) => {
                 let key = path.to_string_lossy().into_owned();
+                if self.surface.is_none() {
+                    return Task::none();
+                }
                 if let Some(t) = &thumb {
                     self.pane.accept_thumbnail(&key, t.pane.clone());
                 }
@@ -959,6 +975,7 @@ impl Sextant {
     fn move_selection(&mut self, by: i32) {
         self.recall = None;
         self.moved = true;
+        self.clicked = None;
         if !self.results.is_empty() {
             let last = self.results.len() as i32 - 1;
             self.selected = (self.selected as i32 + by).clamp(0, last) as usize;
@@ -1019,7 +1036,7 @@ impl Sextant {
             if let Some(row) = layout::entry_of_row(&entries, selected) {
                 // A section's first row scrolls its header into view too.
                 let first = match row.checked_sub(1).map(|h| entries[h]) {
-                    Some(Entry::Header(_)) => row - 1,
+                    Some(Entry::Header(_)) if self.clicked != Some(selected) => row - 1,
                     _ => row,
                 };
                 let avail = layout::list_height(&heights);
@@ -1055,6 +1072,9 @@ impl Sextant {
             // Enter is read from the key event (key_message), which knows
             // whether Ctrl was held at that moment.
             .on_input(Message::Query)
+            // Tab would move the keyboard to the pane's buttons, which take
+            // Enter as well as the list.
+            .on_tab(Message::Done)
             .on_unfocus(Message::Unfocused);
         let field: Element<'_, Message> = match &self.preview_key {
             Some(key) => view::capture_preview_key(input, key.clone()),
@@ -1626,6 +1646,24 @@ mod tests {
             wanted_thumbnails(&results, 1, &[0, 1, 2, 3], |k| k == "/a"),
             ["/b", "/c"]
         );
+    }
+
+    #[test]
+    fn the_wheel_moves_down_for_down_and_leaves_scrolling_widgets_alone() {
+        let wheel = |delta, status| {
+            let event = Event::Mouse(mouse::Event::WheelScrolled { delta });
+            match input_message(event, status, window::Id::unique()) {
+                Some(Message::Wheel(rows)) => Some(rows),
+                _ => None,
+            }
+        };
+        let ignored = event::Status::Ignored;
+        let notch_down = mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 };
+        assert_eq!(wheel(notch_down, ignored), Some(1.0));
+        // A row is 46 px.
+        let up_half_a_row = mouse::ScrollDelta::Pixels { x: 0.0, y: 23.0 };
+        assert_eq!(wheel(up_half_a_row, ignored), Some(-0.5));
+        assert_eq!(wheel(notch_down, event::Status::Captured), None);
     }
 
     #[test]

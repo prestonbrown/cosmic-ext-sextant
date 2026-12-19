@@ -120,6 +120,20 @@ mod tests {
     }
 
     #[test]
+    fn a_row_gets_a_small_picture_and_the_pane_the_whole_one() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("wide.png");
+        write_png(&path, 256, 128, png::ColorType::Rgba, &[9; 256 * 128 * 4]);
+        let thumb = ThumbCache::default().thumb(&path).unwrap();
+        let size = |h: &Handle| match h {
+            Handle::Rgba { width, height, .. } => (*width, *height),
+            _ => panic!("not raw pixels"),
+        };
+        assert_eq!(size(&thumb.row), (64, 32));
+        assert_eq!(size(&thumb.pane), (256, 128));
+    }
+
+    #[test]
     fn an_unchanged_file_is_decoded_once_and_a_rewritten_one_again() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("t.png");
