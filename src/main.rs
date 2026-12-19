@@ -5,6 +5,7 @@
 //!   cosmic-ext-sextant show | hide
 //!   cosmic-ext-sextant preview   preview the selected file; exit 0 if Sextant is open
 //!   cosmic-ext-sextant settings   the settings window
+//!   cosmic-ext-sextant --version | --help
 
 mod accounts;
 mod ai;
@@ -36,6 +37,9 @@ use std::time::{Duration, Instant};
 
 use ipc::{Command, log, now_us};
 
+const USAGE: &str =
+    "usage: cosmic-ext-sextant serve | toggle | show | hide | preview | settings | --version";
+
 fn main() {
     let arg = std::env::args().nth(1);
     let result: Result<(), Box<dyn std::error::Error>> = match arg.as_deref() {
@@ -45,10 +49,16 @@ fn main() {
         Some("settings") => settings::run(),
         Some("hide") => send(Command::Hide, false).map_err(Into::into),
         Some("preview") => std::process::exit(if preview() { 0 } else { 1 }),
+        Some("--version" | "-V") => {
+            println!("cosmic-ext-sextant {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        Some("--help" | "-h") => {
+            println!("{USAGE}");
+            return;
+        }
         _ => {
-            eprintln!(
-                "usage: cosmic-ext-sextant serve | toggle | show | hide | preview | settings"
-            );
+            eprintln!("{USAGE}");
             std::process::exit(2);
         }
     };
