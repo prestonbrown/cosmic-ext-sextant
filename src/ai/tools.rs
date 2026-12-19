@@ -130,13 +130,15 @@ pub const TOOLS: &[Tool] = &[
         output: Output::Plain,
         signature: Some("--single"),
     },
-    // Plan mode is read-only; the exclusions remove the write tools as well.
+    // Plan mode is read-only and the exclusions remove the write tools. Safe
+    // mode drops the user's own permission rules, which could allow them again.
     Tool {
         id: "qwen",
         program: "qwen",
         label: "Qwen Code",
         default_model: None,
         args: &[
+            Arg::Lit("--safe-mode"),
             Arg::Lit("--approval-mode=plan"),
             Arg::Lit("--exclude-tools=shell,write,edit"),
             Arg::ModelJoined("--model"),
@@ -165,14 +167,16 @@ pub const TOOLS: &[Tool] = &[
         output: Output::Plain,
         signature: None,
     },
-    // The "ask" policy denies every tool call that would need approval when
-    // there is no one to approve it.
+    // `--enabled-tools` leaves only the file reader in programmatic mode, so a
+    // per-tool "always" in the user's config cannot bring back a shell or an
+    // editor; the "ask" policy denies any call that would need approval.
     Tool {
         id: "vibe",
         program: "vibe",
         label: "Mistral Vibe",
         default_model: None,
         args: &[
+            Arg::Lit("--enabled-tools=read_file"),
             Arg::Lit("--approval-policy=ask"),
             Arg::ModelJoined("--model"),
             question(Some("--prompt"), true, true),
@@ -364,6 +368,7 @@ mod tests {
                 None,
                 [
                     "qwen",
+                    "--safe-mode",
                     "--approval-mode=plan",
                     "--exclude-tools=shell,write,edit",
                     &format!("--prompt={q}"),
@@ -392,9 +397,14 @@ mod tests {
             (
                 "vibe",
                 None,
-                ["vibe", "--approval-policy=ask", &format!("--prompt={q}")]
-                    .map(String::from)
-                    .to_vec(),
+                [
+                    "vibe",
+                    "--enabled-tools=read_file",
+                    "--approval-policy=ask",
+                    &format!("--prompt={q}"),
+                ]
+                .map(String::from)
+                .to_vec(),
             ),
         ];
         for (id, model, want) in cases {

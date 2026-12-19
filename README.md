@@ -121,9 +121,9 @@ installed, in this order, then a local Ollama model.
 | Codex | `codex` | `codex exec` |
 | Gemini | `gemini` | `gemini -p` |
 | Grok (xAI Grok Build) | `grok` | read-only tools only |
-| Qwen Code | `qwen` | plan mode, shell, write and edit tools removed |
+| Qwen Code | `qwen` | plan mode, shell, write and edit tools removed, your permission rules ignored (`--safe-mode`) |
 | GitHub Copilot | `copilot` | shell, file write, URL and memory tools denied; no custom instructions |
-| Mistral Vibe | `vibe` | the "ask" approval policy, which denies every tool call when nobody can approve it |
+| Mistral Vibe | `vibe` | only the file reader enabled, and the "ask" policy, which denies any call needing approval |
 
 - Other programs are also called `grok`. Sextant offers it only when `grok --help` mentions
   `--single`, which is xAI's.
