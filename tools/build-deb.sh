@@ -3,6 +3,7 @@
 # container check in tools/check-deb-local.sh both run this, so a package built on a
 # developer machine (newer glibc) is never what ships.
 # Needs root or sudo, and a Rust toolchain new enough for edition 2024 on PATH.
+# `tools/build-deb.sh deps` installs only the packages the build and the tests need.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,6 +17,8 @@ $SUDO apt-get update
 $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     build-essential ca-certificates debhelper dpkg-dev fakeroot git just \
     libwayland-dev libxkbcommon-dev pkg-config
+
+[ "${1:-}" != deps ] || exit 0
 
 cargo --version
 rm -rf dist
