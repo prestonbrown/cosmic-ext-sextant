@@ -19,6 +19,7 @@ mod fuzzy;
 mod history;
 mod ipc;
 mod layout;
+mod open_with;
 mod pane;
 mod previewer;
 mod providers;

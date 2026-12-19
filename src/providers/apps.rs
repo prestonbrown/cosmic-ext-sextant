@@ -169,6 +169,25 @@ impl Apps {
         self.apps.len()
     }
 
+    fn item(&self, i: usize, score: u32) -> Item {
+        let app = &self.apps[i];
+        Item {
+            provider: ProviderId::Apps,
+            key: format!("app:{}", app.id),
+            title: app.name.clone(),
+            subtitle: app.comment.clone(),
+            icon: self.icons[i].clone(),
+            score,
+            kind: Kind::App,
+        }
+    }
+
+    /// The app a row is for, while it is still installed.
+    fn app(&self, item: &Item) -> Option<&App> {
+        let id = item.key.strip_prefix("app:").unwrap_or(&item.key);
+        self.apps.iter().find(|a| a.id == id)
+    }
+
     /// The best of the name match and any alias match.
     fn score(&mut self, q: &Prepared, i: usize) -> Option<u32> {
         let app = &self.apps[i];
@@ -229,28 +248,70 @@ impl Provider for Apps {
         let Some(q) = self.fuzzy.prepare(query) else {
             return Vec::new();
         };
-        let mut items = Vec::new();
+        (0..self.apps.len())
+            .filter_map(|i| self.score(&q, i).map(|score| self.item(i, score)))
+            .collect()
+    }
+
+    /// Nothing typed lists the apps registered for the file's type in their
+    /// order, or every app that takes files when there are none. A query
+    /// searches both, the registered ones first.
+    fn open_with_rows(&mut self, query: &str, openers: &crate::open_with::Openers) -> Vec<Item> {
+        let rank = |app: &App| openers.ids.iter().position(|id| *id == app.id);
+        let q = self.fuzzy.prepare(query);
+        // Registered apps come first, by rank; the others by match, then name.
+        let mut rows: Vec<(usize, std::cmp::Reverse<u32>, usize)> = Vec::new();
         for i in 0..self.apps.len() {
-            let Some(score) = self.score(&q, i) else {
+            let registered = rank(&self.apps[i]);
+            if registered.is_none() && !crate::open_with::takes_files(&self.apps[i].exec) {
                 continue;
+            }
+            let score = match &q {
+                Some(q) => match self.score(q, i) {
+                    Some(score) => score,
+                    None => continue,
+                },
+                None => 0,
             };
-            let app = &self.apps[i];
-            items.push(Item {
-                provider: ProviderId::Apps,
-                key: format!("app:{}", app.id),
-                title: app.name.clone(),
-                subtitle: app.comment.clone(),
-                icon: self.icons[i].clone(),
-                score,
-                kind: Kind::App,
-            });
+            rows.push((
+                registered.unwrap_or(usize::MAX),
+                std::cmp::Reverse(score),
+                i,
+            ));
         }
-        items
+        if q.is_none() && rows.iter().any(|r| r.0 != usize::MAX) {
+            rows.retain(|r| r.0 != usize::MAX);
+        }
+        rows.sort_by(|a, b| {
+            (a.0, a.1)
+                .cmp(&(b.0, b.1))
+                .then_with(|| self.apps[a.2].name.cmp(&self.apps[b.2].name))
+        });
+        rows.into_iter()
+            .map(|(registered, score, i)| {
+                let mut item = self.item(i, score.0);
+                if registered == 0 && openers.has_default {
+                    item.subtitle = Some("Default app".to_string());
+                }
+                item
+            })
+            .collect()
+    }
+
+    fn open_with(&self, item: &Item, path: &str) -> Outcome {
+        self.app(item)
+            .and_then(|app| {
+                Some(Outcome::Launch {
+                    exec: crate::open_with::exec_for(&app.exec, path)?,
+                    app_id: app.id.clone(),
+                    terminal: app.terminal,
+                })
+            })
+            .unwrap_or(Outcome::Nothing)
     }
 
     fn activate(&self, item: &Item) -> Outcome {
-        let id = item.key.strip_prefix("app:").unwrap_or(&item.key);
-        match self.apps.iter().find(|a| a.id == id) {
+        match self.app(item) {
             Some(app) => Outcome::Launch {
                 exec: app.exec.clone(),
                 app_id: app.id.clone(),
@@ -338,6 +399,59 @@ mod tests {
 
     fn app(id: &str, body: &str) -> App {
         App::from_entry(&entry(id, body), &[], &["COSMIC".to_string()]).unwrap()
+    }
+
+    fn openers(ids: &[&str], has_default: bool) -> crate::open_with::Openers {
+        crate::open_with::Openers {
+            ids: ids.iter().map(|s| s.to_string()).collect(),
+            has_default,
+        }
+    }
+
+    #[test]
+    fn open_with_lists_registered_apps_in_order_and_searches_all_that_take_files() {
+        let mut apps = Apps::new(vec![
+            app("calc", "Name=Calculator\nExec=calc"),
+            app("draw", "Name=Draw\nComment=Draw things\nExec=draw %U"),
+            app("edit", "Name=Editor\nExec=edit %F"),
+            app("old", "Name=Old Viewer\nExec=old"),
+            app("pdf", "Name=Reader\nComment=Read\nExec=reader %f"),
+        ]);
+        let for_pdf = openers(&["pdf", "gone", "old"], true);
+        let titles = |rows: Vec<Item>| rows.into_iter().map(|i| i.title).collect::<Vec<_>>();
+
+        let rows = apps.open_with_rows("", &for_pdf);
+        assert_eq!(rows[0].subtitle.as_deref(), Some("Default app"));
+        assert_eq!(titles(rows), ["Reader", "Old Viewer"]);
+        assert_eq!(titles(apps.open_with_rows("dra", &for_pdf)), ["Draw"]);
+        assert_eq!(titles(apps.open_with_rows("reader", &for_pdf)), ["Reader"]);
+        // It takes no file and isn't registered for one.
+        assert!(apps.open_with_rows("calc", &for_pdf).is_empty());
+        // No app registered: every app that takes files, by name.
+        assert_eq!(
+            titles(apps.open_with_rows("", &openers(&[], false))),
+            ["Draw", "Editor", "Reader"]
+        );
+        // Without a default the first app keeps its own description.
+        let rows = apps.open_with_rows("", &openers(&["draw"], false));
+        assert_eq!(rows[0].subtitle.as_deref(), Some("Draw things"));
+    }
+
+    #[test]
+    fn open_with_starts_the_app_on_the_file() {
+        let mut apps = Apps::new(vec![app(
+            "edit",
+            "Name=Editor\nExec=edit %F\nTerminal=true",
+        )]);
+        let row = apps.open_with_rows("", &openers(&["edit"], true)).remove(0);
+        assert_eq!(
+            apps.open_with(&row, "/a b"),
+            Outcome::Launch {
+                exec: "edit '/a b'".to_string(),
+                app_id: "edit".to_string(),
+                terminal: true,
+            }
+        );
     }
 
     #[test]

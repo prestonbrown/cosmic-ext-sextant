@@ -20,6 +20,8 @@ chrono-tz = "0.10"
 nucleo-matcher = "0.3"
 ureq = "3"
 libc = "0.2"
+# Reads and writes Exec lines; the version libcosmic launches them with.
+shlex = "1.3"
 memchr = "2"
 ignore = "0.4"
 serde_json = "1"

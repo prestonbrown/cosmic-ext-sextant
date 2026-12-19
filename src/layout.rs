@@ -28,8 +28,8 @@ pub const LIST_PAD_BOTTOM: u32 = 8;
 pub const ROW_HEIGHT: u32 = 46;
 pub const HEADER_HEIGHT: u32 = 28;
 /// The list area is never shorter than this while the pane is shown, so the
-/// pane's content fits beside a short list.
-pub const PANE_MIN_HEIGHT: u32 = 340;
+/// pane's content fits beside a short list: a file's four keys and three facts.
+pub const PANE_MIN_HEIGHT: u32 = 384;
 /// Sextant's own corner radii, independent of the theme's.
 pub const PANEL_RADIUS: f32 = 14.0;
 pub const ROW_RADIUS: f32 = 8.0;
@@ -322,6 +322,7 @@ pub fn pane_actions(
     let mut out = vec![act(primary, "↵")];
     if crate::providers::paths::is_file_row(item) {
         out.push(act("Open folder", "Ctrl + Enter"));
+        out.push(act("Open with…", "Ctrl + O"));
         if let Some(key) = preview_key {
             out.push(act("Preview", key));
         }
@@ -833,6 +834,7 @@ mod tests {
             [
                 "Open: ↵",
                 "Open folder: Ctrl + Enter",
+                "Open with…: Ctrl + O",
                 "Preview: Alt + Space"
             ]
         );
@@ -842,7 +844,7 @@ mod tests {
             .into_iter()
             .map(|a| a.label)
             .collect();
-        assert_eq!(keys, ["Open", "Open folder"]);
+        assert_eq!(keys, ["Open", "Open folder", "Open with…"]);
         assert_eq!(
             actions(&item(Kind::Clip, "clip:1"), None),
             [
@@ -859,7 +861,7 @@ mod tests {
     fn a_pasted_path_gets_file_keys_but_a_web_address_does_not() {
         let mut path = item(Kind::Path, "/etc/hosts");
         path.key = "/etc/hosts".to_string();
-        assert_eq!(actions(&path, None).len(), 3);
+        assert_eq!(actions(&path, None).len(), 4);
         let mut url = item(Kind::Path, "example.com");
         url.key = "https://example.com".to_string();
         assert_eq!(actions(&url, None), ["Open: ↵"]);

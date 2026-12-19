@@ -19,6 +19,7 @@ use crate::frecency::Frecency;
 use crate::history::History;
 use crate::ipc::{self, Command, log, now_us};
 use crate::layout::{self, Entry};
+use crate::open_with::{OpenWith, Search};
 use crate::providers::files::Files;
 use crate::providers::{Item, Kind, Outcome, Provider, ProviderId, apps::Apps};
 use crate::view;
@@ -41,6 +42,10 @@ pub enum Message {
     /// Ctrl-Enter: a file's folder, a contact's address copied; any other row
     /// activates as with Enter.
     Reveal,
+    /// Ctrl-O on a file: list the apps that open it.
+    OpenWith,
+    /// The apps registered for the file in row `.1`, for search number `.0`.
+    Openers(u64, Box<Item>, crate::open_with::Openers),
     /// The preview key: preview the selected file and hide.
     Preview,
     /// `cosmic-ext-sextant preview`: the same, and the client is told whether it happened.
@@ -121,6 +126,8 @@ pub struct Sextant {
     /// The tool Ask AI runs now; shared with its result row.
     ai_tool: crate::ai::Tool,
     config: crate::config::Config,
+    /// The file an app is being chosen for; the list then holds apps.
+    open_with: Option<OpenWith>,
     /// The AI answer shown in place of the list, while one is.
     ai: Option<AiAnswer>,
     /// Stops the running question when the answer is dismissed.
@@ -216,6 +223,13 @@ impl Sextant {
 
     /// Runs the current query: instant rows now, file rows when the worker answers.
     fn refresh(&mut self) -> Task<Message> {
+        if let Some(choosing) = &self.open_with {
+            self.results = self.engine.open_with_rows(&self.query, &choosing.openers);
+            self.selected = 0;
+            self.list_top = 0;
+            self.moved = false;
+            return Task::none();
+        }
         let ranked = self.engine.search(&self.query, self.mode, now_secs());
         // The row Enter acts on is chosen from the ranking, then found again
         // among the grouped rows.
@@ -303,6 +317,45 @@ impl Sextant {
         task
     }
 
+    /// Asks which apps open the selected file; nothing for other rows.
+    fn find_openers(&self) -> Task<Message> {
+        let Some(file) = self
+            .results
+            .get(self.selected)
+            .filter(|i| self.ai.is_none() && crate::providers::paths::is_file_row(i))
+            .cloned()
+        else {
+            return Task::none();
+        };
+        let n = self.file_search;
+        cosmic::task::future(async move {
+            let path = std::path::PathBuf::from(&file.key);
+            let openers = tokio::task::spawn_blocking(move || crate::open_with::openers(&path))
+                .await
+                .unwrap_or_default();
+            Message::Openers(n, Box::new(file), openers)
+        })
+    }
+
+    /// Lists the apps for `file` with an empty field, keeping the search to
+    /// come back to.
+    fn choose_app(&mut self, file: Item, openers: crate::open_with::Openers) -> Task<Message> {
+        // Late rows belong to the search being left.
+        self.file_search += 1;
+        self.recall = None;
+        self.open_with = Some(OpenWith {
+            file,
+            openers,
+            back: Search {
+                query: std::mem::take(&mut self.query),
+                results: std::mem::take(&mut self.results),
+                selected: self.selected,
+                moved: self.moved,
+            },
+        });
+        self.refresh()
+    }
+
     /// Hands the selected file to the previewer and hides the launcher, as Ctrl-Enter's
     /// actions do. None when there is nothing to preview.
     fn preview_selected(&mut self) -> Option<Task<Message>> {
@@ -344,6 +397,7 @@ impl Sextant {
 
     fn hide(&mut self) -> Task<Message> {
         self.stop_ai();
+        self.open_with = None;
         self.pending_show = None;
         match self.surface.take() {
             Some(id) => {
@@ -431,6 +485,7 @@ impl Application for Sextant {
             installed,
             ai_tool,
             config: config.clone(),
+            open_with: None,
             ai: None,
             ai_task: None,
             file_search: 0,
@@ -482,6 +537,15 @@ impl Sextant {
             Message::Escape if self.ai.is_some() => {
                 self.stop_ai();
                 Task::none()
+            }
+            Message::Escape if self.open_with.is_some() => {
+                if let Some(OpenWith { back, .. }) = self.open_with.take() {
+                    self.query = back.query;
+                    self.results = back.results;
+                    self.selected = back.selected;
+                    self.moved = back.moved;
+                }
+                text_input::move_cursor_to_end(search_id())
             }
             Message::Control(Command::Quit) => {
                 log("quit requested");
@@ -558,7 +622,9 @@ impl Sextant {
                 files
             }
             Message::Move(-1)
-                if self.selected == 0 && (self.query.is_empty() || self.recall.is_some()) =>
+                if self.selected == 0
+                    && self.open_with.is_none()
+                    && (self.query.is_empty() || self.recall.is_some()) =>
             {
                 let back = self.recall.map_or(0, |r| r + 1);
                 let Some(q) = self.history.get(back).map(str::to_string) else {
@@ -568,6 +634,7 @@ impl Sextant {
                 self.query = q;
                 Task::batch([self.refresh(), text_input::move_cursor_to_end(search_id())])
             }
+            Message::SetMode(_) if self.open_with.is_some() => Task::none(),
             Message::SetMode(mode) => {
                 self.mode = if self.mode == mode { Mode::All } else { mode };
                 self.refresh()
@@ -586,6 +653,35 @@ impl Sextant {
                 let avail = layout::list_height(&heights);
                 let rows = layout::rows_in_view(&entries, &heights, self.list_top, avail);
                 self.handle(Message::Move(dir * rows as i32))
+            }
+            Message::OpenWith => self.find_openers(),
+            Message::Openers(n, file, openers) => {
+                // The user moved on while the apps were looked up.
+                let current = n == self.file_search
+                    && self.surface.is_some()
+                    && self.ai.is_none()
+                    && self.open_with.is_none()
+                    && self
+                        .results
+                        .get(self.selected)
+                        .is_some_and(|i| i.key == file.key);
+                if !current {
+                    return Task::none();
+                }
+                self.choose_app(*file, openers)
+            }
+            Message::Activate | Message::Reveal if self.open_with.is_some() => {
+                let (Some(choosing), Some(app)) =
+                    (&self.open_with, self.results.get(self.selected))
+                else {
+                    return Task::none();
+                };
+                let outcome = self.engine.open_with(app, &choosing.file, now_secs());
+                if outcome == Outcome::Nothing {
+                    return Task::none();
+                }
+                self.history.push(&choosing.back.query);
+                Task::batch([run(outcome), self.hide()])
             }
             Message::Activate if self.ai.is_some() => {
                 // Enter on a finished answer copies it.
@@ -858,7 +954,12 @@ impl Sextant {
             return widget::Space::new().into();
         }
         let pal = view::Palette::current();
-        let input = text_input::text_input("Search apps, files, answers…", &self.query)
+        let hint = if self.open_with.is_some() {
+            "Search apps…"
+        } else {
+            "Search apps, files, answers…"
+        };
+        let input = text_input::text_input(hint, &self.query)
             .padding([0, layout::INPUT_PAD_X])
             .leading_icon(view::search_glyph(pal))
             .id(search_id())
@@ -885,7 +986,12 @@ impl Sextant {
         }
         let (entries, heights) = self.lines();
         let list = layout::list_height(&heights);
-        body = body.push(view::chips(pal, self.mode));
+        body = body.push(match &self.open_with {
+            Some(choosing) => {
+                view::open_with_line(pal, &choosing.file.title, !self.results.is_empty())
+            }
+            None => view::chips(pal, self.mode),
+        });
         if list > 0 {
             let rows = view::list(
                 pal,
@@ -932,6 +1038,9 @@ fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Opt
         Key::Character(c) if modifiers.control() && c == "n" => Some(Message::Move(1)),
         Key::Named(Named::Enter) if modifiers.control() => Some(Message::Reveal),
         Key::Named(Named::Enter) => Some(Message::Activate),
+        Key::Character(c) if modifiers.control() && c.eq_ignore_ascii_case("o") => {
+            Some(Message::OpenWith)
+        }
         Key::Character(c) if modifiers.control() && c.eq_ignore_ascii_case("d") => {
             Some(Message::ClipDelete)
         }

@@ -194,6 +194,35 @@ impl Engine {
         outcome
     }
 
+    /// The apps to open a file with, best first; see [`Provider::open_with_rows`].
+    /// Switching app results off doesn't empty it.
+    pub fn open_with_rows(
+        &mut self,
+        query: &str,
+        openers: &crate::open_with::Openers,
+    ) -> Vec<Item> {
+        let mut rows: Vec<Item> = self
+            .providers
+            .iter_mut()
+            .flat_map(|p| p.open_with_rows(query, openers))
+            .collect();
+        rows.truncate(MAX_RESULTS);
+        rows
+    }
+
+    /// Opens `file` with the app `item`; records the file as picked.
+    pub fn open_with(&mut self, item: &Item, file: &Item, now: u64) -> Outcome {
+        let outcome = self
+            .providers
+            .iter()
+            .find(|p| p.id() == item.provider)
+            .map_or(Outcome::Nothing, |p| p.open_with(item, &file.key));
+        if outcome != Outcome::Nothing {
+            self.frecency.record(&file.key, now);
+        }
+        outcome
+    }
+
     /// The pane's content for `item`: its provider's preview, plus how often
     /// it was opened when that is worth saying.
     pub fn preview(&self, item: &Item) -> Preview {

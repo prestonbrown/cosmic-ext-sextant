@@ -538,6 +538,29 @@ pub fn chips<'a>(pal: Palette, active: Mode) -> Element<'a, Message> {
         .into()
 }
 
+/// The line in the chips' place while choosing an app: "Open budget.ods with",
+/// or that no app matches.
+pub fn open_with_line<'a>(pal: Palette, file: &str, found: bool) -> Element<'a, Message> {
+    let text = if found {
+        format!("Open {file} with")
+    } else {
+        format!("No matching app opens {file}")
+    };
+    let line = widget::Row::new()
+        .spacing(layout::CHIP_GAP)
+        .push(one_line(
+            widget::text::caption(text).class(text_color(pal.muted)),
+        ))
+        .push(widget::Space::new().width(Length::Fill))
+        .push(widget::text::caption("Escape goes back").class(text_color(pal.faint)));
+    widget::container(line)
+        .padding([layout::CHIP_PAD_Y, layout::CHIPS_PAD_X])
+        .width(Length::Fill)
+        .height(Length::Fixed(layout::CHIPS_HEIGHT as f32))
+        .align_y(Alignment::Start)
+        .into()
+}
+
 /// The list area: lines `top..` of `entries`, as many as fit in `height`.
 #[allow(clippy::too_many_arguments)]
 pub fn list<'a>(

@@ -17,7 +17,7 @@ Rules-Requires-Root: no
 Package: cosmic-ext-sextant
 Architecture: amd64 arm64
 Depends: ${misc:Depends}, ${shlibs:Depends}, libwayland-client0, libxkbcommon0
-Recommends: plocate, xdg-utils
+Recommends: libglib2.0-bin, plocate, xdg-utils
 Suggests: cosmic-ext-previewer
 Description: Fast launcher for the COSMIC(TM) desktop
  Sextant finds apps, open windows, files and folders, system actions and

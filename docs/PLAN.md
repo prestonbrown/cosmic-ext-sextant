@@ -122,6 +122,10 @@ installed when this was written. The row "Ask Claude" sits above the web row; En
 panel under the field, Enter again copies it, Escape goes back to the list.
 Done.
 
+**Open with.**
+Ctrl + O on a file row: `src/open_with.rs` asks `gio` for the registered apps on a worker, and the apps provider lists them.
+Done.
+
 **M7: settings window, first-run Super offer, .deb.**
 Done. docs/COSMIC-CHECKLIST.md lists the checks that need a real COSMIC session.
 

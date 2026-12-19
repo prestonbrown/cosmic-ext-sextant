@@ -102,6 +102,15 @@ pub trait Provider {
     fn secondary(&self, _item: &Item) -> Option<Outcome> {
         None
     }
+    /// Apps to open a file with: the `openers` for its type, or with a query
+    /// any app that matches and takes files. Only the apps provider has any.
+    fn open_with_rows(&mut self, _query: &str, _openers: &crate::open_with::Openers) -> Vec<Item> {
+        Vec::new()
+    }
+    /// Opens the file at `path` with the app `item`.
+    fn open_with(&self, _item: &Item, _path: &str) -> Outcome {
+        Outcome::Nothing
+    }
     /// The pane's content for `item`; by default its subtitle as the description.
     fn preview(&self, item: &Item) -> Preview {
         Preview {
