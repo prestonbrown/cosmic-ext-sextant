@@ -2,6 +2,7 @@
 Type=Application
 Name=Sextant service
 Comment=Keeps the Sextant launcher ready so it opens instantly
+TryExec=cosmic-ext-sextant
 Exec=cosmic-ext-sextant serve
 Icon=io.github.prestonbrown.cosmic-ext-sextant
 NoDisplay=true

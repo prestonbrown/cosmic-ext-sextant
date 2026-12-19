@@ -19,6 +19,8 @@ cosmic-ext-sextant --version
 
 echo "--- files"
 dpkg -L cosmic-ext-sextant | sort > /tmp/files
+dpkg-query -W -f="\${Conffiles}" cosmic-ext-sextant | awk "NF {print \$1}" > /tmp/conffiles
+echo "conffiles: $(tr "\n" " " < /tmp/conffiles)"
 for f in /usr/bin/cosmic-ext-sextant \
     /usr/share/applications/io.github.prestonbrown.cosmic-ext-sextant.desktop \
     /etc/xdg/autostart/io.github.prestonbrown.cosmic-ext-sextant.desktop \
@@ -33,16 +35,26 @@ dpkg -s cosmic-ext-sextant | grep -E "^(Depends|Recommends|Suggests):"
 missing=$(ldd /usr/bin/cosmic-ext-sextant | grep "not found" || true)
 test -z "$missing" || { echo "unresolved libraries:"; echo "$missing"; exit 1; }
 
+# Leftovers are files from the package that are still on disk. After remove only
+# configuration files (conffiles) may stay; after purge nothing may.
+leftovers() {
+    while read -r f; do
+        if [ -f "$f" ] || [ -L "$f" ]; then echo "$f"; fi
+    done < /tmp/files
+}
+
 echo "--- remove"
 apt-get remove -y cosmic-ext-sextant
-left=0
-while read -r f; do
-    if [ -f "$f" ] || [ -L "$f" ]; then echo "left behind: $f"; left=1; fi
-done < /tmp/files
-test "$left" = 0
-command -v cosmic-ext-sextant && { echo "still on PATH"; exit 1; }
-dpkg -L cosmic-ext-sextant 2>&1 | head -1
-apt-get purge -y cosmic-ext-sextant >/dev/null
+leftovers | sort > /tmp/left
+if ! command -v cosmic-ext-sextant > /dev/null; then echo "binary gone"; else echo "still on PATH"; exit 1; fi
+unexpected=$(grep -vxFf /tmp/conffiles /tmp/left || true)
+test -z "$unexpected" || { echo "left behind after remove: $unexpected"; exit 1; }
+echo "kept after remove (conffiles): $(tr "\n" " " < /tmp/left)"
+
+echo "--- purge"
+apt-get purge -y cosmic-ext-sextant > /dev/null
+left=$(leftovers)
+test -z "$left" || { echo "left behind after purge: $left"; exit 1; }
 test -z "$(dpkg -l | grep cosmic-ext-sextant || true)"
 echo "OK $(cat /etc/os-release | sed -n "s/^PRETTY_NAME=//p")"
 '
