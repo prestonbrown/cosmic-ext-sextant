@@ -18,9 +18,9 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
       (the notification applet shows it); "restart" shows COSMIC's confirmation (cancel it).
 - [ ] **Settings pages**: "bluetooth" → Bluetooth Settings opens Settings at that page.
 - [ ] **Files**: about 5 s after the service starts the log says `indexed N files and folders`.
-      Type part of a document's name: it is listed with its folder; Enter opens it, Ctrl-Enter
-      opens its folder, Alt-Space previews it
-      (with cosmic-ext-previewer installed; the pane lists the key). Ctrl-2 shows only files.
+      Type part of a document's name: it is listed with its folder; Enter opens it, Ctrl + Enter
+      opens its folder, Alt + Space previews it
+      (with cosmic-ext-previewer installed; the pane lists the key). Ctrl + 2 shows only files.
 - [ ] **Web**: "gh libcosmic" → Search GitHub; Enter opens the browser at the results.
 - [ ] **History**: run a search, reopen, press Up: the last search comes back.
 - [ ] **Rapid Super**: tap the launcher key quickly many times; it never crashes or sticks.
@@ -35,9 +35,9 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
       Super Key Back" restores COSMIC Launcher. Your other shortcut overrides (Ghostty, Faro)
       must be unchanged in `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions`.
 - [ ] **Clipboard history**: the first time the new service starts, it imports the clipboard
-      applet's history once (the log says how many entries). Copy a few things, then Ctrl-4:
-      newest first; Enter puts an older one back (paste it somewhere); Ctrl-D forgets one;
-      Ctrl-Shift-P pins. Copy a password from your password manager: it must not appear. When this
+      applet's history once (the log says how many entries). Copy a few things, then Ctrl + 4:
+      newest first; Enter puts an older one back (paste it somewhere); Ctrl + D forgets one;
+      Ctrl + Shift + P pins. Copy a password from your password manager: it must not appear. When this
       all works, the applet can be uninstalled (`flatpak uninstall
       io.github.cosmic_utils.cosmic-ext-applet-clipboard-manager`).
 - [ ] **Contacts and calendar**: with your Google account in GNOME Online Accounts
@@ -55,8 +55,13 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
       matches "search super" (on after "Use Sextant for the Super Key"). The window follows
       COSMIC's theme and its dropdowns open with the mouse.
 - [ ] **Preview key**: with cosmic-ext-previewer's Alt+Space shortcut installed
-      (`cosmic-ext-previewer --install-shortcut`), select a file in Sextant and press Alt+Space:
-      does the compositor grab it before Sextant's surface sees it? Expected: the previewer
-      opens on that file and a second press closes it; Sextant stays open. If COSMIC takes
-      the key first, the follow-up is a previewer-side change. Then move the shortcut in
-      Settings and reopen Sextant: the pane hint shows the new key.
+      (`cosmic-ext-previewer --install-shortcut`), select a file in Sextant and press
+      Alt + Space. COSMIC takes the key, the previewer runs `cosmic-ext-sextant preview`, and
+      that exits 0: the previewer opens on the file and Sextant closes. Open Sextant, select
+      a file, and press the key again after the previewer is closed: it opens once more. With
+      an app row selected the key does nothing and Sextant stays open; Sextant's search field
+      never types a space. Without the shortcut installed, Sextant handles the key itself.
+      Then move the shortcut in Settings and reopen Sextant (no restart): the pane hint shows
+      the new key. With the previewer installed but not running, the log says `ShowFile sent`
+      and exactly one window opens. Check that the previewer's `--quick-preview` does not
+      send Ctrl+C into Sextant's field while Sextant has focus.

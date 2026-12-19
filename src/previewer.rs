@@ -4,13 +4,19 @@
 //! user moved it); Sextant uses the same key so Files and Sextant agree.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use cosmic::iced::keyboard::{Key, Modifiers, key::Named};
+use cosmic::iced::keyboard::{
+    Key, Modifiers,
+    key::{Code, Named, Physical},
+};
 use serde::Deserialize;
 
 const PROGRAM: &str = "cosmic-ext-previewer";
 const QUICK_PREVIEW_FLAG: &str = "--quick-preview";
 const SHORTCUTS_ID: &str = "com.system76.CosmicSettings.Shortcuts";
+/// How long the previewer has to answer a `ShowFile` call before it counts as not running.
+const CALL_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 enum Modifier {
@@ -53,17 +59,19 @@ impl Default for PreviewKey {
 }
 
 impl PreviewKey {
-    /// The key as the pane hint shows it: modifier glyphs then the key, `⌥Space`.
+    /// The key as the pane hint shows it, in words as libcosmic writes key bindings:
+    /// `Alt + Space`, `Super + Shift + Space`.
     pub fn label(&self) -> String {
         let mut out = String::new();
-        for (on, glyph) in [
-            (self.ctrl, "⌃"),
-            (self.alt, "⌥"),
-            (self.shift, "⇧"),
-            (self.logo, "Super+"),
+        for (on, word) in [
+            (self.logo, "Super"),
+            (self.ctrl, "Ctrl"),
+            (self.alt, "Alt"),
+            (self.shift, "Shift"),
         ] {
             if on {
-                out.push_str(glyph);
+                out.push_str(word);
+                out.push_str(" + ");
             }
         }
         match &self.base {
@@ -76,7 +84,9 @@ impl PreviewKey {
     }
 
     /// Whether this key press, with exactly these modifiers held, is the preview key.
-    pub fn matches(&self, key: &Key, modifiers: Modifiers) -> bool {
+    /// A letter or digit is compared by the Latin key it stands for, so the binding holds
+    /// on other layouts and with Shift held.
+    pub fn matches(&self, key: &Key, physical: Physical, modifiers: Modifiers) -> bool {
         if modifiers.alt() != self.alt
             || modifiers.control() != self.ctrl
             || modifiers.shift() != self.shift
@@ -88,14 +98,67 @@ impl PreviewKey {
             (Base::Space, Key::Character(" ")) => true,
             (Base::Tab, Key::Named(Named::Tab)) => true,
             (Base::Enter, Key::Named(Named::Enter)) => true,
-            (Base::Char(want), Key::Character(got)) => {
-                let mut chars = got.chars();
-                matches!((chars.next(), chars.next()),
-                    (Some(c), None) if c.to_ascii_lowercase() == *want)
+            (Base::Char(want), Key::Character(_)) => {
+                latin_char(key, physical).is_some_and(|c| c == *want)
+                    || digit_key(physical) == Some(*want)
             }
             _ => false,
         }
     }
+}
+
+/// What a key event is to the preview key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    /// The key went down: preview.
+    Fresh,
+    /// The key is held down and repeating: swallowed, so the field does not type it and
+    /// the preview does not toggle again.
+    Repeat,
+}
+
+impl PreviewKey {
+    /// Whether `event` is this key going down (or repeating).
+    pub fn press(&self, event: &cosmic::iced::Event) -> Option<Press> {
+        use cosmic::iced::{Event, keyboard};
+        let Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            repeat,
+            ..
+        }) = event
+        else {
+            return None;
+        };
+        self.matches(key, *physical_key, *modifiers)
+            .then_some(if *repeat { Press::Repeat } else { Press::Fresh })
+    }
+}
+
+/// The lowercase Latin letter or character a key press stands for.
+fn latin_char(key: &Key, physical: Physical) -> Option<char> {
+    key.to_latin(physical).map(|c| c.to_ascii_lowercase())
+}
+
+/// The digit on a physical top-row or keypad-less digit key, whatever Shift made of it.
+fn digit_key(physical: Physical) -> Option<char> {
+    let Physical::Code(code) = physical else {
+        return None;
+    };
+    Some(match code {
+        Code::Digit0 => '0',
+        Code::Digit1 => '1',
+        Code::Digit2 => '2',
+        Code::Digit3 => '3',
+        Code::Digit4 => '4',
+        Code::Digit5 => '5',
+        Code::Digit6 => '6',
+        Code::Digit7 => '7',
+        Code::Digit8 => '8',
+        Code::Digit9 => '9',
+        _ => return None,
+    })
 }
 
 /// The key the previewer's quick preview is bound to in the user's custom shortcuts file;
@@ -251,14 +314,21 @@ pub fn fallback_argv(path: &Path) -> Vec<String> {
 }
 
 /// Asks the running (or D-Bus activated) previewer to show `path`; the same file again
-/// closes it. Blocks on the bus: call it off the UI thread. When the call fails, starts
-/// `cosmic-ext-previewer <path>` instead.
+/// closes it. Blocks on the bus: call it off the UI thread. Only when no previewer is there
+/// to answer, starts `cosmic-ext-previewer <path>` instead.
 pub fn show(path: &Path) {
-    let Err(e) = show_over_dbus(path) else {
-        crate::ipc::log("previewer: ShowFile sent");
-        return;
+    let error = match show_over_dbus(path) {
+        Ok(()) => {
+            crate::ipc::log("previewer: ShowFile sent");
+            return;
+        }
+        Err(e) => e,
     };
-    crate::ipc::log(&format!("previewer D-Bus call failed ({e}); spawning it"));
+    if !service_absent(&error) {
+        crate::ipc::log(&format!("previewer answered with an error: {error}"));
+        return;
+    }
+    crate::ipc::log(&format!("previewer is not running ({error}); spawning it"));
     let argv = fallback_argv(path);
     let started = std::process::Command::new(&argv[0])
         .args(&argv[1..])
@@ -275,8 +345,42 @@ pub fn show(path: &Path) {
     }
 }
 
+/// Whether a failed call means nobody is there to show the file: the bus does not know the
+/// name or could not start its owner, there is no session bus, or nothing replied in time.
+/// An error from a previewer that did answer is not.
+fn service_absent(error: &zbus::Error) -> bool {
+    use zbus::Error::{Address, Connection, FDO, Handshake, InputOutput, MethodError};
+    use zbus::fdo::Error as Fdo;
+    match error {
+        MethodError(name, ..) => {
+            matches!(
+                name.as_str(),
+                "org.freedesktop.DBus.Error.ServiceUnknown"
+                    | "org.freedesktop.DBus.Error.NameHasNoOwner"
+                    | "org.freedesktop.DBus.Error.NoReply"
+                    | "org.freedesktop.DBus.Error.Timeout"
+                    | "org.freedesktop.DBus.Error.TimedOut"
+            ) || name
+                .as_str()
+                .starts_with("org.freedesktop.DBus.Error.Spawn.")
+        }
+        FDO(e) => matches!(
+            **e,
+            Fdo::ServiceUnknown(_)
+                | Fdo::NameHasNoOwner(_)
+                | Fdo::NoReply(_)
+                | Fdo::Timeout(_)
+                | Fdo::TimedOut(_)
+        ),
+        InputOutput(_) | Address(_) | Connection(..) | Handshake(_) => true,
+        _ => false,
+    }
+}
+
 fn show_over_dbus(path: &Path) -> zbus::Result<()> {
-    let connection = zbus::blocking::Connection::session()?;
+    let connection = zbus::blocking::connection::Builder::session()?
+        .method_timeout(CALL_TIMEOUT)
+        .build()?;
     connection.call_method(
         Some("io.github.prestonbrown.cosmic-ext-previewer"),
         "/io/github/prestonbrown/cosmic_ext_previewer",
@@ -289,12 +393,22 @@ fn show_over_dbus(path: &Path) -> zbus::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+
+    fn ch(c: &str) -> Key {
+        Key::Character(c.into())
+    }
+
+    fn code(c: Code) -> Physical {
+        Physical::Code(c)
+    }
 
     #[test]
     fn without_a_binding_the_key_is_alt_space() {
         for text in [None, Some(""), Some("not ron {{"), Some("{}")] {
-            assert_eq!(preview_key_in(text).label(), "⌥Space", "{text:?}");
+            assert_eq!(preview_key_in(text).label(), "Alt + Space", "{text:?}");
         }
     }
 
@@ -306,45 +420,113 @@ mod tests {
             (modifiers: [Super, Shift], key: "space", description: Some("Quick preview (cosmic-ext-previewer)")): Spawn("/usr/bin/cosmic-ext-previewer --quick-preview"),
         }"#;
         let key = preview_key_in(Some(text));
-        assert_eq!(key.label(), "⇧Super+Space");
-        assert!(key.matches(
-            &Key::Character(" ".into()),
-            Modifiers::SHIFT | Modifiers::LOGO
+        assert_eq!(key.label(), "Super + Shift + Space");
+        let space = code(Code::Space);
+        assert!(key.matches(&ch(" "), space, Modifiers::SHIFT | Modifiers::LOGO));
+        assert!(!key.matches(&ch(" "), space, Modifiers::ALT));
+    }
+
+    #[test]
+    fn the_label_lists_modifiers_in_libcosmics_order_whatever_the_file_says() {
+        let text = r#"{(modifiers: [Shift, Alt, Ctrl, Super], key: "space"): Spawn("cosmic-ext-previewer --quick-preview")}"#;
+        assert_eq!(
+            preview_key_in(Some(text)).label(),
+            "Super + Ctrl + Alt + Shift + Space"
+        );
+    }
+
+    #[test]
+    fn modifiers_must_match_exactly_one_at_a_time() {
+        let key = PreviewKey::default();
+        let space = code(Code::Space);
+        assert!(key.matches(&ch(" "), space, Modifiers::ALT));
+        assert!(!key.matches(&ch(" "), space, Modifiers::empty()));
+        assert!(!key.matches(&ch(" "), space, Modifiers::ALT | Modifiers::CTRL));
+        assert!(!key.matches(&ch(" "), space, Modifiers::ALT | Modifiers::SHIFT));
+        assert!(!key.matches(&ch(" "), space, Modifiers::ALT | Modifiers::LOGO));
+        assert!(!key.matches(&ch("y"), code(Code::KeyY), Modifiers::ALT));
+        let shifted = preview_key_in(Some(
+            r#"{(modifiers: [Shift], key: "space"): Spawn("cosmic-ext-previewer --quick-preview")}"#,
         ));
-        assert!(!key.matches(&Key::Character(" ".into()), Modifiers::ALT));
+        assert!(shifted.matches(&ch(" "), space, Modifiers::SHIFT));
+        assert!(!shifted.matches(&ch(" "), space, Modifiers::empty()));
+        let logo = preview_key_in(Some(
+            r#"{(modifiers: [Super], key: "space"): Spawn("cosmic-ext-previewer --quick-preview")}"#,
+        ));
+        assert!(logo.matches(&ch(" "), space, Modifiers::LOGO));
+        assert!(!logo.matches(&ch(" "), space, Modifiers::empty()));
     }
 
     #[test]
     fn a_quoted_program_path_and_a_letter_key_are_read() {
         let text = r#"{(modifiers: [Ctrl, Alt], key: "P"): Spawn("'/home/u/My Code/cosmic-ext-previewer' --quick-preview")}"#;
         let key = preview_key_in(Some(text));
-        assert_eq!(key.label(), "⌃⌥P");
-        let p = Key::Character("p".into());
-        assert!(key.matches(&p, Modifiers::CTRL | Modifiers::ALT));
-        assert!(!key.matches(&p, Modifiers::CTRL));
+        assert_eq!(key.label(), "Ctrl + Alt + P");
+        let both = Modifiers::CTRL | Modifiers::ALT;
+        assert!(key.matches(&ch("p"), code(Code::KeyP), both));
+        assert!(!key.matches(&ch("p"), code(Code::KeyP), Modifiers::CTRL));
+    }
+
+    #[test]
+    fn a_letter_is_matched_by_its_key_on_a_non_latin_layout() {
+        let text =
+            r#"{(modifiers: [Alt], key: "p"): Spawn("cosmic-ext-previewer --quick-preview")}"#;
+        let key = preview_key_in(Some(text));
+        assert!(key.matches(&ch("з"), code(Code::KeyP), Modifiers::ALT));
+        assert!(!key.matches(&ch("ы"), code(Code::KeyS), Modifiers::ALT));
+    }
+
+    #[test]
+    fn a_shifted_digit_is_matched_by_the_digit_key() {
+        let text = r#"{(modifiers: [Alt, Shift], key: "4"): Spawn("cosmic-ext-previewer --quick-preview")}"#;
+        let key = preview_key_in(Some(text));
+        assert_eq!(key.label(), "Alt + Shift + 4");
+        let both = Modifiers::ALT | Modifiers::SHIFT;
+        assert!(key.matches(&ch("$"), code(Code::Digit4), both));
+        assert!(!key.matches(&ch("%"), code(Code::Digit5), both));
+        assert!(!key.matches(&ch("$"), code(Code::Digit4), Modifiers::ALT));
+    }
+
+    #[test]
+    fn return_and_tab_bindings_are_read() {
+        let run = |key: &str| {
+            format!(
+                r#"{{(modifiers: [Alt], key: "{key}"): Spawn("cosmic-ext-previewer --quick-preview")}}"#
+            )
+        };
+        let enter = preview_key_in(Some(&run("Return")));
+        assert_eq!(enter.label(), "Alt + Enter");
+        assert!(enter.matches(&Key::Named(Named::Enter), code(Code::Enter), Modifiers::ALT));
+        let tab = preview_key_in(Some(&run("Tab")));
+        assert_eq!(tab.label(), "Alt + Tab");
+        assert!(tab.matches(&Key::Named(Named::Tab), code(Code::Tab), Modifiers::ALT));
     }
 
     #[test]
     fn the_previewer_run_for_something_else_or_a_key_that_cannot_be_matched_means_alt_space() {
         let other_flag =
             r#"{(modifiers: [Ctrl], key: "j"): Spawn("cosmic-ext-previewer --thumbnail")}"#;
-        assert_eq!(preview_key_in(Some(other_flag)).label(), "⌥Space");
+        assert_eq!(preview_key_in(Some(other_flag)).label(), "Alt + Space");
         let other_program = r#"{(modifiers: [Ctrl], key: "j"): Spawn("vlc --quick-preview")}"#;
-        assert_eq!(preview_key_in(Some(other_program)).label(), "⌥Space");
+        assert_eq!(preview_key_in(Some(other_program)).label(), "Alt + Space");
         let odd_key = r#"{(modifiers: [Ctrl], key: "Page_Up"): Spawn("cosmic-ext-previewer --quick-preview")}"#;
-        assert_eq!(preview_key_in(Some(odd_key)).label(), "⌥Space");
+        assert_eq!(preview_key_in(Some(odd_key)).label(), "Alt + Space");
     }
 
     #[test]
-    fn alt_space_matches_only_with_exactly_alt_held() {
-        let key = PreviewKey::default();
-        assert!(key.matches(&Key::Character(" ".into()), Modifiers::ALT));
-        assert!(!key.matches(&Key::Character(" ".into()), Modifiers::empty()));
-        assert!(!key.matches(
-            &Key::Character(" ".into()),
-            Modifiers::ALT | Modifiers::CTRL
-        ));
-        assert!(!key.matches(&Key::Character("y".into()), Modifiers::ALT));
+    fn a_binding_stored_as_a_keycode_means_alt_space() {
+        let by_code = r#"{(modifiers: [Ctrl], keycode: Some(33)): Spawn("cosmic-ext-previewer --quick-preview")}"#;
+        assert_eq!(preview_key_in(Some(by_code)).label(), "Alt + Space");
+    }
+
+    #[test]
+    fn a_command_with_an_escaped_space_in_its_program_path_is_read() {
+        let text = r#"{(modifiers: [Ctrl], key: "j"): Spawn("/home/u/My\\ Code/cosmic-ext-previewer --quick-preview")}"#;
+        assert_eq!(preview_key_in(Some(text)).label(), "Ctrl + J");
+        assert_eq!(
+            shell_words(r"/a/My\ Code/p --quick-preview"),
+            ["/a/My Code/p", "--quick-preview"]
+        );
     }
 
     #[test]
@@ -353,5 +535,83 @@ mod tests {
             fallback_argv(Path::new("/home/p/a b.pdf")),
             ["cosmic-ext-previewer", "/home/p/a b.pdf"]
         );
+    }
+
+    fn key_event(
+        key: Key,
+        physical: Physical,
+        modifiers: Modifiers,
+        repeat: bool,
+    ) -> cosmic::iced::Event {
+        use cosmic::iced::{Event, keyboard};
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: physical,
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat,
+        })
+    }
+
+    #[test]
+    fn a_held_preview_key_is_a_repeat_and_other_events_are_not_the_key() {
+        let key = PreviewKey::default();
+        let space = |repeat| key_event(ch(" "), code(Code::Space), Modifiers::ALT, repeat);
+        assert_eq!(key.press(&space(false)), Some(Press::Fresh));
+        assert_eq!(key.press(&space(true)), Some(Press::Repeat));
+        let plain = key_event(ch(" "), code(Code::Space), Modifiers::empty(), false);
+        assert_eq!(key.press(&plain), None);
+        let released = cosmic::iced::Event::Keyboard(cosmic::iced::keyboard::Event::KeyReleased {
+            key: ch(" "),
+            modified_key: ch(" "),
+            physical_key: code(Code::Space),
+            location: cosmic::iced::keyboard::Location::Standard,
+            modifiers: Modifiers::ALT,
+        });
+        assert_eq!(key.press(&released), None);
+        assert_eq!(
+            key.press(&cosmic::iced::Event::Window(
+                cosmic::iced::window::Event::Focused
+            )),
+            None
+        );
+    }
+
+    fn io(kind: std::io::ErrorKind) -> zbus::Error {
+        zbus::Error::InputOutput(Arc::new(std::io::Error::new(kind, "x")))
+    }
+
+    fn fdo(e: zbus::fdo::Error) -> zbus::Error {
+        zbus::Error::FDO(Box::new(e))
+    }
+
+    #[test]
+    fn no_service_or_no_reply_means_the_previewer_is_not_there() {
+        use zbus::fdo::Error as F;
+        for e in [
+            fdo(F::ServiceUnknown("x".into())),
+            fdo(F::NameHasNoOwner("x".into())),
+            fdo(F::NoReply("x".into())),
+            io(std::io::ErrorKind::TimedOut),
+            io(std::io::ErrorKind::ConnectionRefused),
+            zbus::Error::Address("none".into()),
+        ] {
+            assert!(service_absent(&e), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn an_error_from_a_previewer_that_answered_is_not_absence() {
+        use zbus::fdo::Error as F;
+        for e in [
+            fdo(F::InvalidArgs("bad uri".into())),
+            fdo(F::Failed("x".into())),
+            zbus::Error::InvalidReply,
+            zbus::Error::Failure("x".into()),
+        ] {
+            assert!(!service_absent(&e), "{e:?}");
+        }
     }
 }

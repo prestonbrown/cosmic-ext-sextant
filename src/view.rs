@@ -231,6 +231,142 @@ impl<'a> From<PanelBackground> for Element<'a, Message> {
     }
 }
 
+/// Wraps the search field so the preview key reaches the app before the field can type it.
+/// Every other event goes to the field untouched, and no message is made for it.
+pub fn capture_preview_key<'a>(
+    field: impl Into<Element<'a, Message>>,
+    key: crate::previewer::PreviewKey,
+) -> Element<'a, Message> {
+    Element::new(PreviewKeyCapture {
+        content: field.into(),
+        key,
+    })
+}
+
+struct PreviewKeyCapture<'a> {
+    content: Element<'a, Message>,
+    key: crate::previewer::PreviewKey,
+}
+
+impl Widget<Message, Theme, cosmic::Renderer> for PreviewKeyCapture<'_> {
+    fn tag(&self) -> advanced::widget::tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> advanced::widget::tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&mut self, tree: &mut Tree) {
+        self.content.as_widget_mut().diff(tree);
+    }
+
+    fn size(&self) -> cosmic::iced::Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> cosmic::iced::Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &cosmic::Renderer,
+        limits: &advanced::layout::Limits,
+    ) -> advanced::layout::Node {
+        self.content.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut cosmic::Renderer,
+        theme: &Theme,
+        style: &advanced::renderer::Style,
+        layout: advanced::Layout<'_>,
+        cursor: advanced::mouse::Cursor,
+        viewport: &cosmic::iced::Rectangle,
+    ) {
+        self.content
+            .as_widget()
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: advanced::Layout<'_>,
+        renderer: &cosmic::Renderer,
+        operation: &mut dyn advanced::widget::Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &cosmic::iced::Event,
+        layout: advanced::Layout<'_>,
+        cursor: advanced::mouse::Cursor,
+        renderer: &cosmic::Renderer,
+        clipboard: &mut dyn advanced::Clipboard,
+        shell: &mut advanced::Shell<'_, Message>,
+        viewport: &cosmic::iced::Rectangle,
+    ) {
+        match self.key.press(event) {
+            Some(crate::previewer::Press::Fresh) => {
+                shell.publish(Message::Preview);
+                shell.capture_event();
+            }
+            Some(crate::previewer::Press::Repeat) => shell.capture_event(),
+            None => self.content.as_widget_mut().update(
+                tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+            ),
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: advanced::Layout<'_>,
+        cursor: advanced::mouse::Cursor,
+        viewport: &cosmic::iced::Rectangle,
+        renderer: &cosmic::Renderer,
+    ) -> advanced::mouse::Interaction {
+        self.content
+            .as_widget()
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: advanced::Layout<'b>,
+        renderer: &cosmic::Renderer,
+        viewport: &cosmic::iced::Rectangle,
+        translation: cosmic::iced::Vector,
+    ) -> Option<advanced::overlay::Element<'b, Message, Theme, cosmic::Renderer>> {
+        self.content
+            .as_widget_mut()
+            .overlay(tree, layout, renderer, viewport, translation)
+    }
+
+    fn id(&self) -> Option<widget::Id> {
+        self.content.as_widget().id()
+    }
+
+    fn set_id(&mut self, id: widget::Id) {
+        self.content.as_widget_mut().set_id(id);
+    }
+}
+
 /// `top` composited over `bottom`, as drawing one on the other gives.
 fn over(top: Color, bottom: Color) -> Color {
     let a = top.a + bottom.a * (1.0 - top.a);
@@ -371,8 +507,8 @@ pub fn chips<'a>(pal: Palette, active: Mode) -> Element<'a, Message> {
             .align_y(Alignment::Center)
             .push(widget::text::caption(mode.label()).class(text_color(label)));
         if n > 0 {
-            content =
-                content.push(widget::text::caption(format!("⌃{n}")).class(text_color(pal.faint)));
+            content = content
+                .push(widget::text::caption(format!("Ctrl + {n}")).class(text_color(pal.faint)));
         }
         let chip = widget::container(content)
             .padding([layout::CHIP_PAD_Y, layout::CHIP_PAD_X])
@@ -630,25 +766,28 @@ fn item_pane<'a>(
             Some(h) => widget::icon(h.clone()).size(size).into(),
             None => widget::Space::new().width(size).height(size).into(),
         };
-        let picture: Element<'a, Message> = if crate::providers::paths::is_file_row(item) {
-            // Icon and thumbnail share one box, so the thumbnail arriving moves nothing.
-            let boxed = layout::PANE_THUMB_SIZE;
-            let content: Element<'a, Message> = match &preview.thumbnail {
-                Some(h) => widget::image(h.clone())
+        // Thumbnails exist only with the previewer, which is when the preview key is set.
+        let picture: Element<'a, Message> =
+            if preview_key.is_some() && crate::providers::paths::is_file_row(item) {
+                // Icon and thumbnail share one box, so the thumbnail arriving moves nothing.
+                let boxed = layout::PANE_THUMB_SIZE;
+                let content: Element<'a, Message> = match &preview.thumbnail {
+                    Some(h) => widget::image(h.clone())
+                        .width(Length::Fixed(boxed as f32))
+                        .height(Length::Fixed(boxed as f32))
+                        .content_fit(cosmic::iced::ContentFit::Contain)
+                        .into(),
+                    None => icon,
+                };
+                widget::container(content)
                     .width(Length::Fixed(boxed as f32))
                     .height(Length::Fixed(boxed as f32))
-                    .content_fit(cosmic::iced::ContentFit::Contain)
-                    .into(),
-                None => icon,
+                    .align_x(Alignment::Center)
+                    .align_y(cosmic::iced::alignment::Vertical::Center)
+                    .into()
+            } else {
+                icon
             };
-            widget::container(content)
-                .width(Length::Fixed(boxed as f32))
-                .height(Length::Fixed(boxed as f32))
-                .align_y(cosmic::iced::alignment::Vertical::Center)
-                .into()
-        } else {
-            icon
-        };
         column = column
             .push(picture)
             .push(widget::Space::new().height(layout::PANE_ICON_GAP));

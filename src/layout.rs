@@ -321,16 +321,16 @@ pub fn pane_actions(
     };
     let mut out = vec![act(primary, "↵")];
     if crate::providers::paths::is_file_row(item) {
-        out.push(act("Open folder", "⌃↵"));
+        out.push(act("Open folder", "Ctrl + Enter"));
         if let Some(key) = preview_key {
             out.push(act("Preview", key));
         }
     }
     match item.kind {
-        Kind::Contact if primary != "Copy" => out.push(act("Copy", "⌃↵")),
+        Kind::Contact if primary != "Copy" => out.push(act("Copy", "Ctrl + Enter")),
         Kind::Clip => {
-            out.push(act("Pin or unpin", "⌃⇧P"));
-            out.push(act("Delete", "⌃D"));
+            out.push(act("Pin or unpin", "Ctrl + Shift + P"));
+            out.push(act("Delete", "Ctrl + D"));
         }
         _ => {}
     }
@@ -817,19 +817,24 @@ mod tests {
         assert_eq!(heights, [ROW_HEIGHT, HEADER_HEIGHT, ROW_HEIGHT]);
     }
 
-    fn actions(item: &Item, enter: Option<&'static str>) -> Vec<(&'static str, &'static str)> {
-        pane_actions(item, enter, Some("⌥Space"))
+    /// Each action as `label: keys`.
+    fn actions(item: &Item, enter: Option<&'static str>) -> Vec<String> {
+        pane_actions(item, enter, Some("Alt + Space"))
             .into_iter()
-            .map(|a| (a.label, &*Box::leak(a.keys.into_boxed_str())))
+            .map(|a| format!("{}: {}", a.label, a.keys))
             .collect()
     }
 
     #[test]
     fn the_pane_lists_the_keys_each_kind_answers_to() {
-        assert_eq!(actions(&item(Kind::App, "Firefox"), None), [("Open", "↵")]);
+        assert_eq!(actions(&item(Kind::App, "Firefox"), None), ["Open: ↵"]);
         assert_eq!(
             actions(&item(Kind::File, "/home/p/a.pdf"), None),
-            [("Open", "↵"), ("Open folder", "⌃↵"), ("Preview", "⌥Space")]
+            [
+                "Open: ↵",
+                "Open folder: Ctrl + Enter",
+                "Preview: Alt + Space"
+            ]
         );
         // Without the previewer installed there is nothing to offer.
         let file = item(Kind::File, "/home/p/a.pdf");
@@ -840,10 +845,14 @@ mod tests {
         assert_eq!(keys, ["Open", "Open folder"]);
         assert_eq!(
             actions(&item(Kind::Clip, "clip:1"), None),
-            [("Copy", "↵"), ("Pin or unpin", "⌃⇧P"), ("Delete", "⌃D")]
+            [
+                "Copy: ↵",
+                "Pin or unpin: Ctrl + Shift + P",
+                "Delete: Ctrl + D"
+            ]
         );
-        assert_eq!(actions(&item(Kind::Answer, "8 km"), None), [("Copy", "↵")]);
-        assert_eq!(actions(&item(Kind::Window, "w"), None), [("Switch", "↵")]);
+        assert_eq!(actions(&item(Kind::Answer, "8 km"), None), ["Copy: ↵"]);
+        assert_eq!(actions(&item(Kind::Window, "w"), None), ["Switch: ↵"]);
     }
 
     #[test]
@@ -853,7 +862,7 @@ mod tests {
         assert_eq!(actions(&path, None).len(), 3);
         let mut url = item(Kind::Path, "example.com");
         url.key = "https://example.com".to_string();
-        assert_eq!(actions(&url, None), [("Open", "↵")]);
+        assert_eq!(actions(&url, None), ["Open: ↵"]);
     }
 
     #[test]
@@ -861,17 +870,17 @@ mod tests {
         let c = item(Kind::Contact, "Ada");
         assert_eq!(
             actions(&c, Some("Write email")),
-            [("Write email", "↵"), ("Copy", "⌃↵")]
+            ["Write email: ↵", "Copy: Ctrl + Enter"]
         );
         // Without an address Enter already copies: no second line saying the same.
-        assert_eq!(actions(&c, None), [("Copy", "↵")]);
+        assert_eq!(actions(&c, None), ["Copy: ↵"]);
     }
 
     #[test]
     fn a_hint_row_lists_no_keys() {
         let mut hint = item(Kind::Clip, "Super");
         hint.key = "hint:super".to_string();
-        assert!(pane_actions(&hint, None, Some("⌥Space")).is_empty());
+        assert!(pane_actions(&hint, None, Some("Alt + Space")).is_empty());
     }
 
     #[test]

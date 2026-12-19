@@ -184,7 +184,7 @@ Space-bar Quick Look, `15% of 85`) are marked "27".
 | Mail, contacts, events, reminders | Contacts, events and tasks through Evolution Data Server; mail and Drive through online accounts. See Accounts |
 | Images, movies, music, audio, PDFs, presentations, fonts, bookmarks | File kinds by MIME type; fonts via fontconfig; bookmarks from Firefox and Chromium profiles |
 | System Settings (`kind:settings`) | COSMIC Settings pages, opened directly to the page |
-| Browse modes: Command-1 apps, 2 files, 3 actions, 4 clipboard | Ctrl-1 to Ctrl-4, with buttons, same order |
+| Browse modes: Command-1 apps, 2 files, 3 actions, 4 clipboard | Ctrl + 1 to Ctrl + 4, with buttons, same order |
 | Dynamic category buttons under the field | Same: chips for the kinds in the current results |
 | `kind:` filters and `/type` shortcut | Same keywords: app, folder, image, pdf, settings and so on |
 | `author:`, `title:`, `name:`, `tag:`, `contains:` | `name:` and `title:` (name match). The others need content indexing (non-goal) |
@@ -197,7 +197,7 @@ Space-bar Quick Look, `15% of 85`) are marked "27".
 | Quick keys (`ft Ashley`), suggested after one use | Same: user-assigned short keys for any item or action, with a suggestion after first use |
 | Clipboard history: search, copy, clear | Same, through data control; images and files included; retention setting; excludes password-manager copies (`x-kde-passwordManagerHint` and similar) |
 | Ask Siri | Ask AI: one-shot answers in the first release. See AI |
-| Hold Command to show a file's location | Hold Alt to show the path; Ctrl-Enter opens the containing folder |
+| Hold Command to show a file's location | Hold Alt to show the path; Ctrl + Enter opens the containing folder |
 | Drag a result to copy it | Drag a file result out to a file manager |
 | Live Text in images | Not in the first release |
 | Settings: result categories on or off | Same, per provider |

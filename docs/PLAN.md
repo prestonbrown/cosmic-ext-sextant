@@ -84,15 +84,16 @@ copies. Currency rates come from the ECB daily feed, cached, with the rate date 
 Known gap from M1: a show in the first ~0.5 s after the service starts waits for
 libcosmic's icon-theme cache to build (measured 373 ms). Warm shows take 4–8 ms.
 
-**M2: windows, actions, quick keys, settings pages, web fallback, Ctrl-1..4 modes, Up-arrow
+**M2: windows, actions, quick keys, settings pages, web fallback, Ctrl + 1..4 modes, Up-arrow
 history, `kind:` and `/type` filters, Tab scoping.**
 Done except Tab scoping and quick keys.
 
 **M3: files.** Done: own in-memory index of home (gitignore-aware), plocate until the first
-scan ends, worker-thread search, the folder shown under each row, Ctrl-Enter opens the
-folder, Alt-Space (or the key the previewer's quick preview is bound to) previews in
-cosmic-ext-previewer over D-Bus `ShowFile`, with the file's thumbnail in the pane (only when
-the previewer is installed), Ctrl-2 and `kind:file`. Left: mounted volumes, an on-disk index for instant start,
+scan ends, worker-thread search, the folder shown under each row, Ctrl + Enter opens the
+folder, Alt + Space (or the key the previewer's quick preview is bound to) previews in
+cosmic-ext-previewer over D-Bus `ShowFile` and closes Sextant, with the file's thumbnail in the
+pane (only when the previewer is installed); `cosmic-ext-sextant preview` does the same for the
+previewer's own global shortcut; Ctrl + 2 and `kind:file`. Left: mounted volumes, an on-disk index for instant start,
 recent files on the empty query, drag out.
 
 **M4: clipboard history.** Sextant's own: it watches the clipboard through data control and
