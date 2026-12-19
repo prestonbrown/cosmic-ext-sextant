@@ -6,7 +6,8 @@ clipboard history, and searches the web. If the `claude`, `codex` or `gemini`
 command-line tool is installed, it can also pass a question to it.
 
 A small resident service keeps the launcher ready, so it is on screen within a few
-milliseconds of the key press.
+milliseconds of the key press (about 3 ms in the headless test desktop). The first show after
+the service starts takes about 130 ms.
 
 ![Search results for "fi": apps, actions and a file, with a preview pane](docs/images/launcher.png)
 
@@ -168,6 +169,12 @@ account status. It does not record queries unless `SEXTANT_TRACE=1` is set.
 - COSMIC only. Other wlroots compositors may work and are not tested.
 - It has been tested in a headless desktop and on the author's COSMIC machine. Items that
   need a real COSMIC session are in `docs/COSMIC-CHECKLIST.md`.
+
+## Stop the service
+
+There is no quit command. Escape only closes the launcher. To stop the service, run
+`pkill -f 'cosmic-ext-sextant serve'`. It starts again at your next login, or at the next
+`cosmic-ext-sextant toggle`.
 
 ## Uninstall
 
