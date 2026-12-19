@@ -95,7 +95,7 @@ typed keys go nowhere.
 **COSMIC hooks** (checked against the installed cosmic-comp):
 - The Super key runs the `Launcher` system action. Its command is set in
   `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions`, the same
-  file this machine already uses to bind the window switcher. Sextant sets
+  file COSMIC uses for the window switcher and other system actions. Sextant sets
   `Launcher: "cosmic-ext-sextant toggle"`, with the user's consent.
 - cosmic-comp provides `zcosmic_toplevel_info_v1` and `zcosmic_toplevel_manager_v1`
   (window list and activation), `ext_foreign_toplevel_list_v1`, `ext_workspace_manager_v1`,

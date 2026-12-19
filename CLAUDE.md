@@ -78,6 +78,5 @@ libcosmic here uses the tiny-skia software renderer, so each redraw costs pixels
 
 ## Git
 
-- Local repository, no remote. Work on `main` for small changes. Larger work goes in a
-  worktree under `.worktrees/<name>` on its own branch, merged to `main` when reviewed.
-- Agent work reports (`*-REPORT.md`) stay untracked and are deleted after the merge.
+- Work on `main` for small changes. Larger work goes in a worktree under
+  `.worktrees/<name>` on its own branch, merged to `main` when reviewed.
