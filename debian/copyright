@@ -1,5 +1,7 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: cosmic-ext-sextant
+Comment: The Rust crates linked into the program, with their licenses, are listed in
+ THIRD-PARTY-LICENSES.md (installed under /usr/share/doc/cosmic-ext-sextant/).
 Upstream-Contact: Preston Brown <7024735+prestonbrown@users.noreply.github.com>
 
 Files: *

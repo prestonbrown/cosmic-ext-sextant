@@ -1,7 +1,13 @@
-cosmic-ext-sextant (0.1.0) noble; urgency=medium
+cosmic-ext-sextant (0.1.0) unstable; urgency=medium
 
-  * First test build: apps, windows, files, quick answers, actions, settings
-    pages, web search, modes and history, clipboard history, contacts and calendar, settings, Ask AI, and the
-    offer to take the Super key.
+  * First release.
+  * Finds apps, open windows, files, settings pages and system actions as you type.
+  * Answers math, unit, currency and time zone questions.
+  * Keeps a clipboard history, with a preview of each entry.
+  * Shows contacts and calendar events from Evolution Data Server accounts.
+  * Searches the web, and asks the claude, codex or gemini command-line tool
+    when one is installed.
+  * Offers to take over the Super key from COSMIC's launcher; it can be given
+    back from Sextant Settings.
 
  -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Fri, 18 Dec 2026 01:27:59 -0500
