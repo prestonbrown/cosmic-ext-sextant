@@ -74,6 +74,8 @@ pub enum Message {
     ClipPin,
     /// Part of the AI answer, or its end.
     Ai(u64, crate::ai::Event),
+    /// What can answer questions, once the slow lookups finish.
+    AiFound(crate::ai::Found),
     /// Ctrl-1..4: show only one kind of result; the same key again shows all.
     SetMode(Mode),
     Escape,
@@ -131,10 +133,10 @@ pub struct Sextant {
     clip: crate::clipboard::Controls,
     /// Re-reads contacts and calendars when they are stale.
     accounts: crate::accounts::Handle,
-    /// The AI tools installed, in preference order.
-    installed: Vec<crate::ai::Cli>,
+    /// The AI tools and local models available.
+    found: crate::ai::Found,
     /// The tool Ask AI runs now; shared with its result row.
-    ai_tool: crate::ai::Tool,
+    ai_tool: crate::ai::Current,
     config: crate::config::Config,
     /// The file an app is being chosen for; the list then holds apps.
     open_with: Option<OpenWith>,
@@ -304,7 +306,7 @@ impl Sextant {
 
     /// Makes the service behave as `config` says; runs at start and on every change.
     fn apply_config(&mut self, config: crate::config::Config) {
-        *self.ai_tool.lock().unwrap() = config.ai_tool.resolve(&self.installed);
+        *self.ai_tool.lock().unwrap() = config.backend(&self.found);
         self.engine.set_disabled(config.disabled());
         self.clip.set_retention(config.retention_ms());
         self.clip.set_recording(config.clipboard_enabled);
@@ -312,7 +314,7 @@ impl Sextant {
     }
 
     fn start_ai(&mut self) -> Task<Message> {
-        let Some(cli) = *self.ai_tool.lock().unwrap() else {
+        let Some(backend) = self.ai_tool.lock().unwrap().clone() else {
             return Task::none();
         };
         self.stop_ai();
@@ -327,11 +329,10 @@ impl Sextant {
             done: false,
             error: None,
         });
-        let model = self.config.model();
         use cosmic::iced::futures::StreamExt;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let start = cosmic::iced::futures::stream::once(async move {
-            tokio::spawn(crate::ai::ask(cli, model, question, tx));
+            tokio::spawn(crate::ai::ask(backend, question, tx));
         })
         .filter_map(|_| async { None::<crate::ai::Event> });
         let events = cosmic::iced::futures::stream::unfold(rx, |mut rx| async move {
@@ -472,9 +473,9 @@ impl Application for Sextant {
         crate::providers::answers::start_rates(rates.clone());
         let answers = crate::providers::answers::Answers::new(rates);
         let slow_answers = answers.slow();
-        let installed = crate::ai::installed();
+        let found = crate::ai::Found::quick();
         let config = crate::config::Config::load();
-        let ai_cli = config.ai_tool.resolve(&installed);
+        let ai_backend = config.backend(&found);
         let clipboard = crate::clipboard::Clipboard::start();
         // Brings in the old clipboard applet's history, once ever, on its own thread.
         clipboard.import_applet_once();
@@ -488,8 +489,8 @@ impl Application for Sextant {
                 .map(std::path::PathBuf::from)
                 .unwrap_or_default(),
         );
-        let ask = crate::ai::AskRow::new(ai_cli);
-        let ai_tool = ask.tool();
+        let ask = crate::ai::AskRow::new(ai_backend);
+        let ai_tool = ask.current();
         let engine = Engine::new(
             vec![
                 Box::new(answers),
@@ -525,7 +526,7 @@ impl Application for Sextant {
             slow_answers,
             clip,
             accounts: accounts_refresh,
-            installed,
+            found,
             ai_tool,
             config: config.clone(),
             open_with: None,
@@ -550,7 +551,11 @@ impl Application for Sextant {
         };
         app.apply_config(config);
         let load_apps = load_apps();
-        (app, Task::batch([anchor_surface(anchor), load_apps]))
+        // Programs that need `--help` to confirm and Ollama's model list take
+        // a moment: they arrive after the first frame.
+        let probe =
+            cosmic::task::future(async { Message::AiFound(crate::ai::Found::probe().await) });
+        (app, Task::batch([anchor_surface(anchor), load_apps, probe]))
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -632,6 +637,11 @@ impl Sextant {
                     self.clip.pin(&item.key, pinned);
                     self.results[self.selected] = crate::clipboard::with_pin(&item, pinned);
                 }
+                Task::none()
+            }
+            Message::AiFound(found) => {
+                self.found = found;
+                self.apply_config(self.config.clone());
                 Task::none()
             }
             Message::Ai(n, event) => {

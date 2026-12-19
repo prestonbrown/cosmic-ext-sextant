@@ -4,43 +4,53 @@
 use cosmic::cosmic_config::{self, CosmicConfigEntry, cosmic_config_derive::CosmicConfigEntry};
 use serde::{Deserialize, Serialize};
 
-use crate::ai::Cli;
+use crate::ai::{Backend, Found, Tool, custom};
 use crate::providers::ProviderId;
 
 /// The cosmic-config id, shared by the service and the settings window.
 pub const ID: &str = crate::app::APP_ID;
 
-/// Which AI tool answers questions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// Which AI tool answers questions. The first three are how earlier versions
+/// stored their choice; they still load, and mean the same as `Tool(id)`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum AiTool {
-    /// The first installed tool.
+    /// The first installed tool, else a local model.
     #[default]
     Auto,
     Claude,
     Codex,
     Gemini,
     Off,
+    /// A known tool, by [`Tool::id`].
+    Tool(String),
+    /// A model installed in Ollama.
+    Ollama,
+    /// The command written in settings.
+    Custom,
 }
 
 impl AiTool {
-    /// The tool to run, given the tools installed in preference order. An
-    /// explicit choice that is not installed resolves to none.
-    pub fn resolve(self, installed: &[Cli]) -> Option<Cli> {
-        let wanted = match self {
-            AiTool::Auto => return installed.first().copied(),
-            AiTool::Off => return None,
-            AiTool::Claude => Cli::Claude,
-            AiTool::Codex => Cli::Codex,
-            AiTool::Gemini => Cli::Gemini,
-        };
-        installed.contains(&wanted).then_some(wanted)
+    /// The id of the known tool this names, if it names one.
+    pub fn tool_id(&self) -> Option<&str> {
+        match self {
+            AiTool::Claude => Some("claude"),
+            AiTool::Codex => Some("codex"),
+            AiTool::Gemini => Some("gemini"),
+            AiTool::Tool(id) => Some(id),
+            _ => None,
+        }
     }
 
-    pub fn of(cli: Cli) -> AiTool {
-        match cli {
-            Cli::Claude => AiTool::Claude,
-            Cli::Codex => AiTool::Codex,
-            Cli::Gemini => AiTool::Gemini,
+    /// The saved form for a known tool.
+    pub fn of(tool: &Tool) -> AiTool {
+        AiTool::Tool(tool.id.to_string())
+    }
+
+    /// The same choice in one form, so old and new saved values compare equal.
+    pub fn normalized(&self) -> AiTool {
+        match self.tool_id() {
+            Some(id) => AiTool::Tool(id.to_string()),
+            None => self.clone(),
         }
     }
 }
@@ -51,6 +61,12 @@ pub struct Config {
     pub ai_tool: AiTool,
     /// The tool's model; empty means the tool's default.
     pub ai_model: String,
+    /// The Ollama model; empty means the first one installed.
+    pub ai_ollama_model: String,
+    /// The label in "Ask NAME" for the written command.
+    pub ai_custom_name: String,
+    /// The written command, with `{prompt}` and `{model}` placeholders.
+    pub ai_custom_command: String,
     /// Whether new copies are recorded.
     pub clipboard_enabled: bool,
     /// Days an unpinned clipboard entry is kept; 0 keeps them forever.
@@ -64,6 +80,9 @@ impl Default for Config {
         Config {
             ai_tool: AiTool::Auto,
             ai_model: String::new(),
+            ai_ollama_model: String::new(),
+            ai_custom_name: String::new(),
+            ai_custom_command: String::new(),
             clipboard_enabled: true,
             clipboard_keep_days: 30,
             providers_off: Vec::new(),
@@ -87,6 +106,46 @@ impl Config {
     pub fn model(&self) -> Option<String> {
         let m = self.ai_model.trim();
         (!m.is_empty()).then(|| m.to_string())
+    }
+
+    /// What answers questions now, given what is installed. An explicit choice
+    /// that is not available resolves to none.
+    pub fn backend(&self, found: &Found) -> Option<Backend> {
+        let tool = |t: &'static Tool| Backend::Tool {
+            tool: t,
+            model: self.model(),
+        };
+        match &self.ai_tool {
+            AiTool::Off => None,
+            AiTool::Auto => found
+                .tools
+                .first()
+                .map(|t| tool(t))
+                .or_else(|| self.ollama_backend(found)),
+            AiTool::Ollama => self.ollama_backend(found),
+            AiTool::Custom => Some(Backend::Custom {
+                name: self.ai_custom_name.clone(),
+                template: custom::Template::parse(&self.ai_custom_command).ok()?,
+                model: self.model(),
+            }),
+            named => {
+                let id = named.tool_id()?;
+                found.tools.iter().find(|t| t.id == id).map(|t| tool(t))
+            }
+        }
+    }
+
+    /// The saved Ollama model when it is installed, else the first installed.
+    fn ollama_backend(&self, found: &Found) -> Option<Backend> {
+        let saved = self.ai_ollama_model.trim();
+        let model = found
+            .models
+            .iter()
+            .find(|m| m.as_str() == saved)
+            .or(found.models.first())?;
+        Some(Backend::Ollama {
+            model: model.clone(),
+        })
     }
 
     /// The retention for the clipboard store: None keeps entries forever.
@@ -212,14 +271,138 @@ mod tests {
         assert_eq!(c.disabled(), [ProviderId::Web]);
     }
 
+    fn found(ids: &[&str], models: &[&str]) -> Found {
+        Found {
+            tools: ids.iter().map(|id| Tool::by_id(id).unwrap()).collect(),
+            models: models.iter().map(|m| m.to_string()).collect(),
+        }
+    }
+
+    fn with(tool: AiTool) -> Config {
+        Config {
+            ai_tool: tool,
+            ..Config::default()
+        }
+    }
+
+    fn label(b: Option<Backend>) -> Option<String> {
+        b.map(|b| b.label())
+    }
+
     #[test]
-    fn ai_tool_resolution() {
-        let both = [Cli::Codex, Cli::Gemini];
-        assert_eq!(AiTool::Auto.resolve(&both), Some(Cli::Codex));
-        assert_eq!(AiTool::Auto.resolve(&[]), None);
-        assert_eq!(AiTool::Gemini.resolve(&both), Some(Cli::Gemini));
-        assert_eq!(AiTool::Claude.resolve(&both), None, "not installed");
-        assert_eq!(AiTool::Off.resolve(&both), None);
+    fn automatic_takes_the_first_tool_then_a_local_model() {
+        let c = with(AiTool::Auto);
+        assert_eq!(
+            label(c.backend(&found(&["codex", "gemini"], &["m:latest"]))),
+            Some("Codex".into())
+        );
+        assert_eq!(
+            label(c.backend(&found(&["grok", "qwen"], &[]))),
+            Some("Grok".into())
+        );
+        assert_eq!(
+            label(c.backend(&found(&[], &["llama3.2:latest", "b"]))),
+            Some("llama3.2".into())
+        );
+        assert_eq!(c.backend(&found(&[], &[])), None);
+    }
+
+    #[test]
+    fn an_explicit_choice_must_be_available() {
+        let f = found(&["codex", "gemini", "qwen"], &["a", "b"]);
+        assert_eq!(
+            label(with(AiTool::Gemini).backend(&f)),
+            Some("Gemini".into())
+        );
+        assert_eq!(
+            label(with(AiTool::Tool("qwen".into())).backend(&f)),
+            Some("Qwen Code".into())
+        );
+        assert_eq!(with(AiTool::Claude).backend(&f), None, "not installed");
+        assert_eq!(with(AiTool::Tool("grok".into())).backend(&f), None);
+        assert_eq!(with(AiTool::Tool("nope".into())).backend(&f), None);
+        assert_eq!(with(AiTool::Off).backend(&f), None);
+        assert_eq!(with(AiTool::Ollama).backend(&found(&["codex"], &[])), None);
+    }
+
+    #[test]
+    fn the_saved_ollama_model_wins_when_installed_else_the_first() {
+        let f = found(&[], &["a:latest", "b:7b"]);
+        let mut c = with(AiTool::Ollama);
+        assert_eq!(
+            c.backend(&f),
+            Some(Backend::Ollama {
+                model: "a:latest".into()
+            })
+        );
+        c.ai_ollama_model = "b:7b".into();
+        assert_eq!(
+            c.backend(&f),
+            Some(Backend::Ollama {
+                model: "b:7b".into()
+            })
+        );
+        c.ai_ollama_model = "removed:1b".into();
+        assert_eq!(
+            c.backend(&f),
+            Some(Backend::Ollama {
+                model: "a:latest".into()
+            })
+        );
+    }
+
+    #[test]
+    fn the_model_box_goes_to_tools_and_commands_never_to_ollama() {
+        let f = found(&["claude"], &["a"]);
+        let mut c = with(AiTool::Claude);
+        c.ai_model = "opus".into();
+        assert_eq!(
+            c.backend(&f),
+            Some(Backend::Tool {
+                tool: Tool::by_id("claude").unwrap(),
+                model: Some("opus".into())
+            })
+        );
+        c.ai_tool = AiTool::Ollama;
+        assert_eq!(c.backend(&f), Some(Backend::Ollama { model: "a".into() }));
+        c.ai_tool = AiTool::Custom;
+        c.ai_custom_command = "my-ai -m {model} {prompt}".into();
+        let Some(Backend::Custom { model, .. }) = c.backend(&f) else {
+            panic!()
+        };
+        assert_eq!(model.as_deref(), Some("opus"));
+    }
+
+    #[test]
+    fn a_custom_command_needs_to_parse() {
+        let mut c = with(AiTool::Custom);
+        assert_eq!(c.backend(&found(&[], &[])), None);
+        c.ai_custom_command = "ai 'oops".into();
+        assert_eq!(c.backend(&found(&[], &[])), None);
+        c.ai_custom_command = "my-ai {prompt}".into();
+        c.ai_custom_name = "Helper".into();
+        assert_eq!(label(c.backend(&found(&[], &[]))), Some("Helper".into()));
+    }
+
+    #[test]
+    fn settings_saved_by_earlier_versions_still_mean_the_same() {
+        // The three names an earlier version wrote, as RON text.
+        for (text, id) in [
+            ("Claude", "claude"),
+            ("Codex", "codex"),
+            ("Gemini", "gemini"),
+        ] {
+            let tool: AiTool = ron::from_str(text).unwrap();
+            assert_eq!(tool.tool_id(), Some(id));
+            assert_eq!(tool.normalized(), AiTool::Tool(id.into()));
+        }
+        assert_eq!(ron::from_str::<AiTool>("Auto").unwrap(), AiTool::Auto);
+        assert_eq!(ron::from_str::<AiTool>("Off").unwrap(), AiTool::Off);
+        let f = found(&["gemini"], &[]);
+        assert_eq!(
+            label(with(ron::from_str("Gemini").unwrap()).backend(&f)),
+            Some("Gemini".into())
+        );
     }
 
     #[test]
@@ -228,8 +411,11 @@ mod tests {
         let handle =
             cosmic_config::Config::with_custom_path(ID, Config::VERSION, dir.clone()).unwrap();
         let c = Config {
-            ai_tool: AiTool::Codex,
+            ai_tool: AiTool::Tool("qwen".into()),
             ai_model: "gpt".into(),
+            ai_ollama_model: "llama3.2:latest".into(),
+            ai_custom_name: "Helper".into(),
+            ai_custom_command: "my-ai {prompt}".into(),
             clipboard_enabled: false,
             clipboard_keep_days: 7,
             providers_off: vec!["Files".into()],

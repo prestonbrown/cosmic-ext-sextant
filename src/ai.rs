@@ -1,120 +1,168 @@
-//! Ask AI: one-shot answers through an AI command-line tool the user already
-//! has and is signed in to (Claude Code, Codex, Gemini). Sextant never reads
-//! their credentials; it runs the tool and the tool authenticates itself.
+//! Ask AI: one-shot answers from an AI command-line tool the user already has
+//! and is signed in to, from a local model through Ollama, or from a command
+//! the user wrote. Sextant never reads credentials; a tool authenticates itself,
+//! and Ollama runs on this computer.
 
-use std::path::{Path, PathBuf};
+pub mod custom;
+pub mod ollama;
+pub mod tools;
+
+use std::path::PathBuf;
 use std::process::Stdio;
 
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
+
+pub use tools::{Output, Tool};
 
 /// Steers every tool toward a launcher-sized answer.
 pub const SYSTEM_PROMPT: &str = "You answer questions typed into a desktop launcher. \
 Reply with the answer only, in plain text, as briefly as the question allows.";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Cli {
-    Claude,
-    Codex,
-    Gemini,
+/// What is available to answer questions on this computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    /// Installed tools, in preference order.
+    pub tools: Vec<&'static Tool>,
+    /// Models Ollama has installed; empty when it is absent or not running.
+    pub models: Vec<String>,
 }
 
-impl Cli {
-    pub const ALL: [Cli; 3] = [Cli::Claude, Cli::Codex, Cli::Gemini];
-
-    pub fn program(self) -> &'static str {
-        match self {
-            Cli::Claude => "claude",
-            Cli::Codex => "codex",
-            Cli::Gemini => "gemini",
+impl Found {
+    /// The tools on `PATH`, found by looking at the file system only: cheap
+    /// enough for startup. Slower facts come from [`Found::probe`].
+    pub fn quick() -> Found {
+        Found {
+            tools: tools::installed(),
+            models: Vec::new(),
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Cli::Claude => "Claude",
-            Cli::Codex => "Codex",
-            Cli::Gemini => "Gemini",
-        }
-    }
-
-    /// The model used when settings name none: the fastest that answers well.
-    pub fn default_model(self) -> Option<&'static str> {
-        match self {
-            // 1.5 s end to end for a short answer, against 2.4 s for Sonnet.
-            Cli::Claude => Some("haiku"),
-            Cli::Codex | Cli::Gemini => None,
-        }
-    }
-
-    /// The command line for one question. Claude streams JSON events (see
-    /// [`claude_text`]); the others print the answer as plain text.
-    pub fn argv(self, prompt: &str, model: Option<&str>) -> Vec<String> {
-        let mut v: Vec<String> = vec![self.program().into()];
-        let model = model.or(self.default_model());
-        match self {
-            Cli::Claude => {
-                v.extend(
-                    [
-                        "-p",
-                        // No settings files: the user's hooks and plugins run for
-                        // their own sessions, not for every launcher question.
-                        "--setting-sources",
-                        "",
-                        "--tools",
-                        "",
-                        "--strict-mcp-config",
-                        "--no-session-persistence",
-                        "--system-prompt",
-                        SYSTEM_PROMPT,
-                        "--output-format",
-                        "stream-json",
-                        "--include-partial-messages",
-                        "--verbose",
-                    ]
-                    .map(String::from),
-                );
-                if let Some(m) = model {
-                    v.extend(["--model".into(), m.into()]);
-                }
-                // A question starting with "-" is still the question.
-                v.extend(["--".into(), prompt.into()]);
-            }
-            Cli::Codex => {
-                v.extend(["exec", "--skip-git-repo-check"].map(String::from));
-                if let Some(m) = model {
-                    v.extend(["--model".into(), m.into()]);
-                }
-                v.push(format!("{SYSTEM_PROMPT}\n\n{prompt}"));
-            }
-            Cli::Gemini => {
-                if let Some(m) = model {
-                    v.extend(["--model".into(), m.into()]);
-                }
-                v.extend(["-p".into(), format!("{SYSTEM_PROMPT}\n\n{prompt}")]);
+    /// Everything, including tools that need `--help` to tell from a namesake
+    /// and Ollama's model list. Takes up to a few seconds: never on the UI thread.
+    pub async fn probe() -> Found {
+        let mut found = Found::quick();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        let named = tools::installed_in(&dirs);
+        let models = tokio::task::spawn_blocking(|| ollama::models(ollama::BASE));
+        let mut confirmed = Vec::new();
+        for tool in named.iter().filter(|t| t.signature.is_some()) {
+            if tools::confirmed(tool).await {
+                confirmed.push(*tool);
             }
         }
-        v
+        found.tools = named
+            .into_iter()
+            .filter(|t| t.signature.is_none() || confirmed.contains(t))
+            .collect();
+        found.models = models.await.unwrap_or_default();
+        found
     }
 }
 
-/// The tools installed, in preference order.
-pub fn installed() -> Vec<Cli> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-    installed_in(&dirs)
+/// What answers the question now, with its model already chosen.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Backend {
+    Tool {
+        tool: &'static Tool,
+        model: Option<String>,
+    },
+    /// A model Ollama has installed.
+    Ollama { model: String },
+    /// A command the user wrote.
+    Custom {
+        name: String,
+        template: custom::Template,
+        model: Option<String>,
+    },
 }
 
-pub fn installed_in(dirs: &[PathBuf]) -> Vec<Cli> {
-    Cli::ALL
-        .into_iter()
-        .filter(|c| dirs.iter().any(|d| is_executable(&d.join(c.program()))))
-        .collect()
+impl Backend {
+    /// The name in "Ask NAME".
+    pub fn label(&self) -> String {
+        match self {
+            Backend::Tool { tool, .. } => tool.label.to_string(),
+            Backend::Ollama { model } => ollama::short_name(model).to_string(),
+            Backend::Custom { name, template, .. } => {
+                let name = name.trim();
+                if name.is_empty() {
+                    template.program().to_string()
+                } else {
+                    name.to_string()
+                }
+            }
+        }
+    }
+
+    /// The title of the Ask row for a question.
+    pub fn row_title(&self, question: &str) -> String {
+        match self {
+            Backend::Ollama { .. } => {
+                format!("Ask {}, on this computer: “{question}”", self.label())
+            }
+            _ => format!("Ask {}: “{question}”", self.label()),
+        }
+    }
+
+    pub fn row_subtitle(&self) -> String {
+        match self {
+            Backend::Tool { tool, .. } => format!(
+                "Answers with {}; nothing is sent until you press Enter",
+                tool.program
+            ),
+            Backend::Ollama { .. } => {
+                "Runs on this computer; nothing leaves it. Press Enter to ask".to_string()
+            }
+            Backend::Custom { template, .. } => format!(
+                "Answers with {}; nothing is sent until you press Enter",
+                template.program()
+            ),
+        }
+    }
+
+    /// The program that runs, for messages.
+    pub fn program(&self) -> String {
+        match self {
+            Backend::Tool { tool, .. } => tool.program.to_string(),
+            Backend::Ollama { .. } => "ollama".to_string(),
+            Backend::Custom { template, .. } => template.program().to_string(),
+        }
+    }
+
+    /// The process to run for a question; none for Ollama, which is asked over HTTP.
+    fn run(&self, prompt: &str) -> Option<Run> {
+        match self {
+            Backend::Tool { tool, model } => Some(Run {
+                argv: tool.argv(prompt, model.as_deref()),
+                stdin: None,
+                output: tool.output,
+                name: tool.program.to_string(),
+            }),
+            Backend::Custom {
+                template, model, ..
+            } => {
+                let c = template.command(prompt, model.as_deref());
+                Some(Run {
+                    argv: c.argv,
+                    stdin: c.stdin,
+                    output: Output::Plain,
+                    name: template.program().to_string(),
+                })
+            }
+            Backend::Ollama { .. } => None,
+        }
+    }
 }
 
-fn is_executable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+/// One process to run for one question.
+struct Run {
+    argv: Vec<String>,
+    /// Text written to the process's standard input, then closed.
+    stdin: Option<String>,
+    output: Output,
+    /// The program's name, for messages.
+    name: String,
 }
 
 /// The answer text a line of Claude's `stream-json` output adds, if any.
@@ -157,24 +205,34 @@ pub enum Event {
 
 /// Runs one question and sends the answer as it arrives. Dropping the
 /// receiver stops the tool.
-pub async fn ask(
-    cli: Cli,
-    model: Option<String>,
-    prompt: String,
-    out: mpsc::UnboundedSender<Event>,
-) {
-    run(cli, cli.argv(&prompt, model.as_deref()), out).await
+pub async fn ask(backend: Backend, prompt: String, out: mpsc::UnboundedSender<Event>) {
+    match backend.run(&prompt) {
+        Some(run) => run_process(run, out).await,
+        None => {
+            let Backend::Ollama { model } = backend else {
+                return;
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                ollama::chat(ollama::BASE, &model, &prompt, &out)
+            })
+            .await;
+        }
+    }
 }
 
-async fn run(cli: Cli, argv: Vec<String>, out: mpsc::UnboundedSender<Event>) {
+async fn run_process(run: Run, out: mpsc::UnboundedSender<Event>) {
     // A neutral folder, so no project instructions apply to the question.
     let cwd = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let child = tokio::process::Command::new(&argv[0])
-        .args(&argv[1..])
+    let child = tokio::process::Command::new(&run.argv[0])
+        .args(&run.argv[1..])
         .current_dir(cwd)
-        .stdin(Stdio::null())
+        .stdin(if run.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -182,13 +240,17 @@ async fn run(cli: Cli, argv: Vec<String>, out: mpsc::UnboundedSender<Event>) {
     let mut child = match child {
         Ok(c) => c,
         Err(e) => {
-            let _ = out.send(Event::Failed(format!(
-                "could not start {}: {e}",
-                cli.program()
-            )));
+            let _ = out.send(Event::Failed(format!("could not start {}: {e}", run.name)));
             return;
         }
     };
+    if let (Some(text), Some(mut stdin)) = (run.stdin, child.stdin.take()) {
+        // Written beside the read loop: a tool that answers before reading all of
+        // its input must not stall on a full pipe. A closed pipe is not an error.
+        tokio::spawn(async move {
+            let _ = stdin.write_all(text.as_bytes()).await;
+        });
+    }
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return;
     };
@@ -216,13 +278,13 @@ async fn run(cli: Cli, argv: Vec<String>, out: mpsc::UnboundedSender<Event>) {
             _ = out.closed() => return,
         };
         let Ok(Some(line)) = line else { break };
-        let event = match cli {
-            Cli::Claude => match (claude_text(&line), claude_error(&line)) {
+        let event = match run.output {
+            Output::ClaudeJson => match (claude_text(&line), claude_error(&line)) {
                 (Some(t), _) => Event::Text(t),
                 (None, Some(e)) => Event::Failed(e),
                 _ => continue,
             },
-            _ => Event::Text(if first { line } else { format!("\n{line}") }),
+            Output::Plain => Event::Text(if first { line } else { format!("\n{line}") }),
         };
         first = false;
         failed |= matches!(event, Event::Failed(_));
@@ -243,7 +305,7 @@ async fn run(cli: Cli, argv: Vec<String>, out: mpsc::UnboundedSender<Event>) {
         _ if failed => {}
         status => {
             let _ = out.send(Event::Failed(if last_error.is_empty() {
-                format!("{} exited with {status:?}", cli.program())
+                format!("{} exited with {status:?}", run.name)
             } else {
                 last_error
             }));
@@ -251,29 +313,80 @@ async fn run(cli: Cli, argv: Vec<String>, out: mpsc::UnboundedSender<Event>) {
     }
 }
 
-/// The "Ask Claude" row: offered for any query of a few words' length when a
-/// tool is installed. The app runs the question itself (see [`ask`]).
-/// The tool Ask AI uses now; settings change it while the service runs.
-pub type Tool = std::sync::Arc<std::sync::Mutex<Option<Cli>>>;
+/// Whether `program` can be started: a path to an executable file, or a name
+/// found in a `PATH` folder.
+pub fn program_exists(program: &str) -> bool {
+    if program.contains('/') {
+        return tools::is_executable(std::path::Path::new(program));
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|d| tools::is_executable(&d.join(program)))
+}
 
+/// Asks a short test question and says in plain words what came of it. Used
+/// by Settings for a command the user wrote.
+pub async fn try_answer(backend: Backend, wait: std::time::Duration) -> String {
+    let program = backend.program();
+    if !program_exists(&program) {
+        return format!("Not found: {program} is not installed or not on PATH.");
+    }
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(ask(backend, "Reply with the single word OK.".into(), tx));
+    let mut text = String::new();
+    let outcome = tokio::time::timeout(wait, async {
+        while let Some(event) = rx.recv().await {
+            match event {
+                Event::Text(t) => text.push_str(&t),
+                Event::Finished => return None,
+                Event::Failed(e) => return Some(e),
+            }
+        }
+        None
+    })
+    .await;
+    task.abort();
+    match outcome {
+        Err(_) => format!(
+            "No answer: {program} did not finish within {} seconds.",
+            wait.as_secs()
+        ),
+        Ok(Some(e)) => format!("No answer: {e}"),
+        Ok(None) if text.trim().is_empty() => {
+            format!("No answer: {program} ran but printed nothing.")
+        }
+        Ok(None) => {
+            let first = text.trim().lines().next().unwrap_or("");
+            format!(
+                "Works: {program} answered “{}”",
+                first.chars().take(60).collect::<String>()
+            )
+        }
+    }
+}
+
+/// The tool Ask AI uses now; settings change it while the service runs.
+pub type Current = std::sync::Arc<std::sync::Mutex<Option<Backend>>>;
+
+/// The "Ask Claude" row: offered for any query of a few words' length when
+/// something can answer. The app runs the question itself (see [`ask`]).
 pub struct AskRow {
-    cli: Tool,
+    backend: Current,
     icon: cosmic::widget::icon::Handle,
 }
 
 impl AskRow {
-    pub fn new(cli: Option<Cli>) -> AskRow {
+    pub fn new(backend: Option<Backend>) -> AskRow {
         AskRow {
-            cli: Tool::new(std::sync::Mutex::new(cli)),
+            backend: Current::new(std::sync::Mutex::new(backend)),
             icon: cosmic::widget::icon::from_name("dialog-question")
                 .size(32)
                 .handle(),
         }
     }
 
-    /// The handle settings changes the tool through.
-    pub fn tool(&self) -> Tool {
-        self.cli.clone()
+    /// The handle settings changes the backend through.
+    pub fn current(&self) -> Current {
+        self.backend.clone()
     }
 }
 
@@ -284,7 +397,8 @@ impl crate::providers::Provider for AskRow {
 
     fn query(&mut self, query: &str) -> Vec<crate::providers::Item> {
         let q = query.trim();
-        let Some(cli) = *self.cli.lock().unwrap() else {
+        let guard = self.backend.lock().unwrap();
+        let Some(backend) = guard.as_ref() else {
             return Vec::new();
         };
         // One short word is a name being typed, not a question.
@@ -294,11 +408,8 @@ impl crate::providers::Provider for AskRow {
         vec![crate::providers::Item {
             provider: crate::providers::ProviderId::Ai,
             key: format!("ask:{q}"),
-            title: format!("Ask {}: “{q}”", cli.label()),
-            subtitle: Some(format!(
-                "Answers with {}; nothing is sent until you press Enter",
-                cli.program()
-            )),
+            title: backend.row_title(q),
+            subtitle: Some(backend.row_subtitle()),
             icon: Some(self.icon.clone()),
             score: 0,
             kind: crate::providers::Kind::Ask,
@@ -315,37 +426,15 @@ impl crate::providers::Provider for AskRow {
 mod tests {
     use super::*;
 
-    #[test]
-    fn claude_runs_without_settings_tools_or_a_saved_session_and_streams() {
-        let argv = Cli::Claude.argv("capital of France?", None);
-        let has = |a: &str| argv.iter().any(|x| x == a);
-        assert_eq!(argv[0], "claude");
-        assert!(has("-p") && has("--no-session-persistence") && has("--strict-mcp-config"));
-        let after = |flag: &str| argv[argv.iter().position(|x| x == flag).unwrap() + 1].clone();
-        assert_eq!(after("--setting-sources"), "");
-        assert_eq!(after("--tools"), "");
-        assert_eq!(after("--output-format"), "stream-json");
-        assert_eq!(after("--model"), "haiku");
-        assert_eq!(argv.last().unwrap(), "capital of France?");
+    fn tool(id: &str) -> &'static Tool {
+        Tool::by_id(id).unwrap()
     }
 
-    #[test]
-    fn a_chosen_model_replaces_the_default() {
-        let argv = Cli::Claude.argv("q", Some("opus"));
-        let at = argv.iter().position(|x| x == "--model").unwrap();
-        assert_eq!(argv[at + 1], "opus");
-        assert_eq!(argv.iter().filter(|x| *x == "--model").count(), 1);
-        assert!(!Cli::Gemini.argv("q", None).contains(&"--model".to_string()));
-    }
-
-    #[test]
-    fn a_prompt_that_looks_like_a_flag_stays_the_prompt() {
-        let argv = Cli::Claude.argv("--help me", None);
-        let n = argv.len();
-        assert_eq!(
-            (argv[n - 2].as_str(), argv[n - 1].as_str()),
-            ("--", "--help me")
-        );
+    fn backend(id: &str) -> Backend {
+        Backend::Tool {
+            tool: tool(id),
+            model: None,
+        }
     }
 
     #[test]
@@ -368,10 +457,10 @@ mod tests {
     }
 
     #[test]
-    fn the_ask_row_needs_a_tool_and_a_real_question() {
+    fn the_ask_row_needs_a_backend_and_a_real_question() {
         use crate::providers::Provider;
         assert!(AskRow::new(None).query("what is a sextant").is_empty());
-        let mut row = AskRow::new(Some(Cli::Claude));
+        let mut row = AskRow::new(Some(backend("claude")));
         assert!(row.query("fir").is_empty());
         let item = row.query("  what is a sextant ").remove(0);
         assert_eq!(item.title, "Ask Claude: “what is a sextant”");
@@ -379,45 +468,71 @@ mod tests {
     }
 
     #[test]
-    fn the_ask_row_follows_a_tool_change_and_hides_when_none() {
+    fn the_ask_row_follows_a_backend_change_and_hides_when_none() {
         use crate::providers::Provider;
-        let mut row = AskRow::new(Some(Cli::Claude));
-        let tool = row.tool();
+        let mut row = AskRow::new(Some(backend("claude")));
+        let current = row.current();
         assert_eq!(
             row.query("what is a sextant")[0].title,
             "Ask Claude: “what is a sextant”"
         );
-        *tool.lock().unwrap() = Some(Cli::Gemini);
+        *current.lock().unwrap() = Some(backend("gemini"));
         assert_eq!(
             row.query("what is a sextant")[0].title,
             "Ask Gemini: “what is a sextant”"
         );
-        *tool.lock().unwrap() = None;
+        *current.lock().unwrap() = None;
         assert!(row.query("what is a sextant").is_empty());
     }
 
     #[test]
-    fn only_installed_tools_are_offered() {
-        let dir = std::env::temp_dir().join(format!("sextant-ai-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        for (name, mode) in [("gemini", 0o755), ("claude", 0o644)] {
-            let p = dir.join(name);
-            std::fs::write(&p, "#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
-        }
-        let found = installed_in(std::slice::from_ref(&dir));
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(found, vec![Cli::Gemini]);
+    fn a_local_model_row_says_it_runs_on_this_computer() {
+        use crate::providers::Provider;
+        let local = Backend::Ollama {
+            model: "llama3.2:latest".into(),
+        };
+        let mut row = AskRow::new(Some(local));
+        let item = row.query("what is a sextant").remove(0);
+        assert_eq!(
+            item.title,
+            "Ask llama3.2, on this computer: “what is a sextant”"
+        );
+        assert_eq!(
+            item.subtitle.as_deref(),
+            Some("Runs on this computer; nothing leaves it. Press Enter to ask")
+        );
     }
 
-    fn events(cli: Cli, argv: &[&str]) -> Vec<Event> {
+    #[test]
+    fn a_custom_command_is_labeled_by_its_name_or_its_program() {
+        let template = custom::Template::parse("my-ai {prompt}").unwrap();
+        let named = Backend::Custom {
+            name: " Helper ".into(),
+            template: template.clone(),
+            model: None,
+        };
+        let unnamed = Backend::Custom {
+            name: "  ".into(),
+            template,
+            model: None,
+        };
+        assert_eq!(named.row_title("why is it"), "Ask Helper: “why is it”");
+        assert_eq!(unnamed.row_title("why is it"), "Ask my-ai: “why is it”");
+    }
+
+    fn events(name: &str, output: Output, argv: &[&str], stdin: Option<&str>) -> Vec<Event> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        rt.block_on(run(cli, argv.iter().map(|s| s.to_string()).collect(), tx));
+        let run = Run {
+            argv: argv.iter().map(|s| s.to_string()).collect(),
+            stdin: stdin.map(String::from),
+            output,
+            name: name.into(),
+        };
+        rt.block_on(run_process(run, tx));
         let mut got = Vec::new();
         while let Ok(e) = rx.try_recv() {
             got.push(e);
@@ -425,18 +540,22 @@ mod tests {
         got
     }
 
+    fn plain(argv: &[&str]) -> Vec<Event> {
+        events("tool", Output::Plain, argv, None)
+    }
+
     #[test]
     fn a_tool_that_cannot_start_reports_it() {
-        let got = events(Cli::Gemini, &["/nonexistent/gemini", "-p", "q"]);
+        let got = plain(&["/nonexistent/gemini", "-p", "q"]);
         assert!(
-            matches!(&got[..], [Event::Failed(m)] if m.contains("could not start gemini")),
+            matches!(&got[..], [Event::Failed(m)] if m.contains("could not start tool")),
             "{got:?}"
         );
     }
 
     #[test]
     fn plain_text_tools_stream_their_lines_then_finish() {
-        let got = events(Cli::Codex, &["sh", "-c", "echo Paris; echo is the capital"]);
+        let got = plain(&["sh", "-c", "echo Paris; echo is the capital"]);
         assert_eq!(
             got,
             [
@@ -448,12 +567,21 @@ mod tests {
     }
 
     #[test]
+    fn a_question_without_a_placeholder_reaches_standard_input() {
+        let got = events("cat", Output::Plain, &["cat"], Some("why is the sky blue"));
+        assert_eq!(
+            got,
+            [Event::Text("why is the sky blue".into()), Event::Finished]
+        );
+    }
+
+    #[test]
     fn a_tool_that_floods_stderr_still_answers() {
         // About 170 KB of log lines, far past a pipe's 64 KiB, then the answer.
         let script = "i=0; while [ $i -lt 4000 ]; do \
                       echo 'thinking about it, step by careful step' >&2; \
                       i=$((i+1)); done; echo Paris";
-        let got = events(Cli::Codex, &["sh", "-c", script]);
+        let got = plain(&["sh", "-c", script]);
         assert_eq!(got, [Event::Text("Paris".into()), Event::Finished]);
     }
 
@@ -469,8 +597,13 @@ mod tests {
             .unwrap();
         let (tx, rx) = mpsc::unbounded_channel();
         rt.block_on(async {
-            let argv = vec!["sh".into(), "-c".into(), script];
-            let task = tokio::spawn(run(Cli::Codex, argv, tx));
+            let run = Run {
+                argv: vec!["sh".into(), "-c".into(), script],
+                stdin: None,
+                output: Output::Plain,
+                name: "sh".into(),
+            };
+            let task = tokio::spawn(run_process(run, tx));
             for _ in 0..500 {
                 if std::fs::read_to_string(&pidfile).is_ok_and(|s| s.ends_with('\n')) {
                     break;
@@ -500,16 +633,55 @@ mod tests {
         let failed =
             r#"{"type":"result","subtype":"error","is_error":true,"result":"Not logged in"}"#;
         let script = format!("echo '{failed}'; echo 'some log' >&2; exit 1");
-        let got = events(Cli::Claude, &["sh", "-c", &script]);
+        let got = events("claude", Output::ClaudeJson, &["sh", "-c", &script], None);
         assert_eq!(got, [Event::Failed("Not logged in".into())]);
     }
 
     #[test]
     fn a_failing_tool_reports_its_last_error_line() {
-        let got = events(
-            Cli::Codex,
-            &["sh", "-c", "echo 'Error: not signed in' >&2; exit 3"],
-        );
+        let got = plain(&["sh", "-c", "echo 'Error: not signed in' >&2; exit 3"]);
         assert_eq!(got, [Event::Failed("Error: not signed in".into())]);
+    }
+
+    fn custom_backend(command: &str) -> Backend {
+        Backend::Custom {
+            name: String::new(),
+            template: custom::Template::parse(command).unwrap(),
+            model: None,
+        }
+    }
+
+    fn try_it(command: &str) -> String {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(try_answer(
+            custom_backend(command),
+            std::time::Duration::from_secs(2),
+        ))
+    }
+
+    #[test]
+    fn checking_a_command_says_not_found_no_answer_or_works() {
+        assert_eq!(
+            try_it("/nonexistent/sextant-ai {prompt}"),
+            "Not found: /nonexistent/sextant-ai is not installed or not on PATH."
+        );
+        assert_eq!(
+            try_it("sh -c true {prompt}"),
+            "No answer: sh ran but printed nothing."
+        );
+        assert_eq!(
+            try_it("sh -c 'echo \"Error: no key\" >&2; exit 2' {prompt}"),
+            "No answer: Error: no key"
+        );
+        assert_eq!(
+            try_it("sh -c 'echo OK' {prompt}"),
+            "Works: sh answered “OK”"
+        );
+        assert!(
+            try_it("sh -c 'sleep 5' {prompt}").starts_with("No answer: sh did not finish within 2")
+        );
     }
 }
