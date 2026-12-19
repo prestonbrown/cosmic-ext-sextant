@@ -1,3 +1,11 @@
+cosmic-ext-sextant (0.6.0) unstable; urgency=medium
+
+  * Ctrl + O on a file or folder lists the apps that can open it, the default
+    first. Typing finds any other app that opens files.
+  * The preview pane has room for all of a file's details.
+
+ -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Sat, 19 Dec 2026 13:50:41 -0500
+
 cosmic-ext-sextant (0.5.0) unstable; urgency=medium
 
   * First public release.
