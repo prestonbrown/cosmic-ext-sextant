@@ -366,7 +366,7 @@ mod tests {
     fn finds_a_window_by_title_or_by_app() {
         let mut p = provider(vec![
             window("1", "Pull request #455 — Mozilla Firefox", "Firefox"),
-            window("2", "pbrown@thelio: ~/Code", "Ghostty"),
+            window("2", "user@host: ~/Code", "Ghostty"),
         ]);
         let titles =
             |p: &mut Windows, q| p.query(q).into_iter().map(|i| i.title).collect::<Vec<_>>();
@@ -374,7 +374,7 @@ mod tests {
             titles(&mut p, "pull request"),
             vec!["Pull request #455 — Mozilla Firefox"]
         );
-        assert_eq!(titles(&mut p, "ghostty"), vec!["pbrown@thelio: ~/Code"]);
+        assert_eq!(titles(&mut p, "ghostty"), vec!["user@host: ~/Code"]);
         assert!(titles(&mut p, "zzz").is_empty());
     }
 

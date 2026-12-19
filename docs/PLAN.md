@@ -123,7 +123,7 @@ panel under the field, Enter again copies it, Escape goes back to the list.
 Done.
 
 **M7: settings window, first-run Super offer, .deb.**
-Done. The 0.1.0 .deb is installed on thelio; docs/COSMIC-CHECKLIST.md is the open test pass.
+Done. The 0.1.0 .deb is installed; docs/COSMIC-CHECKLIST.md is the open test pass.
 
 ## Speed gate record
 
