@@ -203,7 +203,7 @@ those folders.
 
 Licenses of the Rust crates Sextant is built from are in `THIRD-PARTY-LICENSES.md`.
 
-License: GPL-3.0-or-later.
+License: GPL-3.0-or-later for Sextant's own source. Three crates it links are GPL-3.0-only, so the built program and the package are distributed under GPL-3.0.
 
 COSMIC is a trademark of System76, Inc. Sextant is an independent project and is not
 affiliated with or endorsed by System76.

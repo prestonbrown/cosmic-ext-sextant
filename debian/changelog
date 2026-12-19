@@ -11,4 +11,4 @@ cosmic-ext-sextant (0.5.0) unstable; urgency=medium
   * Offers to take over the Super key from COSMIC's launcher; it can be
     given back from Sextant Settings.
 
- -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Fri, 18 Dec 2026 01:27:59 -0500
+ -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Sat, 19 Dec 2026 09:00:00 -0500
