@@ -52,6 +52,7 @@ leftovers() {
 echo "--- remove"
 apt-get remove -y cosmic-ext-sextant
 leftovers | sort > /tmp/left
+hash -r
 if ! command -v cosmic-ext-sextant > /dev/null; then echo "binary gone"; else echo "still on PATH"; exit 1; fi
 unexpected=$(grep -vxFf /tmp/conffiles /tmp/left || true)
 test -z "$unexpected" || { echo "left behind after remove: $unexpected"; exit 1; }
