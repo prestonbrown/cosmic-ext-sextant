@@ -358,6 +358,18 @@ impl Widget<Message, Theme, cosmic::Renderer> for PreviewKeyCapture<'_> {
             .overlay(tree, layout, renderer, viewport, translation)
     }
 
+    fn drag_destinations(
+        &self,
+        tree: &Tree,
+        layout: advanced::Layout<'_>,
+        renderer: &cosmic::Renderer,
+        rectangles: &mut advanced::clipboard::DndDestinationRectangles,
+    ) {
+        self.content
+            .as_widget()
+            .drag_destinations(tree, layout, renderer, rectangles);
+    }
+
     fn id(&self) -> Option<widget::Id> {
         self.content.as_widget().id()
     }

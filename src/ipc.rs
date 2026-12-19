@@ -3,7 +3,7 @@
 //! One line per command: `toggle <µs>`, `show <µs>`, `hide`, `preview` or `clear-clipboard`. The number is the
 //! client's CLOCK_REALTIME send time in microseconds, so the service can log how
 //! long a show took from the key press that caused it. `preview` is the one command the
-//! service answers: `ok` when it handed the selected file to the previewer, `no` when not.
+//! service answers: `ok` when Sextant is showing, so the key was its to handle, `no` when not.
 
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -18,8 +18,8 @@ pub enum Command {
         sent_us: u128,
     },
     Hide,
-    /// Previews the selected row when Sextant is showing and it is a file; the reply says
-    /// whether it did.
+    /// The preview key, sent on by the previewer. Previews the selected row if it is a
+    /// file; the reply says whether Sextant is showing.
     Preview,
     /// Empties the clipboard history, keeping pinned entries.
     ClearClipboard,
@@ -59,13 +59,13 @@ impl Command {
 }
 
 /// The service's answer to `preview`.
-pub fn preview_reply(previewed: bool) -> &'static str {
-    if previewed { "ok\n" } else { "no\n" }
+pub fn preview_reply(handled: bool) -> &'static str {
+    if handled { "ok\n" } else { "no\n" }
 }
 
-/// Whether an answer line says the file was previewed. Anything else, including no
-/// answer at all, means it was not.
-pub fn previewed(reply: &str) -> bool {
+/// Whether an answer line says Sextant handled the key. Anything else, including no
+/// answer at all, means it did not.
+pub fn handled(reply: &str) -> bool {
     reply.trim() == "ok"
 }
 
@@ -200,11 +200,11 @@ mod tests {
     }
 
     #[test]
-    fn only_an_ok_reply_means_previewed() {
-        assert!(previewed(preview_reply(true)));
-        assert!(!previewed(preview_reply(false)));
-        assert!(!previewed(""));
-        assert!(!previewed("okay"));
-        assert!(!previewed("garbage\n"));
+    fn only_an_ok_reply_means_handled() {
+        assert!(handled(preview_reply(true)));
+        assert!(!handled(preview_reply(false)));
+        assert!(!handled(""));
+        assert!(!handled("okay"));
+        assert!(!handled("garbage\n"));
     }
 }

@@ -56,12 +56,8 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
       COSMIC's theme and its dropdowns open with the mouse.
 - [ ] **Preview key**: with cosmic-ext-previewer's Alt+Space shortcut installed
       (`cosmic-ext-previewer --install-shortcut`), select a file in Sextant and press
-      Alt + Space. COSMIC takes the key, the previewer runs `cosmic-ext-sextant preview`, and
-      that exits 0: the previewer opens on the file and Sextant closes. Open Sextant, select
-      a file, and press the key again after the previewer is closed: it opens once more. With
-      an app row selected the key does nothing and Sextant stays open; Sextant's search field
-      never types a space. Without the shortcut installed, Sextant handles the key itself.
-      Then move the shortcut in Settings and reopen Sextant (no restart): the pane hint shows
-      the new key. With the previewer installed but not running, the log says `ShowFile sent`
-      and exactly one window opens. Check that the previewer's `--quick-preview` does not
-      send Ctrl+C into Sextant's field while Sextant has focus.
+      Alt + Space: the previewer opens on it and Sextant closes. Press it again: the preview
+      closes. With an app row selected the key does nothing, Sextant stays open and the
+      clipboard is unchanged. With Sextant closed and a file selected in Files, the key
+      previews that file. Then move the shortcut in Settings and reopen Sextant (no
+      restart): the pane hint shows the new key.

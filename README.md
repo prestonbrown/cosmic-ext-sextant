@@ -66,7 +66,7 @@ running service at once.
 |-----|------|
 | Enter | Open the selected row |
 | Ctrl + Enter | Show a file in its folder |
-| Alt + Space | Preview the selected file and close Sextant. The key is the one the previewer's quick preview is bound to; needs cosmic-ext-previewer. With the previewer's global shortcut installed, COSMIC takes the key first and the previewer asks Sextant through `cosmic-ext-sextant preview`, which exits 0 only when Sextant is showing a file row and handed it over |
+| Alt + Space | Preview the selected file and close Sextant. The key is the one the previewer's quick preview is bound to; needs cosmic-ext-previewer. With the previewer's global shortcut installed, COSMIC takes the key first and the previewer asks Sextant through `cosmic-ext-sextant preview`, which exits 0 whenever Sextant is open |
 | Ctrl + 1 … 4 | Apps, Files, Actions, Clipboard only (again for everything) |
 | Ctrl + N / Ctrl + P, ↓ / ↑ | Move |
 | Ctrl + D | Forget the selected clipboard entry |

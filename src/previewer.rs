@@ -15,8 +15,8 @@ use serde::Deserialize;
 const PROGRAM: &str = "cosmic-ext-previewer";
 const QUICK_PREVIEW_FLAG: &str = "--quick-preview";
 const SHORTCUTS_ID: &str = "com.system76.CosmicSettings.Shortcuts";
-/// How long the previewer has to answer a `ShowFile` call before it counts as not running.
-const CALL_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long the previewer has to answer a `ShowFile` call, including the bus starting it.
+const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 enum Modifier {
@@ -346,8 +346,9 @@ pub fn show(path: &Path) {
 }
 
 /// Whether a failed call means nobody is there to show the file: the bus does not know the
-/// name or could not start its owner, there is no session bus, or nothing replied in time.
-/// An error from a previewer that did answer is not.
+/// name or could not start its owner, or there is no session bus. An error from a previewer
+/// that did answer is not, and neither is silence: the bus still delivers the call to a
+/// previewer that is slow to start, so spawning one as well would open the file twice.
 fn service_absent(error: &zbus::Error) -> bool {
     use zbus::Error::{Address, Connection, FDO, Handshake, InputOutput, MethodError};
     use zbus::fdo::Error as Fdo;
@@ -357,22 +358,13 @@ fn service_absent(error: &zbus::Error) -> bool {
                 name.as_str(),
                 "org.freedesktop.DBus.Error.ServiceUnknown"
                     | "org.freedesktop.DBus.Error.NameHasNoOwner"
-                    | "org.freedesktop.DBus.Error.NoReply"
-                    | "org.freedesktop.DBus.Error.Timeout"
-                    | "org.freedesktop.DBus.Error.TimedOut"
             ) || name
                 .as_str()
                 .starts_with("org.freedesktop.DBus.Error.Spawn.")
         }
-        FDO(e) => matches!(
-            **e,
-            Fdo::ServiceUnknown(_)
-                | Fdo::NameHasNoOwner(_)
-                | Fdo::NoReply(_)
-                | Fdo::Timeout(_)
-                | Fdo::TimedOut(_)
-        ),
-        InputOutput(_) | Address(_) | Connection(..) | Handshake(_) => true,
+        FDO(e) => matches!(**e, Fdo::ServiceUnknown(_) | Fdo::NameHasNoOwner(_)),
+        InputOutput(e) => e.kind() != std::io::ErrorKind::TimedOut,
+        Address(_) | Connection(..) | Handshake(_) => true,
         _ => false,
     }
 }
@@ -588,17 +580,28 @@ mod tests {
     }
 
     #[test]
-    fn no_service_or_no_reply_means_the_previewer_is_not_there() {
+    fn no_service_or_no_bus_means_the_previewer_is_not_there() {
         use zbus::fdo::Error as F;
         for e in [
             fdo(F::ServiceUnknown("x".into())),
             fdo(F::NameHasNoOwner("x".into())),
-            fdo(F::NoReply("x".into())),
-            io(std::io::ErrorKind::TimedOut),
             io(std::io::ErrorKind::ConnectionRefused),
             zbus::Error::Address("none".into()),
         ] {
             assert!(service_absent(&e), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn a_slow_previewer_is_not_started_a_second_time() {
+        use zbus::fdo::Error as F;
+        for e in [
+            io(std::io::ErrorKind::TimedOut),
+            fdo(F::NoReply("x".into())),
+            fdo(F::Timeout("x".into())),
+            fdo(F::TimedOut("x".into())),
+        ] {
+            assert!(!service_absent(&e), "{e:?}");
         }
     }
 

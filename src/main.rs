@@ -3,7 +3,7 @@
 //!   cosmic-ext-sextant serve    the resident service (started with the session)
 //!   cosmic-ext-sextant toggle   show the launcher, or hide it if shown (bind to Super)
 //!   cosmic-ext-sextant show | hide
-//!   cosmic-ext-sextant preview   preview the selected file; exit 0 only if it did
+//!   cosmic-ext-sextant preview   preview the selected file; exit 0 if Sextant is open
 //!   cosmic-ext-sextant settings   the settings window
 
 mod accounts;
@@ -102,8 +102,9 @@ fn send(cmd: Command, start: bool) -> std::io::Result<()> {
 /// command, so a stuck service must not hold it up.
 const PREVIEW_TIMEOUT: Duration = Duration::from_millis(300);
 
-/// Asks the running service to preview the selected file. True only when it did; false
-/// when no service answers, Sextant is hidden, or the selection is not a file.
+/// Hands the running service the preview key. True when Sextant is showing, even with
+/// nothing to preview selected: the key was meant for Sextant, and a caller that carried on
+/// would act on the window behind it. False when it is hidden or no service answers.
 fn preview() -> bool {
     use std::io::{BufRead, BufReader};
     let Ok(mut stream) = UnixStream::connect(ipc::socket_path()) else {
@@ -118,7 +119,7 @@ fn preview() -> bool {
         return false;
     }
     let mut reply = String::new();
-    BufReader::new(stream).read_line(&mut reply).is_ok() && ipc::previewed(&reply)
+    BufReader::new(stream).read_line(&mut reply).is_ok() && ipc::handled(&reply)
 }
 
 fn start_service() -> std::io::Result<()> {

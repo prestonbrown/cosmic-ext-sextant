@@ -306,8 +306,9 @@ impl Sextant {
     /// Hands the selected file to the previewer and hides the launcher, as Ctrl-Enter's
     /// actions do. None when there is nothing to preview.
     fn preview_selected(&mut self) -> Option<Task<Message>> {
+        // An AI answer covers the list, so its selected row is out of sight.
         let path = preview_target(
-            self.surface.is_some(),
+            self.surface.is_some() && self.ai.is_none(),
             self.preview_key.is_some(),
             self.results.get(self.selected),
         )?
@@ -646,9 +647,11 @@ impl Sextant {
             }
             Message::Preview => self.preview_selected().unwrap_or_else(Task::none),
             Message::PreviewRequest(reply) => {
-                let task = self.preview_selected();
-                reply.send(task.is_some());
-                task.unwrap_or_else(Task::none)
+                if !reply.awaited() {
+                    return Task::none();
+                }
+                reply.send(self.surface.is_some());
+                self.preview_selected().unwrap_or_else(Task::none)
             }
             Message::Thumbnail(path, Some(handle)) => {
                 self.pane.accept_thumbnail(&path.to_string_lossy(), handle);
@@ -958,6 +961,10 @@ fn preview_target(showing: bool, previewer: bool, selected: Option<&Item>) -> Op
         .map(|i| i.key.as_str())
 }
 
+/// How long the app has to take a `preview` request. Shorter than the client's own wait
+/// (`PREVIEW_TIMEOUT` in main.rs), so a request the client gave up on is never acted on.
+const PREVIEW_DECISION: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// The control socket's `preview` request: the answer goes back to the waiting client once
 /// the app has decided.
 #[derive(Clone)]
@@ -980,9 +987,17 @@ impl PreviewReply {
         )
     }
 
-    fn send(&self, previewed: bool) {
+    /// Whether the client still waits. One that gave up has moved on to its own handling of
+    /// the key, so acting on the request now would make one press do two things.
+    fn awaited(&self) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|t| t.as_ref().is_some_and(|tx| !tx.is_closed()))
+    }
+
+    fn send(&self, handled: bool) {
         if let Some(tx) = self.0.lock().ok().and_then(|mut t| t.take()) {
-            let _ = tx.send(previewed);
+            let _ = tx.send(handled);
         }
     }
 }
@@ -1072,11 +1087,11 @@ fn control_socket() -> Subscription<Message> {
                         if output.send(Message::PreviewRequest(reply)).await.is_err() {
                             return;
                         }
-                        let previewed = tokio::time::timeout(next, answer)
+                        let handled = tokio::time::timeout(PREVIEW_DECISION, answer)
                             .await
                             .is_ok_and(|r| r.unwrap_or(false));
                         let _ = write
-                            .write_all(ipc::preview_reply(previewed).as_bytes())
+                            .write_all(ipc::preview_reply(handled).as_bytes())
                             .await;
                         continue;
                     }
@@ -1325,5 +1340,13 @@ mod tests {
         let (dropped, answer) = PreviewReply::new();
         drop(dropped);
         assert!(answer.await.is_err());
+    }
+
+    #[test]
+    fn a_request_is_dropped_once_the_client_gives_up() {
+        let (reply, answer) = PreviewReply::new();
+        assert!(reply.awaited());
+        drop(answer);
+        assert!(!reply.awaited());
     }
 }
