@@ -315,10 +315,10 @@ pub fn give_back(config_home: &Path, state_home: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const PRESTON: &str = r#"{
+    const OTHER_OVERRIDES: &str = r#"{
     Terminal: "/snap/bin/ghostty --gtk-single-instance=true",
-    WindowSwitcher: "/home/p/.local/bin/faro show --next || cosmic-launcher alt-tab",
-    WindowSwitcherPrevious: "/home/p/.local/bin/faro show --previous || cosmic-launcher shift-alt-tab",
+    WindowSwitcher: "/usr/bin/switcher show --next || cosmic-launcher alt-tab",
+    WindowSwitcherPrevious: "/usr/bin/switcher show --previous || cosmic-launcher shift-alt-tab",
 }"#;
 
     fn dirs() -> (PathBuf, PathBuf, PathBuf) {
@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn parses_and_renders_a_real_overrides_file_unchanged_in_meaning() {
-        let e = parse(PRESTON).unwrap();
+        let e = parse(OTHER_OVERRIDES).unwrap();
         assert_eq!(e.len(), 3);
         assert_eq!(
             e[0],
@@ -466,17 +466,17 @@ mod tests {
     fn taking_super_keeps_every_other_entry_and_giving_it_back_restores_the_file() {
         let (root, config, state) = dirs();
         let path = actions_file(&config);
-        write(&path, PRESTON).unwrap();
+        write(&path, OTHER_OVERRIDES).unwrap();
         assert_eq!(super::state(&config), State::Theirs);
         take(&config, &state).unwrap();
         assert_eq!(super::state(&config), State::Ours);
         let after = parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(&after[..3], &parse(PRESTON).unwrap()[..]);
+        assert_eq!(&after[..3], &parse(OTHER_OVERRIDES).unwrap()[..]);
         assert_eq!(after[3], ("Launcher".into(), our_command(None)));
         give_back(&config, &state).unwrap();
         let restored = parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!(restored, parse(PRESTON).unwrap());
+        assert_eq!(restored, parse(OTHER_OVERRIDES).unwrap());
     }
 
     #[test]

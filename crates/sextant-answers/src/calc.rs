@@ -209,7 +209,7 @@ impl Calculator {
             .load(Ordering::Relaxed)
             .then(|| self.rates.as_ref())
             .flatten()
-            .map(|r| format!("Rates from {}", r.date()));
+            .map(|r| format!("ECB rates from {}", r.date()));
         Eval::Answer(Answer { value, detail })
     }
 
@@ -382,7 +382,7 @@ mod tests {
     fn currency_uses_the_given_rates_and_names_their_date() {
         let a = answer("100 usd to eur").unwrap();
         assert_eq!(a.value, "90.9091 EUR");
-        assert_eq!(a.detail.as_deref(), Some("Rates from 2026-12-17"));
+        assert_eq!(a.detail.as_deref(), Some("ECB rates from 2026-12-17"));
         assert_eq!(
             value("300 krone in euros").as_deref(),
             Some("40.2145 euros")

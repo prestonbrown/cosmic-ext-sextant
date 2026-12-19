@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<component type="desktop-application">
+  <id>io.github.prestonbrown.cosmic-ext-sextant</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Sextant</name>
+  <summary>Keyboard launcher for the COSMIC™ desktop</summary>
+
+  <developer id="io.github.prestonbrown">
+    <name>Preston Brown</name>
+  </developer>
+
+  <description>
+    <p>
+      A keyboard launcher for the COSMIC™ desktop. A small service stays
+      running, so the launcher is on screen as soon as you press the key.
+    </p>
+    <p>Type to find:</p>
+    <ul>
+      <li>Apps, open windows, files and folders</li>
+      <li>System actions and COSMIC Settings pages</li>
+      <li>Answers to math, unit, currency and time zone questions</li>
+      <li>Earlier clipboard entries, with a preview</li>
+      <li>Contacts and calendar events from your Evolution Data Server accounts</li>
+      <li>Web searches, and answers from the claude, codex or gemini command-line tools</li>
+    </ul>
+    <p>
+      Sextant can take over the Super key from COSMIC's launcher, and gives it
+      back from its settings. Currency rates come from the European Central
+      Bank; that is the only network connection Sextant itself makes.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.prestonbrown.cosmic-ext-sextant.desktop</launchable>
+
+  <url type="homepage">https://github.com/prestonbrown/cosmic-ext-sextant</url>
+  <url type="bugtracker">https://github.com/prestonbrown/cosmic-ext-sextant/issues</url>
+  <url type="vcs-browser">https://github.com/prestonbrown/cosmic-ext-sextant</url>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Apps and open windows</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-sextant/v0.5.0/docs/images/launcher.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A unit conversion</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-sextant/v0.5.0/docs/images/convert.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Clipboard history with a preview</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-sextant/v0.5.0/docs/images/clipboard.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Settings</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-sextant/v0.5.0/docs/images/settings.png</image>
+    </screenshot>
+  </screenshots>
+
+  <content_rating type="oars-1.1"/>
+
+  <supports>
+    <control>keyboard</control>
+  </supports>
+
+  <provides>
+    <binary>cosmic-ext-sextant</binary>
+  </provides>
+
+  <releases>
+    <release version="0.5.0" date="2026-12-19">
+      <description>
+        <p>First release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

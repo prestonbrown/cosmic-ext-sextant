@@ -74,7 +74,7 @@ disk. It also got the date wrong in a time-zone conversion. It is GPLv3 and most
 one developer's work. Sextant borrows the idea of its extension shim, not its code
 structure.
 
-**The throwaway spike** (`~/Code/sextant-spike`) measured a libcosmic layer-shell overlay in
+**The throwaway spike** (a separate prototype) measured a libcosmic layer-shell overlay in
 headless sway, from the show command to the first `wl_surface.attach` in a
 `WAYLAND_DEBUG` trace:
 
@@ -95,7 +95,7 @@ typed keys go nowhere.
 **COSMIC hooks** (checked against the installed cosmic-comp):
 - The Super key runs the `Launcher` system action. Its command is set in
   `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions`, the same
-  file this machine already uses to bind the window switcher. Sextant sets
+  file COSMIC uses for the window switcher and other system actions. Sextant sets
   `Launcher: "cosmic-ext-sextant toggle"`, with the user's consent.
 - cosmic-comp provides `zcosmic_toplevel_info_v1` and `zcosmic_toplevel_manager_v1`
   (window list and activation), `ext_foreign_toplevel_list_v1`, `ext_workspace_manager_v1`,
@@ -233,7 +233,7 @@ A launcher that waits for an index fails "out of the box". Sextant:
   held in memory as two name arenas (as written, and folded for case-insensitive search) plus
   12 bytes per entry. It skips what a source search tool skips: hidden entries, whatever a
   git repository's ignore files exclude, `node_modules`, `__pycache__` and folders tagged
-  `CACHEDIR.TAG`. Measured on Preston's home: 360k entries, 19 MB, a 3.6 s scan (925k entries
+  `CACHEDIR.TAG`. Measured on the author's home: 360k entries, 19 MB, a 3.6 s scan (925k entries
   and 80 MB before build output was skipped); a three-letter search takes 0.3 to 3 ms on the
   worker. Watching every directory with inotify does not scale: it rescans when the
   launcher opens and the index is over 5 minutes old, and every 30 minutes regardless.
@@ -316,7 +316,7 @@ The License section explains why GPLv3 matters here.
 
 ## AI
 
-Following CAD Studio's approach (`~/Code/cad-studio-cosmic`, `app/src/sheets.rs`):
+Following the approach of the author's CAD Studio app:
 - Sextant runs the user's installed CLI and streams its output: `claude -p
   --output-format stream-json`, `codex exec --json`, or `gemini` (its non-interactive JSON
   mode, to be checked). The CLI uses the login it already has.
@@ -373,7 +373,7 @@ keys, a web engine choice, API keys.
   units, currency with frozen rates, time zones (including date changes across midnight),
   ranking order.
 - **On real COSMIC**: cosmic-comp can't run nested, so the Super-key path, layer-surface
-  focus and clipboard data control are checked by Preston on his desktop, from a checklist.
+  focus and clipboard data control are checked by the maintainer on a real desktop, from a checklist.
   The service logs every show's latency with a timestamp, so those checks have numbers too.
 
 ## Decisions

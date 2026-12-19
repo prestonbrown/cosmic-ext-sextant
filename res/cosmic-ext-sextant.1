@@ -1,0 +1,64 @@
+.TH COSMIC-EXT-SEXTANT 1 "December 2026" "cosmic-ext-sextant 0.5.0" "User Commands"
+.SH NAME
+cosmic-ext-sextant \- keyboard launcher for the COSMIC desktop
+.SH SYNOPSIS
+.B cosmic-ext-sextant
+.RB [ serve | toggle | show | hide | quit | preview | settings ]
+.br
+.B cosmic-ext-sextant
+.RB [ \-\-version | \-\-help ]
+.SH DESCRIPTION
+Sextant finds apps, windows, files, system actions and settings pages, answers math,
+unit, currency and time zone questions, and keeps a clipboard history.
+One resident service draws the launcher; the other commands talk to it over a Unix socket.
+.SH COMMANDS
+.TP
+.B serve
+Run the service. The session autostart entry starts it at login.
+.TP
+.B toggle
+Show the launcher, or hide it if it is shown. Starts the service if none is running.
+.TP
+.B show
+Show the launcher. Starts the service if none is running.
+.TP
+.B hide
+Hide the launcher.
+.TP
+.B quit
+Stop the service and wait until it has exited. Does nothing if it is not running.
+.TP
+.B preview
+Preview the selected file in cosmic-ext-previewer. Exits 0 when Sextant is open, 1 otherwise.
+.TP
+.B settings
+Open the settings window.
+.TP
+.BR \-\-version ", " \-V
+Print the version.
+.SH FILES
+.TP
+.I $XDG_RUNTIME_DIR/cosmic-ext-sextant.sock
+The service's socket. The log is the same path ending in
+.IR .log .
+.TP
+.I ~/.config/cosmic/io.github.prestonbrown.cosmic-ext-sextant/
+Settings, kept by cosmic-config.
+.TP
+.I ~/.local/share/cosmic-ext-sextant/clipboard/
+Clipboard history.
+.TP
+.I ~/.local/state/cosmic-ext-sextant/
+Search history, how often results were picked, and whether the Super key question was asked.
+.TP
+.I ~/.cache/cosmic-ext-sextant/
+The last exchange rates fetched.
+.TP
+.I ~/.cache/thumbnails/
+File preview pictures, in the shared thumbnail cache.
+.SH ENVIRONMENT
+.TP
+.B SEXTANT_SOCKET
+Use this socket instead of the default one.
+.SH SEE ALSO
+Project page: https://github.com/prestonbrown/cosmic-ext-sextant

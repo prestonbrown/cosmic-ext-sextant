@@ -9,6 +9,9 @@ Build-Depends:
     pkg-config,
     rust-all,
 Standards-Version: 4.6.2
+Homepage: https://github.com/prestonbrown/cosmic-ext-sextant
+Vcs-Browser: https://github.com/prestonbrown/cosmic-ext-sextant
+Vcs-Git: https://github.com/prestonbrown/cosmic-ext-sextant.git
 Rules-Requires-Root: no
 
 Package: cosmic-ext-sextant

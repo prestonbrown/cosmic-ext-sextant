@@ -97,8 +97,8 @@ previewer's own global shortcut; Ctrl + 2 and `kind:file`. Left: mounted volumes
 recent files on the empty query, drag out.
 
 **M4: clipboard history.** Sextant's own: it watches the clipboard through data control and
-keeps its own store, so no separate clipboard manager is needed. It must be good enough for
-Preston to uninstall `cosmic-ext-applet-clipboard-manager` (Flatpak), including a one-time
+keeps its own store, so no separate clipboard manager is needed. It must be good enough to replace
+the `cosmic-ext-applet-clipboard-manager` applet (Flatpak), including a one-time
 import of that applet's saved history. Retention, password-manager exclusion, Ctrl-4,
 paste into the focused window.
 Done. On real COSMIC the watcher uses `ext_data_control_v1`.
@@ -110,71 +110,43 @@ Done: EDS contacts and calendar, the `gmail`, `drive` and `cal` handoff rows. Le
 whether they may use the GOA Google token.
 
 **M6: Ask AI.** CLI discovery, Settings > AI with Check, one-shot streaming answer in the
-preview pane. Measured on this machine (Claude Code 2.1.352): `claude -p` with
+preview pane. Measured with Claude Code 2.1.352: `claude -p` with
 `--setting-sources ""` (the user's hooks and plugins stay out of launcher questions),
 `--tools ""`, `--strict-mcp-config`, `--no-session-persistence`, a launcher system prompt
 and stream-json answers "capital of France?" with "Paris" in 1.5 s end to end on Haiku
 (2.4 s on Sonnet; 8.3 s with the default model and stdin left open, which the CLI waits
 3 s on). `--bare` is out: it skips OAuth, so a subscription login stops working. Haiku is
 the default; settings override the tool and model. Codex (`codex exec`) and Gemini
-(`gemini -p`) are built from their documented flags and are untested here: neither is
-installed. The row "Ask Claude" sits above the web row; Enter streams the answer into a
+(`gemini -p`) are built from their documented flags and are untested: neither was
+installed when this was written. The row "Ask Claude" sits above the web row; Enter streams the answer into a
 panel under the field, Enter again copies it, Escape goes back to the list.
 Done.
 
 **M7: settings window, first-run Super offer, .deb.**
-Done. The 0.1.0 .deb is installed; docs/COSMIC-CHECKLIST.md is the open test pass.
+Done. docs/COSMIC-CHECKLIST.md lists the checks that need a real COSMIC session.
 
 ## Speed gate record
 
-With files, the web row, Ask AI and slow answers in (def07a5), the gate types app names,
-`12*34` and `9^9^9`, while the real home (360k entries) is being indexed:
+`tools/speed-gate.sh` types app names, `12*34` and `9^9^9` in a headless desktop. Budgets:
+show p95 <= 50 ms, key-to-redraw p95 <= 25 ms. At a load under 5, with the 0.5.0 build:
 
-| Run (01:39–01:41, Dec 18) | Load | Show p95 / max | Key p95 / max | Result |
-|---|---|---|---|---|
-| 1 | 14 | 6.5 / 276 ms | 190 / 339 ms | fail |
-| 2 | 12 | 3.0 / 7.3 ms | 8.9 / 14 ms | pass |
-| 3 | 8.5 | 4.4 / 7.4 ms | 9.0 / 14 ms | pass |
-| 4 | 8.4 | 6.7 / 57 ms | 13.9 / 96 ms | pass |
-| 5 | 9.4 | 5.9 / 8.3 ms | 9.5 / 14 ms | pass |
-
-Run 1's burst is unexplained: it came under heavier load from other sessions, and runs
-at load 50–70 an hour earlier failed the same way with an empty home (no file rows), so
-load is the likely cause, not proven. Run 4's single outliers came 5 s after indexing
-finished. The key clock starts when the app dispatches the key, not when it arrives
-(review finding 6, open), so a stall before dispatch is not counted.
-
-Preview pane (branch `preview`, Dec 18), base 8cb72c1 against the pane build, run
-back to back. Show is unchanged; key p95 rises by about 7 ms:
-
-| Load | Base key p95 / max | Pane key p95 / max | Pane show p95 |
+| Run | Load | Show p95 / max | Key p95 / max |
 |---|---|---|---|
-| 2.5 | 13.0 / 15.0 ms | 20.1 / 21.8 ms | 4.5 ms |
-| 2.0 | 13.5 / 14.3 ms | 20.9 / 28.3 ms | 4.0 ms |
-| 15–18 | 12.6 / 14.9 ms | 21.6 / 29.2 ms | n/a |
+| 1 | 1.8 | 4.1 / 8.4 ms | 11.2 / 32 ms |
+| 2 | 4.2 | 3.9 / 9.6 ms | 10.5 / 15 ms |
 
-The cost was the panel's two full-size rounded fills (hairline and background). The
-renderer redraws only damaged regions, but tiny-skia rasterizes a filled shape over its
-whole area and masks the result, so every damaged region redrew about 900 × 535 px twice.
-A keystroke damages 10 to 30 regions (rows, the pane's icon and text, the divider, and the
-bottom edge when the height changes), and the wider panel made each pass 18 % larger.
-Drawing the panel from corner blocks, 1 px edges and full-width 48 px bands
-(`layout::panel_pieces`) keeps the look pixel for pixel and costs each region only the
-bands it touches. Back to back, A B C order:
+The gate reads high machine load as slowness: runs at load 15 and above can fail with
+nothing changed. The key clock starts when the app dispatches the key, not when it arrives,
+so a stall before dispatch is not counted.
 
-| Load | Base key p95 | Pane key p95 | Pane, banded panel, key p95 | Main-thread CPU, 52 keys (base / pane / banded) |
-|---|---|---|---|---|
-| 1–5 (instrumented) | 13–14 ms | 20–27 ms | 10–11 ms | medians 1044 / 921 / 641 ms |
-| 35–55 | 21.8–24.4 ms | 24.8–36.0 ms | 20.7–22.3 ms | 1152–1422 / 1317–1787 / 1078–1121 ms |
-| 49–60 | 20.0–28.9 ms | 25.9–30.0 ms | 21.6–22.0 ms | 918–1265 / 1513–1757 / 1114–1321 ms |
-
-In the instrumented runs, the slowest key frame's draw (p95) went from 16–18 ms to
-8.1–8.6 ms; drawing no panel fill at all gives 4.9–6.0 ms, the floor for this layout.
-
-The merged branch (pane, review fixes and banded panel) against base, `tools/speed-gate.sh`
-back to back: key p95 12.3 ms (load 63) and 12.6 ms (load 40) against base 16.0 ms
-(load 51); show p95 6–7 ms. One run of each failed in a load burst (search itself took
-49 ms), so the gate still reads high load, not the change.
+Why the panel is drawn in pieces: the renderer redraws only damaged regions, but tiny-skia
+rasterizes a filled shape over its whole area and masks the result. With one full-size
+rounded fill for the hairline and one for the background, every damaged region redrew about
+900 x 535 px twice, and a keystroke damages 10 to 30 regions. Drawing the panel from corner
+blocks, 1 px edges and full-width 48 px bands (`layout::panel_pieces`) looks the same and
+costs each region only the bands it touches. Key p95 with the full fills was 20-27 ms
+against 10-11 ms with the bands, at the same low load; with no panel fill at all the slowest
+key frame's draw is 4.9-6.0 ms, the floor for this layout.
 
 ## Test cases (hand-written expected values)
 
