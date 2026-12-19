@@ -608,6 +608,9 @@ impl Sextant {
                 let Some(item) = self.results.get(self.selected).cloned() else {
                     return Task::none();
                 };
+                if let Some(search) = crate::providers::actions::hint_search(&item) {
+                    return self.handle(Message::Query(search.to_string()));
+                }
                 let outcome = self.engine.activate(&item, now_secs());
                 // Nothing to do (a hint row, a window that just closed): stay open.
                 if outcome == Outcome::Nothing {

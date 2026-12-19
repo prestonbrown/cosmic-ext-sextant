@@ -52,6 +52,14 @@ pub struct Settings {
     super_error: Option<String>,
 }
 
+/// The grayed text in the empty Model box: worded so it cannot be mistaken for a saved value.
+fn model_hint(default: Option<&str>) -> String {
+    match default {
+        Some(model) => format!("Default: {model}"),
+        None => "Default: the tool's own".to_string(),
+    }
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let settings = cosmic::app::Settings::default().size(Size::new(560.0, 760.0));
     cosmic::app::run::<Settings>(settings, ())?;
@@ -260,10 +268,7 @@ impl Application for Settings {
             .tools
             .iter()
             .position(|(t, _)| *t == self.config.ai_tool);
-        let default_model = self
-            .checked_tool()
-            .and_then(|c| c.default_model())
-            .map_or("the tool's default".to_string(), str::to_string);
+        let default_model = model_hint(self.checked_tool().and_then(|c| c.default_model()));
         let mut ai = settings::section()
             .title("AI")
             .add(settings::item(
@@ -350,6 +355,12 @@ impl Application for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_empty_model_box_says_default_and_names_it() {
+        assert_eq!(model_hint(Some("haiku")), "Default: haiku");
+        assert_eq!(model_hint(None), "Default: the tool's own");
+    }
 
     #[test]
     fn tool_choices_list_installed_tools_between_automatic_and_off() {

@@ -360,13 +360,21 @@ impl Provider for Actions {
     }
 }
 
-/// The Super-key hint shown on an empty query for the first few opens. It
-/// only points the way: Enter on it does nothing, so a reflex Enter can never
-/// rewrite the user's shortcuts.
+/// The search Enter on a hint row types into the field, if the row is a hint.
+/// The hint never changes anything itself: it fills in "super", and the row that
+/// then comes up needs a second Enter, so a reflex Enter cannot rewrite the user's
+/// shortcuts.
+pub fn hint_search(item: &Item) -> Option<&'static str> {
+    (item.key == SUPER_HINT_KEY).then_some("super")
+}
+
+const SUPER_HINT_KEY: &str = "hint:super";
+
+/// The Super-key hint shown on an empty query for the first few opens.
 pub fn super_offer() -> Item {
     Item {
         provider: ProviderId::Actions,
-        key: "hint:super".to_string(),
+        key: SUPER_HINT_KEY.to_string(),
         title: "Super still opens COSMIC Launcher".to_string(),
         subtitle: Some("To open Sextant with Super, search “super” and press Enter".to_string()),
         icon: Some(icon::from_name("input-keyboard").size(32).handle()),
@@ -429,8 +437,27 @@ mod tests {
     }
 
     #[test]
-    fn the_super_hint_does_nothing_on_enter() {
-        assert_eq!(actions().activate(&super_offer()), Outcome::Nothing);
+    fn the_super_hint_changes_nothing_itself_and_points_at_the_super_search() {
+        let hint = super_offer();
+        assert_eq!(actions().activate(&hint), Outcome::Nothing);
+        assert_eq!(hint_search(&hint), Some("super"));
+        let mut p = actions();
+        let other = p.query("dark").into_iter().next().unwrap();
+        assert_eq!(hint_search(&other), None);
+    }
+
+    #[test]
+    fn the_search_a_hint_points_at_finds_the_take_row() {
+        let mut p = actions();
+        let titles: Vec<String> = p
+            .query(hint_search(&super_offer()).unwrap())
+            .into_iter()
+            .map(|i| i.title)
+            .collect();
+        assert!(
+            titles.iter().any(|t| t == "Use Sextant for the Super Key"),
+            "{titles:?}"
+        );
     }
 
     #[test]

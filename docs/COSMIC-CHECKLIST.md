@@ -30,7 +30,7 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
 - [ ] **Uninstall fallback**: with Super on Sextant, run `sudo apt remove cosmic-ext-sextant`:
       Super opens COSMIC Launcher. Reinstall: Super opens Sextant again.
 - [ ] **Super key**: open Sextant with nothing typed: the first five opens show a hint, "Super
-      still opens COSMIC Launcher" (Enter on it does nothing). Search "super", Enter on "Use
+      still opens COSMIC Launcher" (Enter on it types "super" into the search). Search "super", Enter on "Use
       Sextant for the Super Key", then press Super: Sextant opens. Search "super" → "Give the
       Super Key Back" restores COSMIC Launcher. Your other shortcut overrides (Ghostty, Faro)
       must be unchanged in `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions`.
