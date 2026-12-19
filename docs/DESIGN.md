@@ -30,7 +30,15 @@ before it is useful.
    extensions.
 5. **AI with no new account.** It uses the user's existing Claude, Codex or Gemini
    sign-in by calling the CLI they already installed. Settings can override this.
-6. **Ships as a .deb**, with a COSMIC Store (cosmic-flatpak) listing if the sandbox allows it.
+6. **Ships as a .deb.** There is no Flatpak: cosmic-comp withholds layer-shell, toplevel info
+   and data-control from sandboxed clients, so a sandboxed Sextant cannot show its panel, list
+   windows or read clipboard history. Tested in a nested cosmic-comp: `--socket=wayland` gives a
+   client with none of those globals and no panel; a socket handed in by a host launcher
+   (`WAYLAND_SOCKET`) shows the panel but is one connection only, and no COSMIC launch path
+   provides it; running the Flatpak's binary on the host through `flatpak-spawn --host` works
+   but needs `--talk-name=org.freedesktop.Flatpak`, which defeats the sandbox, and runs against
+   host libraries. A Flatpak needs a COSMIC protocol that grants a sandboxed client these
+   globals, for example by app id.
 
 ## Non-goals
 
