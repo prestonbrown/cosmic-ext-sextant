@@ -96,6 +96,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .no_main_window(true)
         .exit_on_close(false);
     let result = cosmic::app::run::<app::Sextant>(settings, ());
+    ai::stop_all();
     let _ = std::fs::remove_file(ipc::socket_path());
     result?;
     Ok(())

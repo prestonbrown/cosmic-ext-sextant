@@ -6,7 +6,7 @@
 //! mtime, and a failed attempt is recorded under `fail/<app>/` until the mtime changes.
 //! Everything environmental (cache dir, data dirs, PATH, timeout) lives in [`Config`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter};
@@ -554,10 +554,10 @@ fn run_with_timeout(argv: &[OsString], timeout: Duration) -> Result<(), GenError
     }
 }
 
-struct Rgba {
-    w: u32,
-    h: u32,
-    px: Vec<u8>,
+pub struct Rgba {
+    pub w: u32,
+    pub h: u32,
+    pub px: Vec<u8>,
 }
 
 /// Largest thumbnailer output accepted, checked before the pixel buffer is allocated.
@@ -598,7 +598,7 @@ fn decode_png(path: &Path) -> Result<Rgba, String> {
 }
 
 /// Box-filter downscale so the longer side is at most `limit`; smaller images are kept.
-fn fit_within(img: Rgba, limit: u32) -> Rgba {
+pub fn fit_within(img: Rgba, limit: u32) -> Rgba {
     if img.w <= limit && img.h <= limit {
         return img;
     }
@@ -752,11 +752,13 @@ pub struct ThumbResult {
 type Request = (PathBuf, ThumbSize);
 
 struct Shared {
-    slot: Mutex<(Option<Request>, bool)>,
+    /// The waiting requests, first one next, and whether to stop.
+    slot: Mutex<(VecDeque<Request>, bool)>,
     wake: Condvar,
 }
 
-/// One background worker. Requests replace any queued one, so only the newest waits.
+/// One background worker. New requests replace the ones still waiting, so it never works
+/// through files that are no longer on screen.
 pub struct Thumbnails {
     shared: Arc<Shared>,
 }
@@ -765,7 +767,7 @@ impl Thumbnails {
     /// `deliver` runs on the worker thread once per processed request.
     pub fn new(cfg: Config, deliver: impl Fn(ThumbResult) + Send + 'static) -> Self {
         let shared = Arc::new(Shared {
-            slot: Mutex::new((None, false)),
+            slot: Mutex::new((VecDeque::new(), false)),
             wake: Condvar::new(),
         });
         let worker = Arc::clone(&shared);
@@ -779,7 +781,7 @@ impl Thumbnails {
                         if g.1 {
                             return;
                         }
-                        if let Some(r) = g.0.take() {
+                        if let Some(r) = g.0.pop_front() {
                             break r;
                         }
                         g = worker.wake.wait(g).unwrap_or_else(|e| e.into_inner());
@@ -796,10 +798,11 @@ impl Thumbnails {
         Thumbnails { shared }
     }
 
-    /// Queues `path`, dropping any request still waiting. Never blocks on thumbnailing.
-    pub fn request(&self, path: PathBuf, size: ThumbSize) {
+    /// Queues `paths` in order, dropping any request still waiting. Never blocks on
+    /// thumbnailing.
+    pub fn request(&self, paths: impl IntoIterator<Item = PathBuf>, size: ThumbSize) {
         let mut g = self.shared.slot.lock().unwrap_or_else(|e| e.into_inner());
-        g.0 = Some((path, size));
+        g.0 = paths.into_iter().map(|p| (p, size)).collect();
         self.shared.wake.notify_one();
     }
 }
@@ -1396,7 +1399,7 @@ mod tests {
     }
 
     #[test]
-    fn newest_request_replaces_a_queued_one() {
+    fn new_requests_replace_the_queued_ones_and_run_in_order() {
         let t = TempDir::new().unwrap();
         let mut cfg = cfg_in(t.path());
         let fx = fixture(t.path(), 10, 10);
@@ -1428,21 +1431,22 @@ mod tests {
         )
         .unwrap();
         cfg.data_dirs = vec![t.path().join("share")];
-        let [a, b, c] = ["a.tst", "b.tst", "c.tst"].map(|n| source(t.path(), n, 5));
+        let [a, b, c, d] = ["a.tst", "b.tst", "c.tst", "d.tst"].map(|n| source(t.path(), n, 5));
         let (tx, rx) = mpsc::channel();
         let svc = Thumbnails::new(cfg, move |r| {
             let _ = tx.send(r);
         });
-        svc.request(a.clone(), ThumbSize::Large);
+        svc.request([a.clone()], ThumbSize::Large);
         while !fs::read_to_string(&log).is_ok_and(|s| s.contains("a.tst")) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        svc.request(b, ThumbSize::Large);
-        svc.request(c.clone(), ThumbSize::Large);
+        svc.request([b], ThumbSize::Large);
+        svc.request([c.clone(), d.clone()], ThumbSize::Large);
         fs::write(&go, "").unwrap();
         let first = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         let second = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert_eq!((first.path, second.path.clone()), (a, c));
+        let third = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!((first.path, second.path.clone(), third.path), (a, c, d));
         assert!(second.thumbnail.is_some());
         assert!(
             rx.recv_timeout(Duration::from_millis(300)).is_err(),
