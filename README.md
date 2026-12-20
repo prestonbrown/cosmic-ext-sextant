@@ -125,8 +125,8 @@ There is no project to read, so no project instruction files apply and no folder
 goes into the request.
 
 **What each tool is prevented from doing.** The flags below come from each tool's own
-documentation and source, read for this release. They were not run against the real
-programs, which were not installed on the test machine. If a tool's documentation does not
+documentation and source, read for this release. Claude is the only one
+of them that has been used for real so far. If a tool's documentation does not
 show that a question cannot change files or reach its MCP servers, the tool is not in the
 list; "Another command" can still run it.
 

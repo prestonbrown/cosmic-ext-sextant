@@ -392,10 +392,8 @@ mod tests {
 
     #[test]
     fn nothing_listening_says_ollama_is_not_running() {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", l.local_addr().unwrap());
-        drop(l);
-        let got = collect(&base, "m", "q");
+        // Port 1 is reserved. A port that was just freed could be taken by a test running beside this one.
+        let got = collect("http://127.0.0.1:1", "m", "q");
         assert_eq!(
             got,
             [Event::Failed(
