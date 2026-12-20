@@ -263,18 +263,10 @@ fn a_redirect_is_never_followed() {
 }
 
 #[test]
-fn a_cloud_model_is_not_called_local() {
+fn a_cloud_model_is_never_offered_as_local() {
     // Field names from ollama/ollama api/types.go, ListModelResponse.
     let body = r#"{"models":[{"name":"gemma4:cloud","model":"gemma4:cloud","remote_model":"gemma4","remote_host":"https://ollama.com:443","size":384}]}"#;
-    for model in ollama::parse_models(body) {
-        let b = Backend::Ollama { model };
-        assert!(
-            !b.row_subtitle().contains("nothing leaves it"),
-            "{} / {}",
-            b.row_title("q"),
-            b.row_subtitle()
-        );
-    }
+    assert!(ollama::parse_models(body).is_empty());
 }
 
 #[test]

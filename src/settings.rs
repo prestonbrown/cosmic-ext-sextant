@@ -272,11 +272,22 @@ impl Application for Settings {
             Message::Tool(i) => {
                 if let Some((tool, _)) = self.tools.get(i).cloned() {
                     self.check = None;
+                    // A model saved before models were kept per tool goes with
+                    // the tool it was chosen with.
+                    let models = self.config.models_migrated(&self.found);
+                    self.save(|c, h| c.set_ai_models(h, models));
+                    self.save(|c, h| c.set_ai_model(h, String::new()));
                     self.save(|c, h| c.set_ai_tool(h, tool));
                     self.refresh_labels();
                 }
             }
-            Message::Model(m) => self.save(|c, h| c.set_ai_model(h, m)),
+            Message::Model(m) => {
+                if let Some(key) = self.config.model_key(&self.found) {
+                    let models = self.config.models_with(&self.found, &key, &m);
+                    self.save(|c, h| c.set_ai_models(h, models));
+                    self.save(|c, h| c.set_ai_model(h, String::new()));
+                }
+            }
             Message::OllamaModel(i) => {
                 if let Some(m) = self.found.models.get(i).cloned() {
                     self.save(|c, h| c.set_ai_ollama_model(h, m));
@@ -358,7 +369,7 @@ impl Application for Settings {
                     widget::dropdown(model_labels(&self.found), at, Message::OllamaModel),
                 ))
                 .add(widget::text::caption(
-                    "Runs on this computer. Nothing is sent out.",
+                    "Runs on this computer. Models that run in Ollama's cloud are not listed.",
                 ));
         } else {
             if self.config.ai_tool == AiTool::Custom {
@@ -367,7 +378,7 @@ impl Application for Settings {
                         "Name",
                         widget::text_input("Shown as “Ask NAME”", &self.config.ai_custom_name)
                             .on_input(Message::CustomName)
-                            .width(Length::Fixed(220.0)),
+                            .width(Length::Fill),
                     ))
                     .add(settings::item(
                         "Command",
@@ -376,7 +387,7 @@ impl Application for Settings {
                             &self.config.ai_custom_command,
                         )
                         .on_input(Message::CustomCommand)
-                        .width(Length::Fixed(220.0)),
+                        .width(Length::Fill),
                     ))
                     .add(widget::text::caption(
                         "{prompt} is the question, {model} the model below.\n\
@@ -384,12 +395,14 @@ impl Application for Settings {
                          Run directly, not through a shell. Check sends one short test question.",
                     ));
             }
-            ai = ai.add(settings::item(
-                "Model",
-                widget::text_input(default_model, &self.config.ai_model)
-                    .on_input(Message::Model)
-                    .width(Length::Fixed(220.0)),
-            ));
+            if self.config.model_key(&self.found).is_some() {
+                ai = ai.add(settings::item(
+                    "Model",
+                    widget::text_input(default_model, self.config.model_text(&self.found))
+                        .on_input(Message::Model)
+                        .width(Length::Fill),
+                ));
+            }
         }
         ai = ai.add(settings::item(
             "Check the tool runs",

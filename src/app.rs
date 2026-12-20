@@ -137,6 +137,9 @@ pub struct Sextant {
     found: crate::ai::Found,
     /// The tool Ask AI runs now; shared with its result row.
     ai_tool: crate::ai::Current,
+    /// When the AI tools and models were last looked for, and whether a look is under way.
+    ai_probed_at: std::time::Instant,
+    ai_probing: bool,
     config: crate::config::Config,
     /// The file an app is being chosen for; the list then holds apps.
     open_with: Option<OpenWith>,
@@ -243,7 +246,12 @@ impl Sextant {
             exclusive_zone: 0,
             size_limits: Limits::NONE,
         });
-        Task::batch([surface, reload_apps, self.reload_preview_key()])
+        let probe = if crate::ai::probe_due(self.ai_probed_at.elapsed(), self.ai_probing) {
+            self.probe_ai()
+        } else {
+            Task::none()
+        };
+        Task::batch([surface, reload_apps, self.reload_preview_key(), probe])
     }
 
     /// Runs the current query: instant rows now, file rows when the worker answers.
@@ -311,6 +319,16 @@ impl Sextant {
         self.clip.set_retention(config.retention_ms());
         self.clip.set_recording(config.clipboard_enabled);
         self.config = config;
+    }
+
+    /// Looks for AI tools and Ollama's models again in the background; the
+    /// result arrives as [`Message::AiFound`].
+    fn probe_ai(&mut self) -> Task<Message> {
+        if self.ai_probing {
+            return Task::none();
+        }
+        self.ai_probing = true;
+        cosmic::task::future(async { Message::AiFound(crate::ai::Found::probe().await) })
     }
 
     fn start_ai(&mut self) -> Task<Message> {
@@ -528,6 +546,8 @@ impl Application for Sextant {
             accounts: accounts_refresh,
             found,
             ai_tool,
+            ai_probed_at: std::time::Instant::now(),
+            ai_probing: true,
             config: config.clone(),
             open_with: None,
             openers_asked: 0,
@@ -611,11 +631,19 @@ impl Sextant {
             Message::Settings(config) => {
                 if config != self.config {
                     log("settings changed");
+                    // A tool installed or an Ollama model pulled since the last
+                    // look is what the choice may be about.
+                    let probe = if config.ai_tool != self.config.ai_tool {
+                        self.probe_ai()
+                    } else {
+                        Task::none()
+                    };
                     self.apply_config(config);
                     self.leave_apps();
                     if self.surface.is_some() {
-                        return self.refresh();
+                        return Task::batch([probe, self.refresh()]);
                     }
+                    return probe;
                 }
                 Task::none()
             }
@@ -642,6 +670,8 @@ impl Sextant {
                 Task::none()
             }
             Message::AiFound(found) => {
+                self.ai_probing = false;
+                self.ai_probed_at = std::time::Instant::now();
                 self.found = found;
                 self.apply_config(self.config.clone());
                 Task::none()

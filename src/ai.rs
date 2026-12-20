@@ -70,6 +70,15 @@ impl Found {
     }
 }
 
+/// How long what [`Found::probe`] saw is trusted before the launcher looks
+/// again when it is shown.
+pub const PROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether to probe again: the last look is old enough and none is running.
+pub fn probe_due(since_last: std::time::Duration, running: bool) -> bool {
+    !running && since_last >= PROBE_EVERY
+}
+
 /// What answers the question now, with its model already chosen.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Backend {
@@ -121,7 +130,7 @@ impl Backend {
                 tool.program
             ),
             Backend::Ollama { .. } => {
-                "Runs on this computer; nothing leaves it. Press Enter to ask".to_string()
+                "Runs on this computer; sent only when you press Enter".to_string()
             }
             Backend::Custom { template, .. } => format!(
                 "Answers with {}; nothing is sent until you press Enter",
@@ -157,7 +166,8 @@ impl Backend {
             Backend::Custom {
                 template, model, ..
             } => {
-                let c = template.command(prompt, model.as_deref());
+                let mut c = template.command(prompt, model.as_deref());
+                c.argv[0] = custom::program_path(&c.argv[0]).map_err(std::io::Error::other)?;
                 Some(Run {
                     argv: c.argv,
                     stdin: c.stdin,
@@ -245,6 +255,10 @@ pub async fn ask(backend: Backend, prompt: String, out: mpsc::Sender<Event>) {
 /// Whether `program` can be started: a path to an executable file, or a name
 /// found in a `PATH` folder.
 pub fn program_exists(program: &str) -> bool {
+    let Ok(program) = custom::program_path(program) else {
+        return false;
+    };
+    let program = program.as_str();
     if program.contains('/') {
         return tools::is_executable(std::path::Path::new(program));
     }
@@ -257,6 +271,9 @@ pub fn program_exists(program: &str) -> bool {
 pub async fn try_answer(backend: Backend, wait: std::time::Duration) -> String {
     let program = backend.program();
     if !program_exists(&program) {
+        if let Err(e) = custom::program_path(&program) {
+            return format!("Not found: {e}");
+        }
         return format!("Not found: {program} is not installed or not on PATH.");
     }
     let (tx, mut rx) = mpsc::channel(64);
@@ -367,6 +384,14 @@ mod tests {
     }
 
     #[test]
+    fn the_launcher_looks_again_for_tools_when_the_last_look_is_a_minute_old() {
+        use std::time::Duration;
+        assert!(!probe_due(Duration::from_secs(59), false));
+        assert!(probe_due(Duration::from_secs(60), false));
+        assert!(!probe_due(Duration::from_secs(600), true));
+    }
+
+    #[test]
     fn a_tool_with_a_policy_file_is_pointed_at_it_in_the_working_folder() {
         let root = std::env::temp_dir().join(format!("sextant-ai-pf-{}", std::process::id()));
         let dir = Workdir::create_in(&root).unwrap();
@@ -446,7 +471,7 @@ mod tests {
         );
         assert_eq!(
             item.subtitle.as_deref(),
-            Some("Runs on this computer; nothing leaves it. Press Enter to ask")
+            Some("Runs on this computer; sent only when you press Enter")
         );
     }
 

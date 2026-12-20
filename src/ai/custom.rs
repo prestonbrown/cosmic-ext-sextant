@@ -63,6 +63,26 @@ impl Template {
     }
 }
 
+/// The program to start for `program` as typed: "~/" is the home folder, and a
+/// path that is neither absolute nor a bare name is refused, since it would be
+/// read from a folder the question does not run in.
+pub fn program_path(program: &str) -> Result<String, String> {
+    if let Some(rest) = program.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return Ok(format!(
+                "{}/{rest}",
+                home.to_string_lossy().trim_end_matches('/')
+            ));
+        }
+    }
+    if program.contains('/') && !program.starts_with('/') {
+        return Err(format!(
+            "{program} is a relative path. Use the full path, or a name on PATH."
+        ));
+    }
+    Ok(program.to_string())
+}
+
 /// Replaces the placeholders in one word in a single pass, so text that came
 /// from the question or the model is never read as a placeholder.
 fn expand(word: &str, prompt: &str, model: &str) -> String {
@@ -160,5 +180,15 @@ mod tests {
             Err("A quote is not closed.".into())
         );
         assert!(Template::parse("{prompt} x").is_err());
+    }
+
+    #[test]
+    fn a_program_path_is_home_expanded_absolute_or_a_bare_name() {
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(program_path("~/bin/x").unwrap(), format!("{home}/bin/x"));
+        assert_eq!(program_path("/usr/bin/x").unwrap(), "/usr/bin/x");
+        assert_eq!(program_path("x").unwrap(), "x");
+        assert!(program_path("bin/x").unwrap_err().contains("relative path"));
+        assert!(program_path("./x").is_err());
     }
 }
