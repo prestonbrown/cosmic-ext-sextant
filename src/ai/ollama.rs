@@ -151,12 +151,11 @@ fn chat_within(base: &str, model: &str, prompt: &str, out: &Sender<Event>, idle:
                 .all(|p| !p.ends_line || handle(&p.text))
         },
     );
-    if result.is_ok() {
-        if let Some(last) = splitter.finish() {
-            if !handle(&last.text) {
-                result = Err(Error::Cancelled);
-            }
-        }
+    if result.is_ok()
+        && let Some(last) = splitter.finish()
+        && !handle(&last.text)
+    {
+        result = Err(Error::Cancelled);
     }
     match result {
         _ if reported => {}

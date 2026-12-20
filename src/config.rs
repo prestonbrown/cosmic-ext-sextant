@@ -152,13 +152,12 @@ impl Config {
     pub fn models_migrated(&self, found: &Found) -> Vec<String> {
         let mut out = self.ai_models.clone();
         let legacy = self.ai_model.trim();
-        if let (false, Some(key)) = (legacy.is_empty(), self.model_key(found)) {
-            if !out
+        if let (false, Some(key)) = (legacy.is_empty(), self.model_key(found))
+            && !out
                 .iter()
                 .any(|e| e.split_once('=').is_some_and(|(k, _)| k == key))
-            {
-                out.push(format!("{key}={legacy}"));
-            }
+        {
+            out.push(format!("{key}={legacy}"));
         }
         out
     }

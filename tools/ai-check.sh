@@ -15,7 +15,7 @@ if (exec 3<>/dev/tcp/127.0.0.1/11434) 2>/dev/null; then
     echo "ai-check: something already listens on 127.0.0.1:11434" >&2
     exit 2
 fi
-export VDESK_NAME=ai-check-$$
+export VDESK_NAME=${VDESK_NAME:-ai-check-$$}
 WORK=$(mktemp -d)
 SHOTS=$PWD/target/shots
 mkdir -p "$SHOTS"

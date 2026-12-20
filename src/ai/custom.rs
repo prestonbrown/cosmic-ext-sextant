@@ -67,13 +67,13 @@ impl Template {
 /// path that is neither absolute nor a bare name is refused, since it would be
 /// read from a folder the question does not run in.
 pub fn program_path(program: &str) -> Result<String, String> {
-    if let Some(rest) = program.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return Ok(format!(
-                "{}/{rest}",
-                home.to_string_lossy().trim_end_matches('/')
-            ));
-        }
+    if let Some(rest) = program.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return Ok(format!(
+            "{}/{rest}",
+            home.to_string_lossy().trim_end_matches('/')
+        ));
     }
     if program.contains('/') && !program.starts_with('/') {
         return Err(format!(
