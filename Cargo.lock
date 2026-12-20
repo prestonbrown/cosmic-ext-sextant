@@ -993,7 +993,7 @@ dependencies = [
 
 [[package]]
 name = "cosmic-ext-sextant"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "chrono-tz",
