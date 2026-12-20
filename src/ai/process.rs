@@ -29,6 +29,8 @@ pub struct Run {
     pub argv: Vec<String>,
     /// Text written to the process's standard input, then closed.
     pub stdin: Option<String>,
+    /// Environment variables the process does not inherit.
+    pub env_remove: &'static [&'static str],
     pub output: Output,
     /// The program's name, for messages.
     pub name: String,
@@ -155,7 +157,11 @@ fn start_error(name: &str, e: &std::io::Error) -> String {
 /// process group when the answer is done, dismissed or too long, and when this
 /// future is dropped.
 pub async fn run_process(run: Run, dir: Workdir, out: mpsc::Sender<Event>) {
-    let spawned = tokio::process::Command::new(&run.argv[0])
+    let mut command = tokio::process::Command::new(&run.argv[0]);
+    for var in run.env_remove {
+        command.env_remove(var);
+    }
+    let spawned = command
         .args(&run.argv[1..])
         .current_dir(dir.path())
         .env("NO_COLOR", "1")
@@ -285,6 +291,7 @@ mod tests {
         let run = Run {
             argv: argv.iter().map(|s| s.to_string()).collect(),
             stdin: stdin.map(String::from),
+            env_remove: &[],
             output,
             name: name.into(),
         };
@@ -298,6 +305,52 @@ mod tests {
 
     fn plain(argv: &[&str]) -> Vec<Event> {
         events("tool", Output::Plain, argv, None)
+    }
+
+    #[test]
+    fn a_tool_runs_in_the_given_folder_which_is_empty_and_private() {
+        let wd = dir();
+        let path = wd.path().to_string_lossy().into_owned();
+        let (tx, mut rx) = mpsc::channel(100);
+        let run = Run {
+            argv: ["sh", "-c", "pwd; ls -A | wc -l; stat -c %a ."]
+                .map(String::from)
+                .to_vec(),
+            stdin: None,
+            env_remove: &[],
+            output: Output::Plain,
+            name: "sh".into(),
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run_process(run, wd, tx));
+        let mut text = String::new();
+        while let Ok(Event::Text(t)) = rx.try_recv() {
+            text.push_str(&t);
+        }
+        assert_eq!(text, format!("{path}\n0\n700"));
+    }
+
+    #[test]
+    fn a_variable_the_tool_must_not_inherit_is_removed() {
+        let run = Run {
+            argv: ["sh", "-c", "echo \"[${HOME}]\""]
+                .map(String::from)
+                .to_vec(),
+            stdin: None,
+            env_remove: &["HOME"],
+            output: Output::Plain,
+            name: "sh".into(),
+        };
+        let (tx, mut rx) = mpsc::channel(100);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run_process(run, dir(), tx));
+        assert_eq!(rx.try_recv().unwrap(), Event::Text("[]".into()));
     }
 
     #[test]
@@ -356,6 +409,7 @@ mod tests {
             let run = Run {
                 argv: vec!["sh".into(), "-c".into(), script],
                 stdin: None,
+                env_remove: &[],
                 output: Output::Plain,
                 name: "sh".into(),
             };

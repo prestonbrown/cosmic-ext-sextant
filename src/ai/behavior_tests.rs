@@ -17,6 +17,7 @@ fn run_of(script: &str) -> Run {
     Run {
         argv: vec!["sh".into(), "-c".into(), script.into()],
         stdin: None,
+        env_remove: &[],
         output: Output::Plain,
         name: "sh".into(),
     }

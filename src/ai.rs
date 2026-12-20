@@ -140,14 +140,20 @@ impl Backend {
     }
 
     /// The process to run for a question; none for Ollama, which is asked over HTTP.
-    fn run(&self, prompt: &str, _dir: &Workdir) -> Option<Run> {
-        match self {
-            Backend::Tool { tool, model } => Some(Run {
-                argv: tool.argv(prompt, model.as_deref()),
-                stdin: None,
-                output: tool.output,
-                name: tool.program.to_string(),
-            }),
+    fn run(&self, prompt: &str, dir: &Workdir) -> std::io::Result<Option<Run>> {
+        Ok(match self {
+            Backend::Tool { tool, model } => {
+                for (name, text) in tool.work_files(prompt) {
+                    dir.write(name, &text)?;
+                }
+                Some(Run {
+                    argv: tool.argv(prompt, model.as_deref(), dir.path()),
+                    stdin: tool.stdin_text(prompt),
+                    env_remove: tool.env_remove,
+                    output: tool.output,
+                    name: tool.program.to_string(),
+                })
+            }
             Backend::Custom {
                 template, model, ..
             } => {
@@ -155,12 +161,13 @@ impl Backend {
                 Some(Run {
                     argv: c.argv,
                     stdin: c.stdin,
+                    env_remove: &[],
                     output: Output::Plain,
                     name: template.program().to_string(),
                 })
             }
             Backend::Ollama { .. } => None,
-        }
+        })
     }
 }
 
@@ -222,8 +229,16 @@ pub async fn ask(backend: Backend, prompt: String, out: mpsc::Sender<Event>) {
             return;
         }
     };
-    if let Some(run) = backend.run(&prompt, &dir) {
-        process::run_process(run, dir, out).await;
+    match backend.run(&prompt, &dir) {
+        Ok(Some(run)) => process::run_process(run, dir, out).await,
+        Ok(None) => {}
+        Err(e) => {
+            let _ = out
+                .send(Event::Failed(format!(
+                    "could not prepare the question: {e}"
+                )))
+                .await;
+        }
     }
 }
 
@@ -349,6 +364,24 @@ mod tests {
             tool: tool(id),
             model: None,
         }
+    }
+
+    #[test]
+    fn a_tool_with_a_policy_file_is_pointed_at_it_in_the_working_folder() {
+        let root = std::env::temp_dir().join(format!("sextant-ai-pf-{}", std::process::id()));
+        let dir = Workdir::create_in(&root).unwrap();
+        let run = backend("gemini").run("why?", &dir).unwrap().unwrap();
+        let at = run.argv.iter().position(|a| a == "--admin-policy").unwrap();
+        let policy = std::path::PathBuf::from(&run.argv[at + 1]);
+        assert_eq!(policy, dir.path().join("deny-all.toml"));
+        assert!(
+            std::fs::read_to_string(&policy)
+                .unwrap()
+                .contains("decision = \"deny\"")
+        );
+        assert_eq!(run.stdin.as_deref(), Some("why?"));
+        drop(dir);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
