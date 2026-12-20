@@ -7,6 +7,9 @@ pub mod custom;
 pub mod ollama;
 pub mod tools;
 
+#[cfg(test)]
+mod behavior_tests;
+
 use std::path::PathBuf;
 use std::process::Stdio;
 
