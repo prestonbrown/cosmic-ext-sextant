@@ -118,14 +118,14 @@ impl Config {
         }
     }
 
-    /// The model the user named for `key`, if any. `selected` is the key of the
-    /// current choice: an older single model belongs to it.
-    fn model_of(&self, key: &str, selected: Option<&str>) -> Option<String> {
+    /// The model the user named for the tool `key`, if any; an older single
+    /// model counts for the current choice, which is asked for by its key.
+    fn model_of(&self, key: &str) -> Option<String> {
         let saved = self
             .ai_models
             .iter()
             .find_map(|e| e.split_once('=').filter(|(k, _)| *k == key).map(|(_, m)| m))
-            .or_else(|| (selected == Some(key)).then_some(self.ai_model.as_str()))?;
+            .unwrap_or(self.ai_model.as_str());
         let m = saved.trim();
         (!m.is_empty()).then(|| m.to_string())
     }
@@ -133,10 +133,7 @@ impl Config {
     /// The model box's text for the current choice.
     pub fn model_text(&self, found: &Found) -> String {
         let key = self.model_key(found);
-        let text = key
-            .as_deref()
-            .and_then(|k| self.model_of(k, key.as_deref()));
-        text.unwrap_or_default()
+        key.and_then(|k| self.model_of(&k)).unwrap_or_default()
     }
 
     /// The per-tool models with `key`'s set to `model` (removed when blank), and
@@ -169,8 +166,7 @@ impl Config {
     /// What answers questions now, given what is installed. An explicit choice
     /// that is not available resolves to none.
     pub fn backend(&self, found: &Found) -> Option<Backend> {
-        let selected = self.model_key(found);
-        let model = |key: &str| self.model_of(key, selected.as_deref());
+        let model = |key: &str| self.model_of(key);
         let tool = |t: &'static Tool| Backend::Tool {
             tool: t,
             model: model(t.id),

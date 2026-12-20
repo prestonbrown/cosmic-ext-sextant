@@ -324,9 +324,21 @@ Following the approach of the author's CAD Studio app:
   --output-format stream-json`, `codex exec`, `gemini -p` and others. One row of the table
   in `src/ai/tools.rs` holds a tool's program, label, argument template, output format and
   default model. The CLI uses the login it already has.
-- A question must not change files: a tool runs with its read-only or no-tools mode, and a
-  tool with none is not added. Codex and Gemini predate this rule and run with defaults.
-- Local models: Ollama's HTTP API on `127.0.0.1:11434`, no proxy, streamed.
+- A question must not change files or start tools. It runs in a new empty folder (mode
+  0700, under `$XDG_RUNTIME_DIR`), and each tool gets the flags that its own documentation
+  says turn tools, MCP servers and saved state off (README, "Ask AI tools", lists them).
+  Where the documentation does not settle that, the tool is not in the table. Gemini gets a
+  deny-everything admin policy file written into that folder for each question, and never
+  `--approval-mode plan`, which headless switches to auto-approve. The question goes by
+  standard input, or for Grok a file in the folder, where the tool documents it; only
+  Claude and a written command with `{prompt}` take it as an argument.
+- One reader serves every tool's output: chunks, lossy UTF-8, terminal escapes removed,
+  a bounded queue, 256 KB of answer at most. Each tool is its own process group; the group
+  gets SIGTERM, half a second, then SIGKILL, on every exit path including quit, and
+  only groups Sextant started are signaled.
+- Local models: Ollama's HTTP API on `127.0.0.1:11434` through a small loopback-only HTTP
+  client (no proxy, no redirects, a limit on silence between parts, let go within 0.1 s of
+  a dismissal), streamed. Models Ollama runs in its cloud are never listed.
 - "Another command": a user-written template run directly, never through a shell.
 - It finds them on `PATH` and in the usual install locations. **Settings > AI** chooses
   the provider and executable path, with a **Check** button that runs a version and
@@ -336,6 +348,8 @@ Following the approach of the author's CAD Studio app:
 - Entry points: Tab on a query to "Ask AI", an `?` prefix, and AI actions on a selected
   item (summarize a file, explain clipboard text).
 - AI is never run on a keystroke without the user asking.
+- What is looked up again: the tools on `PATH` and Ollama's models, at start, when the AI
+  tool setting changes, and on show when the last look is a minute old.
 
 ## Settings
 
@@ -343,7 +357,8 @@ A libcosmic window (`cosmic-ext-sextant settings`, also the "Sextant Settings" a
 its own process. Settings are a cosmic-config entry (`Config` in `src/config.rs`, version 1,
 under the app id). The window writes it; the service watches it and applies each change
 without a restart. One page, four sections:
-- AI: tool (Automatic, each installed tool, Off), model (blank is the tool's default),
+- AI: tool (Automatic, each installed tool, Off), model (kept per tool; blank is the
+  tool's default),
   Check, which runs `<tool> --version` with a 5 s limit.
 - Clipboard: record copies on or off (history stays searchable while off), keep for
   1, 7, 30, 90 days or forever (pinned entries are always kept), Clear history (pinned

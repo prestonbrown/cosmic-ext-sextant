@@ -101,12 +101,29 @@ mod tests {
     use std::os::unix::process::CommandExt;
     use std::process::Command;
 
+    /// Starts a group that, when it gets SIGTERM, leaves a file behind and exits.
+    fn polite(mark: &std::path::Path) -> std::process::Child {
+        let script = format!(
+            "trap 'touch {}; exit 0' TERM; sleep 30 & wait",
+            mark.display()
+        );
+        Command::new("sh")
+            .args(["-c", &script])
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    }
+
     fn sleeper() -> std::process::Child {
         Command::new("sleep")
             .arg("30")
             .process_group(0)
             .spawn()
             .unwrap()
+    }
+
+    fn mark(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("sextant-group-{tag}-{}", std::process::id()))
     }
 
     #[test]
@@ -125,7 +142,9 @@ mod tests {
 
     #[test]
     fn stopping_groups_ends_them_even_when_one_ignores_sigterm_and_forgets_them() {
-        let polite = sleeper();
+        let marker = mark("stop");
+        let _ = std::fs::remove_file(&marker);
+        let polite = polite(&marker);
         let stubborn = Command::new("sh")
             .args(["-c", "trap '' TERM; sleep 30"])
             .process_group(0)
@@ -144,6 +163,22 @@ mod tests {
         }
         assert!(wait_gone(&groups, Duration::from_secs(1)));
         assert!(!LIVE.lock().unwrap().iter().any(|g| groups.contains(g)));
+        // The polite one was asked first, and had the time to answer.
+        assert!(marker.exists(), "SIGTERM did not come before SIGKILL");
+        std::fs::remove_file(&marker).unwrap();
+    }
+
+    #[test]
+    fn a_dropped_group_is_asked_to_stop_before_it_is_killed() {
+        let marker = mark("drop");
+        let _ = std::fs::remove_file(&marker);
+        let mut child = polite(&marker);
+        std::thread::sleep(Duration::from_millis(150));
+        drop(Group::new(child.id()).unwrap());
+        child.wait().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(marker.exists(), "SIGTERM did not come before SIGKILL");
+        std::fs::remove_file(&marker).unwrap();
     }
 
     #[test]

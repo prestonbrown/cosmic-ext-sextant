@@ -38,17 +38,29 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$WORK/bin" "$WORK/rec" "$WORK/home" "$WORK/state" "$WORK/data"
-# Stand-ins: each records its arguments, one per line, and prints an answer.
+# Stand-ins: each records its arguments, one per line, its standard input and its
+# working folder, and prints an answer.
 cat > "$WORK/bin/qwen" <<EOF
 #!/bin/sh
 printf '%s\n' "\$@" > "$WORK/rec/qwen.args"
+cat > "$WORK/rec/qwen.stdin"
+pwd > "$WORK/rec/qwen.pwd"; ls -A | wc -l > "$WORK/rec/qwen.count"; stat -c %a . > "$WORK/rec/qwen.mode"
 echo "Qwen stand-in answer"
 EOF
 cat > "$WORK/bin/grok" <<EOF
 #!/bin/sh
 if [ "\$1" = "--help" ]; then echo "Usage: grok [-p, --single <PROMPT>]"; exit 0; fi
 printf '%s\n' "\$@" > "$WORK/rec/grok.args"
+for a in "\$@"; do case "\$a" in --prompt-file=*) cat "\${a#--prompt-file=}" > "$WORK/rec/grok.prompt";; esac; done
 echo "Grok stand-in answer"
+EOF
+# A tool that starts a helper of its own and waits for it, as wrapper programs do.
+cat > "$WORK/bin/helper-wrapper" <<EOF
+#!/bin/sh
+sleep 300 &
+echo \$! > "$WORK/rec/wrapper.pid"
+echo "Wrapper stand-in is thinking"
+wait
 EOF
 cat > "$WORK/bin/helper" <<EOF
 #!/bin/sh
@@ -72,7 +84,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
         open(LOG, 'a').write('GET ' + self.path + '\n')
-        body = json.dumps({"models": [{"name": "llama3.2:latest"}, {"name": "qwen2.5:7b"}]}).encode()
+        body = json.dumps({"models": [{"name": "gemma4:cloud", "remote_model": "gemma4", "remote_host": "https://ollama.com:443"}, {"name": "llama3.2:latest"}, {"name": "qwen2.5:7b"}]}).encode()
         self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_POST(self):
         n = int(self.headers.get('Content-Length', 0))
@@ -135,15 +147,37 @@ start_service
 ask_question qwen "$Q"
 contains "qwen runs in plan mode" "$WORK/rec/qwen.args" "--approval-mode=plan"
 contains "qwen has the write tools removed" "$WORK/rec/qwen.args" "--exclude-tools=shell,write,edit"
-[ "$(tail -n 1 "$WORK/rec/qwen.args")" = "$Q" ] && grep -q -- '^--prompt=' "$WORK/rec/qwen.args" && ok "the question ends the one --prompt= argument" || bad "question argument"
+contains "qwen gets no tool calls" "$WORK/rec/qwen.args" "--max-tool-calls"
+if grep -qF -- "$Q" "$WORK/rec/qwen.args"; then bad "the question is on qwen's command line"; else ok "the question is not on the command line"; fi
+[ "$(tail -n 1 "$WORK/rec/qwen.stdin")" = "$Q" ] && ok "the question ends qwen's standard input" || bad "qwen standard input"
+case "$(cat "$WORK/rec/qwen.pwd")" in */cosmic-ext-sextant-ask/*) ok "qwen ran in the question's own folder";; *) bad "qwen working folder: $(cat "$WORK/rec/qwen.pwd")";; esac
+[ "$(cat "$WORK/rec/qwen.count")" = 0 ] && [ "$(cat "$WORK/rec/qwen.mode")" = 700 ] && ok "that folder was empty and mode 700" || bad "folder not empty or not 700"
 stop_service
 
 say "--- Grok, confirmed by its --single flag"
 setting ai_tool 'Tool("grok")'
 start_service
 ask_question grok "--help me please"
-[ "$(tail -n 1 "$WORK/rec/grok.args")" = "--help me please" ] && grep -q -- '^--single=' "$WORK/rec/grok.args" && ok "a question starting with - stays one argument" || bad "grok question argument"
-contains "grok limited to read-only tools" "$WORK/rec/grok.args" "--tools=read_file,grep,list_dir"
+[ "$(tail -n 1 "$WORK/rec/grok.prompt")" = "--help me please" ] && ok "a question starting with - reaches grok in a file" || bad "grok prompt file"
+if grep -qF -- "--help me please" "$WORK/rec/grok.args"; then bad "the question is on grok's command line"; else ok "grok's command line has no question"; fi
+contains "grok has only the file reader" "$WORK/rec/grok.args" "--tools=read_file"
+contains "grok has every tool denied" "$WORK/rec/grok.args" "--deny=*"
+stop_service
+
+say "--- A tool's helper process ends when the answer is dismissed"
+setting ai_tool 'Custom'
+setting ai_custom_name '"Wrapper"'
+setting ai_custom_command '"helper-wrapper {prompt}"'
+start_service
+sextant show; sleep 1.5
+vdesk type "$Q"; sleep 0.8
+vdesk key Up; sleep 0.2
+vdesk key Return; sleep 1.5
+WPID=$(cat "$WORK/rec/wrapper.pid" 2>/dev/null || echo 0)
+kill -0 "$WPID" 2>/dev/null && ok "the helper runs while the answer is open" || bad "the helper did not start"
+vdesk key Escape; sleep 1.5
+if kill -0 "$WPID" 2>/dev/null; then bad "the helper still runs after Escape"; kill "$WPID" 2>/dev/null || true; else ok "the helper ended with the answer"; fi
+sextant hide; sleep 0.3
 stop_service
 
 say "--- Ollama on this computer"
@@ -152,6 +186,14 @@ setting ai_ollama_model '"qwen2.5:7b"'
 start_service
 ask_question ollama "$Q"
 grep -q "^POST /api/chat model=qwen2.5:7b user=$Q\$" "$WORK/rec/ollama.log" && ok "the chosen model got the question" || { bad "ollama request"; cat "$WORK/rec/ollama.log"; }
+stop_service
+
+say "--- Ollama with no model chosen: the first local model, never the cloud one"
+setting ai_ollama_model '""'
+: > "$WORK/rec/ollama.log"
+start_service
+ask_question ollama-default "$Q"
+grep -q "^POST /api/chat model=llama3.2:latest user=$Q\$" "$WORK/rec/ollama.log" && ok "the first local model answered" || { bad "ollama default model"; cat "$WORK/rec/ollama.log"; }
 stop_service
 
 say "--- Another command, question as one argument"

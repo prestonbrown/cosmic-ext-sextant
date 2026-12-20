@@ -115,32 +115,60 @@ Sextant runs a tool you are already signed in to. It never reads their sign-in f
 it has no API keys of its own. Tools are found on `PATH`. **Automatic** takes the first one
 installed, in this order, then a local Ollama model.
 
-| Tool | Program | Runs with |
-|---|---|---|
-| Claude | `claude` | no tools, no settings files, no saved session |
-| Codex | `codex` | `codex exec` |
-| Gemini | `gemini` | `gemini -p` |
-| Grok (xAI Grok Build) | `grok` | read-only tools only |
-| Qwen Code | `qwen` | plan mode, shell, write and edit tools removed, your permission rules ignored (`--safe-mode`) |
-| GitHub Copilot | `copilot` | shell, file write, URL and memory tools denied; no custom instructions |
-| Mistral Vibe | `vibe` | only the file reader enabled, and the "ask" policy, which denies any call needing approval |
+**What is sent.** Your question and one fixed line asking for a short plain answer, only
+after you press Enter. Sextant sends nothing else. What a tool then sends on to its
+provider is the tool's own doing.
 
-- Other programs are also called `grok`. Sextant offers it only when `grok --help` mentions
-  `--single`, which is xAI's.
-- Codex and Gemini run with their own defaults; Sextant does not restrict their tools.
-- Qwen Code, Copilot, Vibe and Grok keep their own session history. They have no option to
-  turn it off.
-- A tool's project instruction files are not read: questions run in a neutral folder.
+**Where it runs.** Each question starts in a new, empty folder under
+`$XDG_RUNTIME_DIR/cosmic-ext-sextant-ask/` (readable by you alone), removed afterwards.
+There is no project to read, so no project instruction files apply and no folder listing
+goes into the request.
+
+**What each tool is prevented from doing.** The flags below come from each tool's own
+documentation and source, read for this release. They were not run against the real
+programs, which were not installed on the test machine. If a tool's documentation does not
+show that a question cannot change files or reach its MCP servers, the tool is not in the
+list; "Another command" can still run it.
+
+| Tool | Question goes by | Limits set | Still possible |
+|---|---|---|---|
+| Claude (`claude`) | command line, so other users can see it in the process list while it runs | no built-in tools, no MCP servers, no settings files, no slash commands, no saved session | nothing beyond the model's answer |
+| Codex (`codex exec`) | standard input | read-only sandbox; your config file (where MCP servers are set) and rules files ignored; nothing saved | reads files its sandbox allows; your default model and provider in its config are ignored; its own global instruction files may still load |
+| Gemini (`gemini`) | standard input | every tool denied by a policy file written for the question; no extensions; default approval mode | its global memory files may still load; `@path` in a question sends that file |
+| Grok (`grok`, xAI Grok Build) | a file in the working folder | only the file reader offered, and a rule denying every tool | its global files may still load |
+| Qwen Code (`qwen`) | standard input | safe mode (no MCP servers, your permission rules ignored), plan mode, shell, write and edit removed, zero tool calls | its documentation says safe mode keeps the other built-in tools and a zero budget "limits tool execution", so it may still read files or fetch pages |
+| GitHub Copilot (`copilot`) | standard input | only the file viewer offered, with read, shell, write, URL and memory denied; no MCP servers, built-in ones included; no custom instructions | `@name` in a question includes that file |
+| Mistral Vibe (`vibe`) | standard input | only the file reader enabled; the "ask" policy denies any call needing approval | the file reader can read any file you can |
+
+- Sextant does not turn off session history for Qwen Code, Copilot, Vibe and Grok.
+- Gemini is not offered when `/etc/gemini-cli/policies` holds `.toml` files: Gemini then
+  ignores the policy Sextant gives it. With Gemini's Folder Trust setting on, Gemini
+  refuses to run in the new folder, and the answer panel shows its message.
+- Other programs are also called `grok`, `copilot` and `vibe`. Sextant offers each only
+  when its `--help` mentions `--single`, `--available-tools` or `--enabled-tools`, the
+  options Sextant relies on. A version without them is not offered.
+- A tool starts with the launcher's whole environment, since it needs it to sign in. That
+  includes variables meant for other services. Copilot does not get `COPILOT_ALLOW_ALL`.
+- An answer is cut at 256 KB ("The answer was too long"). When an answer is dismissed, or
+  Sextant quits, the tool and anything it started are told to stop, and killed half a
+  second later if they are still running.
+- Sextant does not restrict what a tool does beyond the flags above.
 - **Ollama.** If Ollama is running on this computer with models installed, it appears in
-  Settings; pick a model. The row reads "Ask llama3.2, on this computer". Nothing leaves the
-  machine. Only the default address `127.0.0.1:11434` is used.
+  Settings; pick a model. The row reads "Ask llama3.2, on this computer". Models that
+  Ollama runs in its own cloud are not listed. Only the default address `127.0.0.1:11434`
+  is contacted, with no proxy, and a redirect is never followed.
 - **Another command.** In Settings choose "Another command", give a name and a command such
-  as `my-ai --model {model} {prompt}`. It is split into words once and run directly, never
-  through a shell, so the question is one argument whatever it contains. Without `{prompt}`
-  the question goes to standard input. `{model}` is the Model box; with no model the word is
-  dropped, and the flag before it too. **Check** sends one short test question and says
-  "Not found", "No answer" or what it answered. Sextant does not restrict what your
-  command does.
+  as `my-ai --model {model} -- {prompt}`. It is split into words once and run directly,
+  never through a shell, so the question is one argument whatever it contains. A question
+  that starts with `-` is read as an option unless the command has `--` before `{prompt}`.
+  With `{prompt}` the question is on the command line (visible to other users, and limited
+  to about 128 KB); without it the question goes to standard input. `{model}` is the Model
+  box; with no model the word is dropped, and the flag before it too. A program is a name
+  on `PATH`, a full path, or `~/` followed by a path. **Check** sends one short test
+  question and says "Not found", "No answer" or what it answered. Sextant does not
+  restrict what your command does.
+- Each tool keeps its own model. Changing the tool in Settings does not carry the Model
+  box across.
 
 ## Keys
 
@@ -178,7 +206,7 @@ Other programs that run only when you ask:
 - Enter on a web row opens your browser with `xdg-open`; Sextant sends nothing itself.
 - Enter on the **Ask** row runs the chosen tool with your question. Nothing is sent while
   you type. What the tool sends is up to the tool. With Ollama the question goes only to
-  `127.0.0.1:11434` on this computer, never through a proxy.
+  `127.0.0.1:11434` on this computer, never through a proxy and never after a redirect.
 - Contacts and calendar come from Evolution Data Server over the session D-Bus. Sextant only
   reads them; the sync with Google or another provider is Evolution's.
 - Previews run the thumbnailers installed on your system on the selected file.
