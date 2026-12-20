@@ -393,7 +393,11 @@ impl Tool {
 pub fn installed() -> Vec<&'static Tool> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-    installed_in(&dirs)
+    installed_without_signature(&dirs)
+}
+
+fn installed_without_signature(dirs: &[PathBuf]) -> Vec<&'static Tool> {
+    installed_in(dirs)
         .into_iter()
         .filter(|t| t.signature.is_none())
         .collect()
@@ -420,11 +424,16 @@ pub fn is_executable(p: &Path) -> bool {
 
 /// Whether the program on `PATH` is this tool and not a namesake: runs
 /// `program --help` and looks for the signature. Always true without one.
-pub async fn confirmed(tool: &Tool) -> bool {
+pub async fn confirmed(tool: &Tool, dirs: &[PathBuf]) -> bool {
     let Some(sig) = tool.signature else {
         return true;
     };
-    let run = tokio::process::Command::new(tool.program)
+    let program = dirs
+        .iter()
+        .map(|d| d.join(tool.program))
+        .find(|p| is_executable(p))
+        .unwrap_or_else(|| PathBuf::from(tool.program));
+    let run = tokio::process::Command::new(program)
         .arg("--help")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
@@ -684,6 +693,25 @@ mod tests {
         assert_eq!(found, ["gemini", "qwen"]);
     }
 
+    #[test]
+    fn a_tool_that_needs_its_help_text_checked_is_not_offered_before_the_check() {
+        let dir = dir_with(
+            &[("grok", 0o755), ("claude", 0o755), ("copilot", 0o755)],
+            "unchecked",
+        );
+        let quick: Vec<_> = installed_without_signature(std::slice::from_ref(&dir))
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        let all: Vec<_> = installed_in(std::slice::from_ref(&dir))
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(quick, ["claude"]);
+        assert_eq!(all, ["claude", "grok", "copilot"]);
+    }
+
     fn block<F: std::future::Future>(f: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -720,9 +748,9 @@ mod tests {
             output: Output::Plain,
             signature: Some("--single"),
         };
-        assert!(block(confirmed(&probe("grok-real"))));
-        assert!(!block(confirmed(&probe("grok-other"))));
-        assert!(!block(confirmed(&probe("missing"))));
+        assert!(block(confirmed(&probe("grok-real"), &[])));
+        assert!(!block(confirmed(&probe("grok-other"), &[])));
+        assert!(!block(confirmed(&probe("missing"), &[])));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

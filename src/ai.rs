@@ -50,14 +50,20 @@ impl Found {
     /// Everything, including tools that need `--help` to tell from a namesake
     /// and Ollama's model list. Takes up to a few seconds: never on the UI thread.
     pub async fn probe() -> Found {
-        let mut found = Found::quick();
         let path = std::env::var_os("PATH").unwrap_or_default();
         let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-        let named = tools::installed_in(&dirs);
-        let models = tokio::task::spawn_blocking(|| ollama::models(ollama::BASE));
+        Found::probe_in(&dirs, ollama::BASE).await
+    }
+
+    /// [`Found::probe`] for the programs in `dirs` and the Ollama at `base`.
+    pub async fn probe_in(dirs: &[PathBuf], base: &str) -> Found {
+        let mut found = Found::default();
+        let named = tools::installed_in(dirs);
+        let base = base.to_string();
+        let models = tokio::task::spawn_blocking(move || ollama::models(&base));
         let mut confirmed = Vec::new();
         for tool in named.iter().filter(|t| t.signature.is_some()) {
-            if tools::confirmed(tool).await {
+            if tools::confirmed(tool, dirs).await {
                 confirmed.push(*tool);
             }
         }
@@ -381,6 +387,44 @@ mod tests {
             tool: tool(id),
             model: None,
         }
+    }
+
+    #[test]
+    fn a_probe_offers_confirmed_tools_in_order_and_the_local_models() {
+        use std::io::{Read, Write};
+        let dir = std::env::temp_dir().join(format!("sextant-ai-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, help) in [
+            ("claude", "echo claude"),
+            ("grok", "echo 'Usage: grok --single <PROMPT>'"),
+            ("vibe", "echo 'Usage: vibe [--prompt TEXT]'"),
+            ("copilot", "echo 'Usage: copilot --available-tools X'"),
+        ] {
+            crate::test_util::write_script(&dir.join(name), help);
+        }
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut c = [0u8; 2048];
+                let _ = s.read(&mut c);
+                let body = r#"{"models":[{"name":"m:1b"},{"name":"c:cloud"}]}"#;
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let found = rt.block_on(Found::probe_in(std::slice::from_ref(&dir), &base));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let ids: Vec<_> = found.tools.iter().map(|t| t.id).collect();
+        assert_eq!(ids, ["claude", "grok", "copilot"]);
+        assert_eq!(found.models, ["m:1b"]);
     }
 
     #[test]

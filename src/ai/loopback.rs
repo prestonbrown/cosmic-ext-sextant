@@ -38,11 +38,7 @@ pub fn exchange(
     cancelled: &dyn Fn() -> bool,
     on_data: &mut dyn FnMut(&[u8]) -> bool,
 ) -> Result<u16, Error> {
-    let addr: SocketAddr = base
-        .strip_prefix("http://")
-        .and_then(|h| h.trim_end_matches('/').parse().ok())
-        .filter(|a: &SocketAddr| a.ip().is_loopback())
-        .ok_or(Error::Connect)?;
+    let addr = loopback_addr(base).ok_or(Error::Connect)?;
     let mut stream =
         TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|_| Error::Connect)?;
     stream
@@ -131,6 +127,13 @@ pub fn exchange(
         }
         pending.extend_from_slice(&buf[..n]);
     }
+}
+
+/// The address in an `http://IP:PORT` base, only when it is a loopback one.
+fn loopback_addr(base: &str) -> Option<SocketAddr> {
+    base.strip_prefix("http://")
+        .and_then(|h| h.trim_end_matches('/').parse::<SocketAddr>().ok())
+        .filter(|a| a.ip().is_loopback())
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -312,27 +315,38 @@ mod tests {
 
     #[test]
     fn only_a_loopback_address_is_ever_contacted() {
-        let mut calls = 0;
-        for base in [
+        let some = |b: &str| loopback_addr(b).map(|a| a.to_string());
+        assert_eq!(
+            some("http://127.0.0.1:11434"),
+            Some("127.0.0.1:11434".into())
+        );
+        assert_eq!(some("http://127.0.0.2:5/"), Some("127.0.0.2:5".into()));
+        assert_eq!(some("http://[::1]:7"), Some("[::1]:7".into()));
+        for other in [
             "http://192.0.2.1:11434",
+            "http://10.0.0.5:11434",
+            "http://0.0.0.0:11434",
+            "http://[2001:db8::1]:80",
             "http://localhost:11434",
-            "https://127.0.0.1:1",
+            "https://127.0.0.1:11434",
+            "127.0.0.1:11434",
             "garbage",
         ] {
-            let r = exchange(
-                base,
-                "GET",
-                "/",
-                None,
-                Duration::from_secs(1),
-                &|| false,
-                &mut |_| {
-                    calls += 1;
-                    true
-                },
-            );
-            assert_eq!(r, Err(Error::Connect), "{base}");
+            assert_eq!(some(other), None, "{other}");
         }
-        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn a_base_that_is_not_loopback_is_refused_without_a_connection() {
+        let r = exchange(
+            "http://192.0.2.1:11434",
+            "GET",
+            "/",
+            None,
+            Duration::from_secs(1),
+            &|| false,
+            &mut |_| true,
+        );
+        assert_eq!(r, Err(Error::Connect));
     }
 }

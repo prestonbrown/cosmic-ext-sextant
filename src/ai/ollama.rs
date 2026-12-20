@@ -258,6 +258,73 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_never_answers_the_model_list_is_given_up_on_quickly() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(models(&base));
+        });
+        let got = rx.recv_timeout(Duration::from_secs(3));
+        assert_eq!(got, Ok(Vec::new()), "the list call did not end within 3 s");
+        drop(l);
+    }
+
+    #[test]
+    fn an_error_status_is_not_a_model_list_or_a_finished_answer() {
+        let (base, _) = fake(|_| {
+            (
+                "500 Internal Server Error",
+                r#"{"models":[{"name":"tiny:latest"}]}"#.into(),
+            )
+        });
+        assert!(models(&base).is_empty());
+        let (base, _) = fake(|_| {
+            (
+                "503 Service Unavailable",
+                "{\"message\":{\"content\":\"Pa\"},\"done\":false}\n{\"done\":true}\n".into(),
+            )
+        });
+        let got = collect(&base, "m", "q");
+        assert_eq!(
+            got.last(),
+            Some(&Event::Failed("Ollama answered with status 503.".into())),
+            "{got:?}"
+        );
+    }
+
+    /// Runs `test` in a new copy of this test program with every proxy variable
+    /// pointing at `proxy`, and says whether it passed.
+    fn passes_with_proxies_at(test: &str, proxy: &str) -> bool {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([test, "--exact", "--test-threads=1"]);
+        for var in [
+            "HTTP_PROXY",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTPS_PROXY",
+        ] {
+            cmd.env(var, proxy);
+        }
+        cmd.env_remove("NO_PROXY").env_remove("no_proxy");
+        cmd.output().unwrap().status.success()
+    }
+
+    #[test]
+    fn proxy_variables_do_not_carry_the_traffic_elsewhere() {
+        // A proxy that records any connection it gets.
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", proxy.local_addr().unwrap());
+        assert!(passes_with_proxies_at(
+            "ai::ollama::tests::an_answer_streams_text_then_finishes_and_sends_the_model_and_question",
+            &url
+        ));
+        assert!(proxy.accept().is_err(), "something connected to the proxy");
+    }
+
+    #[test]
     fn no_server_means_no_models() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());

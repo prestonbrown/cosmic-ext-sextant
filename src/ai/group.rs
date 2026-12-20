@@ -48,15 +48,19 @@ impl Drop for Group {
 /// Called when the service quits: threads waiting to escalate die with it.
 pub fn stop_all() {
     let groups: Vec<i32> = LIVE.lock().unwrap().clone();
-    for g in &groups {
+    stop(&groups);
+}
+
+fn stop(groups: &[i32]) {
+    for g in groups {
         signal(*g, libc::SIGTERM);
     }
-    if !wait_gone(&groups, TERM_GRACE) {
-        for g in &groups {
+    if !wait_gone(groups, TERM_GRACE) {
+        for g in groups {
             signal(*g, libc::SIGKILL);
         }
     }
-    LIVE.lock().unwrap().clear();
+    LIVE.lock().unwrap().retain(|g| !groups.contains(g));
 }
 
 fn forget(pgid: i32) {
@@ -117,6 +121,29 @@ mod tests {
         );
         child.kill().unwrap();
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn stopping_groups_ends_them_even_when_one_ignores_sigterm_and_forgets_them() {
+        let polite = sleeper();
+        let stubborn = Command::new("sh")
+            .args(["-c", "trap '' TERM; sleep 30"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        let ids = [polite.id(), stubborn.id()];
+        for id in ids {
+            // The service is quitting: the guards are never dropped.
+            std::mem::forget(Group::new(id).unwrap());
+        }
+        let groups = ids.map(|i| i as i32);
+        stop(&groups);
+        for mut c in [polite, stubborn] {
+            c.wait().unwrap();
+        }
+        assert!(wait_gone(&groups, Duration::from_secs(1)));
+        assert!(!LIVE.lock().unwrap().iter().any(|g| groups.contains(g)));
     }
 
     #[test]
