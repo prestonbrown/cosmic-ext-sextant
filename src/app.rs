@@ -1454,7 +1454,13 @@ pub fn selection_after_late_rows(results: &[Item], previous: Option<&str>, moved
 
 fn ai_panel(ai: &AiAnswer) -> Element<'_, Message> {
     let body: Element<'_, Message> = match (&ai.error, ai.text.is_empty(), ai.done) {
-        (Some(e), _, _) => widget::text::body(format!("Couldn’t get an answer: {e}")).into(),
+        (Some(e), true, _) => widget::text::body(format!("Couldn’t get an answer: {e}")).into(),
+        // What arrived stays readable above the error that cut it short.
+        (Some(e), false, _) => widget::Column::new()
+            .spacing(8)
+            .push(widget::text::body(ai.text.as_str()))
+            .push(widget::text::caption(format!("Stopped: {e}")))
+            .into(),
         (None, true, false) => widget::text::body("Thinking…").into(),
         (None, true, true) => widget::text::body("No answer came back.").into(),
         (None, false, _) => widget::text::body(ai.text.as_str()).into(),

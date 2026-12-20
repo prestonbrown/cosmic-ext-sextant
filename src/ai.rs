@@ -6,6 +6,7 @@
 pub mod custom;
 mod group;
 mod lines;
+mod loopback;
 pub mod ollama;
 mod process;
 pub mod tools;

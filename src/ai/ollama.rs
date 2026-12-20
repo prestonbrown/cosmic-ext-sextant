@@ -1,11 +1,14 @@
-//! Local models through Ollama's HTTP API. Only 127.0.0.1 is ever contacted,
-//! with no proxy, so nothing a question holds leaves the computer.
+//! Local models through Ollama's HTTP API. Only a loopback address is ever
+//! contacted (see [`super::loopback`]): no proxy, no redirect, so nothing a
+//! question holds leaves the computer through this client. Models Ollama runs
+//! in its own cloud are never offered.
 
-use std::io::{BufRead, BufReader};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::Sender;
 
+use super::lines::LineSplitter;
+use super::loopback::{self, Error};
 use super::{Event, SYSTEM_PROMPT};
 
 /// Where Ollama listens by default.
@@ -14,40 +17,54 @@ pub const BASE: &str = "http://127.0.0.1:11434";
 /// A running Ollama answers the model list at once; waiting longer only
 /// delays the settings window.
 const LIST_TIMEOUT: Duration = Duration::from_millis(800);
-/// The time a model gets to load and produce each part of its answer.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(180);
-
-fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        // Environment proxy settings must not carry loopback traffic elsewhere.
-        .proxy(None)
-        .http_status_as_error(false)
-        .timeout_global(Some(timeout))
-        .build()
-        .into()
-}
+/// The most time a model gets to load and to produce each next part of its
+/// answer; an answer that keeps coming may take longer in all.
+const ANSWER_IDLE: Duration = Duration::from_secs(180);
+const LIST_LIMIT: usize = 4 * 1024 * 1024;
 
 /// The installed models' names, newest API first; empty when Ollama is not
-/// running or has none. Blocks for at most [`LIST_TIMEOUT`].
+/// running or has none. Blocks for at most about [`LIST_TIMEOUT`] twice over.
 pub fn models(base: &str) -> Vec<String> {
-    let Ok(mut resp) = agent(LIST_TIMEOUT).get(format!("{base}/api/tags")).call() else {
-        return Vec::new();
-    };
-    let Ok(body) = resp.body_mut().read_to_string() else {
-        return Vec::new();
-    };
-    parse_models(&body)
+    let start = Instant::now();
+    let mut body = Vec::new();
+    let status = loopback::exchange(
+        base,
+        "GET",
+        "/api/tags",
+        None,
+        LIST_TIMEOUT,
+        &|| start.elapsed() > LIST_TIMEOUT * 3,
+        &mut |data| {
+            body.extend_from_slice(data);
+            body.len() <= LIST_LIMIT
+        },
+    );
+    match status {
+        Ok(200) => parse_models(&String::from_utf8_lossy(&body)),
+        _ => Vec::new(),
+    }
 }
 
+/// The models that run on this computer. Ollama lists the ones it forwards to
+/// its cloud as well: they carry `remote_host` or `remote_model`, and by
+/// convention a name ending in "cloud".
 pub fn parse_models(body: &str) -> Vec<String> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
         return Vec::new();
+    };
+    let named = |m: &serde_json::Value, key: &str| {
+        m.get(key)
+            .and_then(|x| x.as_str())
+            .is_some_and(|x| !x.is_empty())
     };
     v.get("models")
         .and_then(|m| m.as_array())
         .map(|list| {
             list.iter()
-                .filter_map(|m| m.get("name")?.as_str().map(String::from))
+                .filter(|m| !named(m, "remote_host") && !named(m, "remote_model"))
+                .filter_map(|m| m.get("name")?.as_str())
+                .filter(|n| !n.ends_with(":cloud") && !n.ends_with("-cloud"))
+                .map(String::from)
                 .collect()
         })
         .unwrap_or_default()
@@ -84,8 +101,14 @@ pub fn parse_line(line: &str) -> Line {
 }
 
 /// Asks `model` one question and sends the answer as it streams in. Blocks
-/// until the answer ends or nobody is listening.
+/// until the answer ends or nobody is listening, noticing the latter within a
+/// tenth of a second.
 pub fn chat(base: &str, model: &str, prompt: &str, out: &Sender<Event>) {
+    chat_within(base, model, prompt, out, ANSWER_IDLE);
+}
+
+/// [`chat`] with the longest silence between two parts of the answer given.
+fn chat_within(base: &str, model: &str, prompt: &str, out: &Sender<Event>, idle: Duration) {
     let body = serde_json::json!({
         "model": model,
         "stream": true,
@@ -94,47 +117,63 @@ pub fn chat(base: &str, model: &str, prompt: &str, out: &Sender<Event>) {
             {"role": "user", "content": prompt},
         ],
     });
-    let resp = agent(ANSWER_TIMEOUT)
-        .post(format!("{base}/api/chat"))
-        .header("content-type", "application/json")
-        .send(body.to_string());
-    let resp = match resp {
-        Ok(r) => r,
-        Err(_) => {
-            let _ = out.blocking_send(Event::Failed(
-                "Ollama is not running on this computer.".into(),
-            ));
-            return;
-        }
-    };
-    let ok = resp.status().is_success();
-    let reader = BufReader::new(resp.into_body().into_reader());
+    let mut splitter = LineSplitter::default();
     let mut done = false;
-    for line in reader.lines() {
-        if out.is_closed() {
-            return;
-        }
-        let Ok(line) = line else { break };
-        let event = match parse_line(&line) {
+    let mut reported = false;
+    // Returns false when nobody listens or the server reported an error.
+    let mut handle = |line: &str| -> bool {
+        let event = match parse_line(line) {
             Line::Text(t) => Event::Text(t),
             Line::Error(e) => {
+                reported = true;
                 let _ = out.blocking_send(Event::Failed(e));
-                return;
+                return false;
             }
             Line::Done => {
                 done = true;
-                break;
+                return true;
             }
-            Line::Nothing => continue,
+            Line::Nothing => return true,
         };
-        if out.blocking_send(event).is_err() {
-            return;
+        out.blocking_send(event).is_ok()
+    };
+    let mut result = loopback::exchange(
+        base,
+        "POST",
+        "/api/chat",
+        Some(&body.to_string()),
+        idle,
+        &|| out.is_closed(),
+        &mut |data| {
+            splitter
+                .push(data)
+                .iter()
+                .all(|p| !p.ends_line || handle(&p.text))
+        },
+    );
+    if result.is_ok() {
+        if let Some(last) = splitter.finish() {
+            if !handle(&last.text) {
+                result = Err(Error::Cancelled);
+            }
         }
     }
-    let _ = out.blocking_send(match (done, ok) {
-        (true, true) => Event::Finished,
-        _ => Event::Failed("Ollama stopped before the answer was complete.".into()),
-    });
+    match result {
+        _ if reported => {}
+        Err(Error::Cancelled) => {}
+        Err(Error::Connect) => fail(out, "Ollama is not running on this computer."),
+        Err(Error::Idle) => fail(out, "Ollama stopped answering."),
+        Err(Error::Broken) => fail(out, "Ollama stopped before the answer was complete."),
+        Ok(200..=299) if done => {
+            let _ = out.blocking_send(Event::Finished);
+        }
+        Ok(200..=299) => fail(out, "Ollama stopped before the answer was complete."),
+        Ok(status) => fail(out, &format!("Ollama answered with status {status}.")),
+    }
+}
+
+fn fail(out: &Sender<Event>, message: &str) {
+    let _ = out.blocking_send(Event::Failed(message.into()));
 }
 
 #[cfg(test)]
@@ -296,6 +335,66 @@ mod tests {
             [Event::Failed(
                 "Ollama is not running on this computer.".into()
             )]
+        );
+    }
+
+    #[test]
+    fn models_that_run_in_ollamas_cloud_are_not_listed() {
+        let body = r#"{"models":[
+            {"name":"gemma4:cloud","remote_model":"gemma4","remote_host":"https://ollama.com:443"},
+            {"name":"big:latest","remote_host":"https://ollama.com:443"},
+            {"name":"big2:latest","remote_model":"big2"},
+            {"name":"gpt-oss:120b-cloud"},
+            {"name":"tiny:latest","remote_host":"","remote_model":""},
+            {"name":"cloudy:7b"}]}"#;
+        assert_eq!(parse_models(body), ["tiny:latest", "cloudy:7b"]);
+    }
+
+    /// Streams `parts` lines, one every `gap`, then the end line, on one connection.
+    fn drip(parts: usize, gap: Duration) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let Ok((mut s, _)) = l.accept() else { return };
+            let mut c = [0u8; 4096];
+            let _ = s.read(&mut c);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+            for i in 0..parts {
+                if writeln!(s, r#"{{"message":{{"content":"{i} "}},"done":false}}"#).is_err() {
+                    return;
+                }
+                std::thread::sleep(gap);
+            }
+            let _ = writeln!(s, r#"{{"done":true}}"#);
+        });
+        base
+    }
+
+    #[test]
+    fn an_answer_that_keeps_coming_is_not_cut_by_the_silence_limit() {
+        let base = drip(12, Duration::from_millis(100));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(100);
+        // The whole answer takes 1.2 s; the limit is 0.4 s between parts.
+        chat_within(&base, "m", "q", &tx, Duration::from_millis(400));
+        let mut got = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            got.push(e);
+        }
+        assert_eq!(got.len(), 13, "{got:?}");
+        assert_eq!(got.last(), Some(&Event::Finished));
+    }
+
+    #[test]
+    fn a_server_that_goes_silent_is_given_up_on_and_the_text_so_far_is_kept() {
+        let base = drip(1, Duration::from_secs(5));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(100);
+        let start = std::time::Instant::now();
+        chat_within(&base, "m", "q", &tx, Duration::from_millis(400));
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert_eq!(rx.try_recv().unwrap(), Event::Text("0 ".into()));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Event::Failed("Ollama stopped answering.".into())
         );
     }
 

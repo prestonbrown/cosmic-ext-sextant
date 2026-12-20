@@ -290,32 +290,3 @@ fn a_silent_server_is_let_go_when_the_answer_is_dismissed() {
         "the request is still open 3 s after dismissal"
     );
 }
-
-#[test]
-#[ignore = "takes over three minutes"]
-fn a_slow_answer_that_keeps_coming_is_not_cut() {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", l.local_addr().unwrap());
-    std::thread::spawn(move || {
-        let (mut s, _) = l.accept().unwrap();
-        let mut c = [0u8; 4096];
-        let _ = s.read(&mut c);
-        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
-        for i in 0..200 {
-            if writeln!(s, r#"{{"message":{{"content":"{i} "}},"done":false}}"#).is_err() {
-                return;
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
-        let _ = writeln!(s, r#"{{"done":true}}"#);
-    });
-    let t = Instant::now();
-    let got = chat_events(&base);
-    assert_eq!(
-        got.last(),
-        Some(&Event::Finished),
-        "after {:?}, {} parts",
-        t.elapsed(),
-        got.len()
-    );
-}
