@@ -4,7 +4,7 @@
 use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
 
 use super::{Event, SYSTEM_PROMPT};
 
@@ -85,7 +85,7 @@ pub fn parse_line(line: &str) -> Line {
 
 /// Asks `model` one question and sends the answer as it streams in. Blocks
 /// until the answer ends or nobody is listening.
-pub fn chat(base: &str, model: &str, prompt: &str, out: &UnboundedSender<Event>) {
+pub fn chat(base: &str, model: &str, prompt: &str, out: &Sender<Event>) {
     let body = serde_json::json!({
         "model": model,
         "stream": true,
@@ -101,7 +101,7 @@ pub fn chat(base: &str, model: &str, prompt: &str, out: &UnboundedSender<Event>)
     let resp = match resp {
         Ok(r) => r,
         Err(_) => {
-            let _ = out.send(Event::Failed(
+            let _ = out.blocking_send(Event::Failed(
                 "Ollama is not running on this computer.".into(),
             ));
             return;
@@ -118,7 +118,7 @@ pub fn chat(base: &str, model: &str, prompt: &str, out: &UnboundedSender<Event>)
         let event = match parse_line(&line) {
             Line::Text(t) => Event::Text(t),
             Line::Error(e) => {
-                let _ = out.send(Event::Failed(e));
+                let _ = out.blocking_send(Event::Failed(e));
                 return;
             }
             Line::Done => {
@@ -127,11 +127,11 @@ pub fn chat(base: &str, model: &str, prompt: &str, out: &UnboundedSender<Event>)
             }
             Line::Nothing => continue,
         };
-        if out.send(event).is_err() {
+        if out.blocking_send(event).is_err() {
             return;
         }
     }
-    let _ = out.send(match (done, ok) {
+    let _ = out.blocking_send(match (done, ok) {
         (true, true) => Event::Finished,
         _ => Event::Failed("Ollama stopped before the answer was complete.".into()),
     });
@@ -192,7 +192,7 @@ mod tests {
     }
 
     fn collect(base: &str, model: &str, prompt: &str) -> Vec<Event> {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(10_000);
         chat(base, model, prompt, &tx);
         let mut got = Vec::new();
         while let Ok(e) = rx.try_recv() {

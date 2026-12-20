@@ -330,7 +330,7 @@ impl Sextant {
             error: None,
         });
         use cosmic::iced::futures::StreamExt;
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
         let start = cosmic::iced::futures::stream::once(async move {
             tokio::spawn(crate::ai::ask(backend, question, tx));
         })
@@ -599,6 +599,8 @@ impl Sextant {
             }
             Message::Control(Command::Quit) => {
                 log("quit requested");
+                self.stop_ai();
+                crate::ai::stop_all();
                 cosmic::iced::exit()
             }
             Message::Control(Command::ClearClipboard) => {

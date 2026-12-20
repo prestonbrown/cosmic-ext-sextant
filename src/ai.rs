@@ -4,19 +4,24 @@
 //! and Ollama runs on this computer.
 
 pub mod custom;
+mod group;
+mod lines;
 pub mod ollama;
+mod process;
 pub mod tools;
+mod workdir;
 
 #[cfg(test)]
 mod behavior_tests;
 
 use std::path::PathBuf;
-use std::process::Stdio;
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
+pub use group::stop_all;
+use process::Run;
 pub use tools::{Output, Tool};
+use workdir::Workdir;
 
 /// Steers every tool toward a launcher-sized answer.
 pub const SYSTEM_PROMPT: &str = "You answer questions typed into a desktop launcher. \
@@ -134,7 +139,7 @@ impl Backend {
     }
 
     /// The process to run for a question; none for Ollama, which is asked over HTTP.
-    fn run(&self, prompt: &str) -> Option<Run> {
+    fn run(&self, prompt: &str, _dir: &Workdir) -> Option<Run> {
         match self {
             Backend::Tool { tool, model } => Some(Run {
                 argv: tool.argv(prompt, model.as_deref()),
@@ -156,16 +161,6 @@ impl Backend {
             Backend::Ollama { .. } => None,
         }
     }
-}
-
-/// One process to run for one question.
-struct Run {
-    argv: Vec<String>,
-    /// Text written to the process's standard input, then closed.
-    stdin: Option<String>,
-    output: Output,
-    /// The program's name, for messages.
-    name: String,
 }
 
 /// The answer text a line of Claude's `stream-json` output adds, if any.
@@ -208,111 +203,26 @@ pub enum Event {
 
 /// Runs one question and sends the answer as it arrives. Dropping the
 /// receiver stops the tool.
-pub async fn ask(backend: Backend, prompt: String, out: mpsc::UnboundedSender<Event>) {
-    match backend.run(&prompt) {
-        Some(run) => run_process(run, out).await,
-        None => {
-            let Backend::Ollama { model } = backend else {
-                return;
-            };
-            let _ = tokio::task::spawn_blocking(move || {
-                ollama::chat(ollama::BASE, &model, &prompt, &out)
-            })
-            .await;
-        }
-    }
-}
-
-async fn run_process(run: Run, out: mpsc::UnboundedSender<Event>) {
-    // A neutral folder, so no project instructions apply to the question.
-    let cwd = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let child = tokio::process::Command::new(&run.argv[0])
-        .args(&run.argv[1..])
-        .current_dir(cwd)
-        .stdin(if run.stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn();
-    let mut child = match child {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = out.send(Event::Failed(format!("could not start {}: {e}", run.name)));
-            return;
-        }
-    };
-    if let (Some(text), Some(mut stdin)) = (run.stdin, child.stdin.take()) {
-        // Written beside the read loop: a tool that answers before reading all of
-        // its input must not stall on a full pipe. A closed pipe is not an error.
-        tokio::spawn(async move {
-            let _ = stdin.write_all(text.as_bytes()).await;
-        });
-    }
-    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+pub async fn ask(backend: Backend, prompt: String, out: mpsc::Sender<Event>) {
+    if let Backend::Ollama { model } = backend {
+        let _ =
+            tokio::task::spawn_blocking(move || ollama::chat(ollama::BASE, &model, &prompt, &out))
+                .await;
         return;
-    };
-    // Read stderr while the tool runs: a tool that logs there (Codex writes
-    // its whole transcript) would otherwise fill the pipe and stall. The last
-    // line becomes the error message.
-    let errors = tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        let mut last = String::new();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if !line.trim().is_empty() {
-                last = line.trim().chars().take(300).collect();
-            }
-        }
-        last
-    });
-    let mut lines = BufReader::new(stdout).lines();
-    let mut first = true;
-    let mut failed = false;
-    loop {
-        // Nobody listening any more (the answer was dismissed): returning
-        // drops the child, and kill_on_drop stops the tool.
-        let line = tokio::select! {
-            line = lines.next_line() => line,
-            _ = out.closed() => return,
-        };
-        let Ok(Some(line)) = line else { break };
-        let event = match run.output {
-            Output::ClaudeJson => match (claude_text(&line), claude_error(&line)) {
-                (Some(t), _) => Event::Text(t),
-                (None, Some(e)) => Event::Failed(e),
-                _ => continue,
-            },
-            Output::Plain => Event::Text(if first { line } else { format!("\n{line}") }),
-        };
-        first = false;
-        failed |= matches!(event, Event::Failed(_));
-        if out.send(event).is_err() {
+    }
+    let dir = match Workdir::create() {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = out
+                .send(Event::Failed(format!(
+                    "could not make a working folder: {e}"
+                )))
+                .await;
             return;
         }
-    }
-    let status = tokio::select! {
-        status = child.wait() => status,
-        _ = out.closed() => return,
     };
-    let last_error = errors.await.unwrap_or_default();
-    match status {
-        Ok(s) if s.success() => {
-            let _ = out.send(Event::Finished);
-        }
-        // The tool already said what went wrong; its exit status adds nothing.
-        _ if failed => {}
-        status => {
-            let _ = out.send(Event::Failed(if last_error.is_empty() {
-                format!("{} exited with {status:?}", run.name)
-            } else {
-                last_error
-            }));
-        }
+    if let Some(run) = backend.run(&prompt, &dir) {
+        process::run_process(run, dir, out).await;
     }
 }
 
@@ -333,7 +243,7 @@ pub async fn try_answer(backend: Backend, wait: std::time::Duration) -> String {
     if !program_exists(&program) {
         return format!("Not found: {program} is not installed or not on PATH.");
     }
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::channel(64);
     let task = tokio::spawn(ask(backend, "Reply with the single word OK.".into(), tx));
     let mut text = String::new();
     let outcome = tokio::time::timeout(wait, async {
@@ -521,129 +431,6 @@ mod tests {
         };
         assert_eq!(named.row_title("why is it"), "Ask Helper: “why is it”");
         assert_eq!(unnamed.row_title("why is it"), "Ask my-ai: “why is it”");
-    }
-
-    fn events(name: &str, output: Output, argv: &[&str], stdin: Option<&str>) -> Vec<Event> {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let run = Run {
-            argv: argv.iter().map(|s| s.to_string()).collect(),
-            stdin: stdin.map(String::from),
-            output,
-            name: name.into(),
-        };
-        rt.block_on(run_process(run, tx));
-        let mut got = Vec::new();
-        while let Ok(e) = rx.try_recv() {
-            got.push(e);
-        }
-        got
-    }
-
-    fn plain(argv: &[&str]) -> Vec<Event> {
-        events("tool", Output::Plain, argv, None)
-    }
-
-    #[test]
-    fn a_tool_that_cannot_start_reports_it() {
-        let got = plain(&["/nonexistent/gemini", "-p", "q"]);
-        assert!(
-            matches!(&got[..], [Event::Failed(m)] if m.contains("could not start tool")),
-            "{got:?}"
-        );
-    }
-
-    #[test]
-    fn plain_text_tools_stream_their_lines_then_finish() {
-        let got = plain(&["sh", "-c", "echo Paris; echo is the capital"]);
-        assert_eq!(
-            got,
-            [
-                Event::Text("Paris".into()),
-                Event::Text("\nis the capital".into()),
-                Event::Finished
-            ]
-        );
-    }
-
-    #[test]
-    fn a_question_without_a_placeholder_reaches_standard_input() {
-        let got = events("cat", Output::Plain, &["cat"], Some("why is the sky blue"));
-        assert_eq!(
-            got,
-            [Event::Text("why is the sky blue".into()), Event::Finished]
-        );
-    }
-
-    #[test]
-    fn a_tool_that_floods_stderr_still_answers() {
-        // About 170 KB of log lines, far past a pipe's 64 KiB, then the answer.
-        let script = "i=0; while [ $i -lt 4000 ]; do \
-                      echo 'thinking about it, step by careful step' >&2; \
-                      i=$((i+1)); done; echo Paris";
-        let got = plain(&["sh", "-c", script]);
-        assert_eq!(got, [Event::Text("Paris".into()), Event::Finished]);
-    }
-
-    #[test]
-    fn a_dismissed_question_stops_the_tool() {
-        use std::time::Duration;
-        let pidfile =
-            std::env::temp_dir().join(format!("sextant-ai-test-{}.pid", std::process::id()));
-        let script = format!("echo $$ > {}; exec sleep 30", pidfile.display());
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let (tx, rx) = mpsc::unbounded_channel();
-        rt.block_on(async {
-            let run = Run {
-                argv: vec!["sh".into(), "-c".into(), script],
-                stdin: None,
-                output: Output::Plain,
-                name: "sh".into(),
-            };
-            let task = tokio::spawn(run_process(run, tx));
-            for _ in 0..500 {
-                if std::fs::read_to_string(&pidfile).is_ok_and(|s| s.ends_with('\n')) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            drop(rx);
-            tokio::time::timeout(Duration::from_secs(5), task)
-                .await
-                .expect("the run ends once nobody listens")
-                .unwrap();
-        });
-        let pid = std::fs::read_to_string(&pidfile).unwrap();
-        std::fs::remove_file(&pidfile).unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-        let stat =
-            std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
-        // Gone, or a zombie waiting for the reaper: either way, not running.
-        assert!(
-            stat.is_empty() || stat.contains(") Z "),
-            "still running: {stat}"
-        );
-    }
-
-    #[test]
-    fn the_tools_own_error_is_kept_over_its_exit_status() {
-        let failed =
-            r#"{"type":"result","subtype":"error","is_error":true,"result":"Not logged in"}"#;
-        let script = format!("echo '{failed}'; echo 'some log' >&2; exit 1");
-        let got = events("claude", Output::ClaudeJson, &["sh", "-c", &script], None);
-        assert_eq!(got, [Event::Failed("Not logged in".into())]);
-    }
-
-    #[test]
-    fn a_failing_tool_reports_its_last_error_line() {
-        let got = plain(&["sh", "-c", "echo 'Error: not signed in' >&2; exit 3"]);
-        assert_eq!(got, [Event::Failed("Error: not signed in".into())]);
     }
 
     fn custom_backend(command: &str) -> Backend {

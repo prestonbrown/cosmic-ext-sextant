@@ -1,5 +1,6 @@
 //! Behavior of the process runner and the Ollama client against stand-in programs
 //! and servers: output handling, limits, and stopping what was started.
+use super::process::run_process;
 use super::*;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -23,10 +24,10 @@ fn run_of(script: &str) -> Run {
 /// Events, how long the run took, and whether it ended within `limit`.
 fn play(run: Run, limit: Duration) -> (Vec<Event>, Duration, bool) {
     let rt = rt();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::channel(10_000);
     let t = Instant::now();
     let ended = rt.block_on(async {
-        tokio::time::timeout(limit, run_process(run, tx))
+        tokio::time::timeout(limit, run_process(run, dir(), tx))
             .await
             .is_ok()
     });
@@ -37,6 +38,10 @@ fn play(run: Run, limit: Duration) -> (Vec<Event>, Duration, bool) {
     }
     (got, took, ended)
 }
+fn dir() -> Workdir {
+    Workdir::create_in(&std::env::temp_dir().join(format!("sextant-ai-beh-{}", std::process::id())))
+        .unwrap()
+}
 fn alive(pid: &str) -> bool {
     std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).is_ok_and(|s| !s.contains(") Z "))
 }
@@ -45,10 +50,10 @@ fn alive(pid: &str) -> bool {
 fn dismissing_stops_the_tools_own_child_too() {
     let f = std::env::temp_dir().join(format!("sextant-ai-{}.pid", std::process::id()));
     let rt = rt();
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::channel(10_000);
     let script = format!("sleep 20 & echo $! > {}; wait", f.display());
     rt.block_on(async {
-        let t = tokio::spawn(run_process(run_of(&script), tx));
+        let t = tokio::spawn(run_process(run_of(&script), dir(), tx));
         tokio::time::sleep(Duration::from_millis(500)).await;
         drop(rx);
         tokio::time::timeout(Duration::from_secs(3), t)
@@ -82,9 +87,13 @@ fn an_answer_ends_when_the_tool_exits_even_if_a_helper_lingers() {
 #[test]
 fn dismissing_works_while_a_helper_holds_the_pipes() {
     let rt = rt();
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::channel(10_000);
     let ok = rt.block_on(async {
-        let t = tokio::spawn(run_process(run_of("sleep 6 >/dev/null & echo Paris"), tx));
+        let t = tokio::spawn(run_process(
+            run_of("sleep 6 >/dev/null & echo Paris"),
+            dir(),
+            tx,
+        ));
         tokio::time::sleep(Duration::from_millis(500)).await;
         drop(rx);
         tokio::time::timeout(Duration::from_secs(2), t)
@@ -203,7 +212,7 @@ fn serve_once(l: TcpListener, resp: String) -> std::sync::mpsc::Receiver<String>
     rx
 }
 fn chat_events(base: &str) -> Vec<Event> {
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::channel(10_000);
     ollama::chat(base, "m", "SECRETQ", &tx);
     let mut v = vec![];
     while let Ok(e) = rx.try_recv() {
@@ -271,7 +280,7 @@ fn a_cloud_model_is_not_called_local() {
 fn a_silent_server_is_let_go_when_the_answer_is_dismissed() {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::channel(10_000);
     let t = std::thread::spawn(move || ollama::chat(&base, "m", "q", &tx));
     std::thread::sleep(Duration::from_millis(300));
     drop(rx);
