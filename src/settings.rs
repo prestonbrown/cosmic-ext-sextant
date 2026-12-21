@@ -11,6 +11,8 @@ use cosmic::iced::{Length, Size, Subscription};
 use cosmic::widget::{self, settings};
 use cosmic::{Application, ApplicationExt, Element, executor};
 
+use crate::ai::api::Kind;
+use crate::ai::keyring::{self, Keyring, SecretService};
 use crate::ai::{Backend, Found, ollama};
 use crate::config::{AiTool, Config, TOGGLEABLE};
 use crate::ipc::{self, Command, log};
@@ -21,6 +23,8 @@ const TITLE: &str = "Sextant Settings";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long Check waits for a written command to answer its test question.
 const CUSTOM_CHECK_WAIT: Duration = Duration::from_secs(30);
+/// How long Settings waits for the keyring.
+const KEYRING_WAIT: Duration = Duration::from_secs(15);
 /// Offered clipboard retentions, in days; 0 is forever.
 const KEEP_DAYS: [u32; 5] = [1, 7, 30, 90, 0];
 
@@ -34,6 +38,17 @@ pub enum Message {
     OllamaModel(usize),
     CustomName(String),
     CustomCommand(String),
+    ApiKind(usize),
+    ApiAddress(String),
+    ApiModel(String),
+    /// The API key box changed.
+    KeyText(String),
+    KeyShown,
+    SaveKey,
+    RemoveKey,
+    /// What the keyring says about the key for an address.
+    KeyLine(String, String),
+    LookForKey,
     /// What can answer questions, once the slow lookups finish.
     Found(Found),
     Check,
@@ -56,6 +71,11 @@ pub struct Settings {
     /// The result line under Check, or under Clear history.
     check: Option<String>,
     cleared: Option<String>,
+    /// The API key being typed. Never saved anywhere but the keyring.
+    key_text: String,
+    key_shown: bool,
+    /// The keyring's answer for an address.
+    key_line: Option<(String, String)>,
     super_state: superkey::State,
     super_error: Option<String>,
 }
@@ -85,6 +105,7 @@ pub fn tool_options(found: &Found, current: &AiTool) -> Vec<(AiTool, String)> {
     if !found.models.is_empty() {
         v.push((AiTool::Ollama, "Ollama (on this computer)".to_string()));
     }
+    v.push((AiTool::Api, "Your own API key".to_string()));
     v.push((AiTool::Custom, "Another command".to_string()));
     v.push((AiTool::Off, "Off".to_string()));
     if !v
@@ -163,6 +184,7 @@ pub async fn check(config: Config, found: Found) -> String {
                 Ok(_) => "No AI tool is selected or installed.".to_string(),
             },
             AiTool::Ollama => "Ollama is not running on this computer, or has no models.".into(),
+            AiTool::Api => "Set the API address and the model first.".into(),
             _ => "No AI tool is selected or installed.".to_string(),
         };
     };
@@ -181,7 +203,9 @@ pub async fn check(config: Config, found: Found) -> String {
                 ),
             }
         }
-        custom @ Backend::Custom { .. } => crate::ai::try_answer(custom, CUSTOM_CHECK_WAIT).await,
+        other @ (Backend::Custom { .. } | Backend::Api(_)) => {
+            crate::ai::try_answer(other, CUSTOM_CHECK_WAIT).await
+        }
     }
 }
 
@@ -208,6 +232,97 @@ impl Settings {
     /// What answers questions now: the chosen one, or the one Automatic picks.
     fn backend(&self) -> Option<Backend> {
         self.config.backend(&self.found)
+    }
+
+    /// The rows for a web API: kind, address, model, and the key box.
+    fn api_rows<'a>(
+        &'a self,
+        mut ai: settings::Section<'a, Message>,
+    ) -> settings::Section<'a, Message> {
+        let spec = self.config.api_spec();
+        let kind_at = Kind::ALL.iter().position(|k| *k == spec.kind);
+        let kinds: Vec<String> = Kind::ALL.iter().map(|k| k.label().to_string()).collect();
+        ai = ai
+            .add(settings::item(
+                "API",
+                widget::dropdown(kinds, kind_at, Message::ApiKind),
+            ))
+            .add(settings::item(
+                "Address",
+                widget::text_input(spec.kind.address_hint(), &self.config.ai_api_address)
+                    .on_input(Message::ApiAddress)
+                    .on_submit(|_| Message::LookForKey)
+                    .width(Length::Fill),
+            ))
+            .add(settings::item(
+                "Model",
+                widget::text_input("Model name", &self.config.ai_api_model)
+                    .on_input(Message::ApiModel)
+                    .width(Length::Fill),
+            ))
+            .add(settings::item(
+                "Key",
+                widget::secure_input(
+                    "Paste the key",
+                    self.key_text.as_str(),
+                    Some(Message::KeyShown),
+                    !self.key_shown,
+                )
+                .on_input(Message::KeyText)
+                .on_submit(|_| Message::SaveKey)
+                .width(Length::Fill),
+            ))
+            .add(settings::item(
+                "",
+                widget::row::with_capacity(2)
+                    .spacing(8)
+                    .push(widget::button::standard("Save key").on_press(Message::SaveKey))
+                    .push(widget::button::destructive("Remove key").on_press(Message::RemoveKey)),
+            ));
+        let host = self.key_host();
+        if let Some((for_host, line)) = &self.key_line
+            && host.as_deref() == Some(for_host.as_str())
+            && !line.is_empty()
+        {
+            ai = ai.add(widget::text::caption(line.clone()));
+        }
+        ai.add(widget::text::caption(
+            "The key is kept in your keyring, never in a settings file.\n\
+             Each address has its own key.\n\
+             Questions go to this address when you press Enter.",
+        ))
+    }
+
+    /// The address the key box belongs to, when the address is usable.
+    fn key_host(&self) -> Option<String> {
+        self.config.api_spec().host()
+    }
+
+    /// Runs a keyring call off the UI thread; its line goes under the key box.
+    fn keyring_task(
+        &self,
+        run: impl FnOnce(&dyn Keyring, Option<&str>) -> String + Send + 'static,
+    ) -> Task<Message> {
+        let host = self.key_host();
+        let label = host.clone().unwrap_or_default();
+        cosmic::task::future(async move {
+            let call = tokio::task::spawn_blocking(move || {
+                run(&SecretService::session(), host.as_deref())
+            });
+            // A keyring waiting on a person must not leave the line empty forever.
+            let line = match tokio::time::timeout(KEYRING_WAIT, call).await {
+                Ok(done) => done.unwrap_or_default(),
+                Err(_) => "The keyring did not answer in time.".to_string(),
+            };
+            Message::KeyLine(label, line)
+        })
+    }
+
+    fn look_for_key(&self) -> Task<Message> {
+        self.keyring_task(|k, host| match host {
+            Some(h) => keyring::status_line(k, h),
+            None => String::new(),
+        })
     }
 
     fn refresh_labels(&mut self) {
@@ -245,6 +360,9 @@ impl Application for Settings {
             keep_labels: Vec::new(),
             check: None,
             cleared: None,
+            key_text: String::new(),
+            key_shown: false,
+            key_line: None,
             super_state: superkey::state(&superkey::config_home()),
             super_error: None,
         };
@@ -254,7 +372,12 @@ impl Application for Settings {
             None => Task::none(),
         };
         let probe = cosmic::task::future(async { Message::Found(Found::probe().await) });
-        (app, Task::batch([title, probe]))
+        let key = if app.config.ai_tool == AiTool::Api {
+            app.look_for_key()
+        } else {
+            Task::none()
+        };
+        (app, Task::batch([title, probe, key]))
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -277,8 +400,12 @@ impl Application for Settings {
                     let models = self.config.models_migrated(&self.found);
                     self.save(|c, h| c.set_ai_models(h, models));
                     self.save(|c, h| c.set_ai_model(h, String::new()));
+                    let api = tool == AiTool::Api;
                     self.save(|c, h| c.set_ai_tool(h, tool));
                     self.refresh_labels();
+                    if api {
+                        return self.look_for_key();
+                    }
                 }
             }
             Message::Model(m) => {
@@ -293,6 +420,31 @@ impl Application for Settings {
                     self.save(|c, h| c.set_ai_ollama_model(h, m));
                 }
             }
+            Message::ApiKind(i) => {
+                if let Some(kind) = Kind::ALL.get(i) {
+                    self.check = None;
+                    self.save(|c, h| c.set_ai_api_kind(h, kind.id().to_string()));
+                }
+            }
+            Message::ApiAddress(a) => {
+                self.check = None;
+                self.save(|c, h| c.set_ai_api_address(h, a));
+            }
+            Message::ApiModel(m) => {
+                self.check = None;
+                self.save(|c, h| c.set_ai_api_model(h, m));
+            }
+            Message::KeyText(t) => self.key_text = t,
+            Message::KeyShown => self.key_shown = !self.key_shown,
+            Message::SaveKey => {
+                let typed = std::mem::take(&mut self.key_text);
+                return self.keyring_task(move |k, host| keyring::save_line(k, host, &typed));
+            }
+            Message::RemoveKey => {
+                return self.keyring_task(|k, host| keyring::remove_line(k, host));
+            }
+            Message::KeyLine(host, line) => self.key_line = Some((host, line)),
+            Message::LookForKey => return self.look_for_key(),
             Message::CustomName(n) => self.save(|c, h| c.set_ai_custom_name(h, n)),
             Message::CustomCommand(t) => {
                 self.check = None;
@@ -371,6 +523,8 @@ impl Application for Settings {
                 .add(widget::text::caption(
                     "Runs on this computer. Models that run in Ollama's cloud are not listed.",
                 ));
+        } else if self.config.ai_tool == AiTool::Api {
+            ai = self.api_rows(ai);
         } else {
             if self.config.ai_tool == AiTool::Custom {
                 ai = ai
@@ -509,6 +663,7 @@ mod tests {
                 "Claude",
                 "Gemini",
                 "Qwen Code",
+                "Your own API key",
                 "Another command",
                 "Off"
             ]
@@ -581,5 +736,23 @@ mod tests {
         let bad = script("bad", "exit 3");
         assert!(block(check_version(bad.to_str().unwrap())).contains("exited with"));
         assert!(block(check_version("/nonexistent/sextant-tool")).starts_with("Could not run"));
+    }
+
+    #[test]
+    fn the_api_choice_is_always_offered_and_check_without_settings_says_what_is_missing() {
+        let f = found(&[], &[]);
+        assert!(
+            tool_options(&f, &AiTool::Auto)
+                .iter()
+                .any(|(t, l)| *t == AiTool::Api && l == "Your own API key")
+        );
+        let c = Config {
+            ai_tool: AiTool::Api,
+            ..Config::default()
+        };
+        assert_eq!(
+            block(check(c, f)),
+            "Set the API address and the model first."
+        );
     }
 }

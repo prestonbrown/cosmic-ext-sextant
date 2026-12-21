@@ -167,6 +167,25 @@ list; "Another command" can still run it.
   on `PATH`, a full path, or `~/` followed by a path. **Check** sends one short test
   question and says "Not found", "No answer" or what it answered. Sextant does not
   restrict what your command does.
+- **Your own API key.** In Settings choose "Your own API key", pick OpenAI-compatible or
+  Anthropic, and fill in the address, the model and the key. OpenAI-compatible means
+  `{address}/chat/completions` with a bearer key (OpenAI, OpenRouter, LM Studio, vLLM and
+  others); an address with no path gets `/v1`. Anthropic uses `{address}/v1/messages`. The
+  key is typed into the Key box (Enter or **Save key**) and kept in the Secret Service
+  keyring (GNOME Keyring, KeePassXC), never in a settings file or a log. It is saved for
+  one address: change the address and Sextant asks for that address's key instead of
+  sending the old one. The answer streams in. Addresses must start with `https://`;
+  `http://` works only for this computer (`localhost`, `127.0.0.1`, `[::1]`). Redirects are
+  never followed. `HTTPS_PROXY` and the other proxy variables apply to remote addresses.
+  Certificates are checked against the system's authorities (`SSL_CERT_FILE` or the usual
+  bundle files), then a bundled list, so a gateway with a private CA works once the CA is
+  installed. Addresses with a query (`?api-version=`, as Azure OpenAI uses) are not supported.
+  The keyring session is encrypted when the keyring allows it. An answer that stops at the
+  model's length limit says so.
+  Every failure is one line: key refused, address or model not found, too many requests,
+  no network, keyring locked or missing. Sextant never opens the keyring's own unlock
+  prompt; unlock the keyring and ask again. Automatic never chooses this: questions leave
+  the computer only when you choose it.
 - Each tool keeps its own model. Changing the tool in Settings does not carry the Model
   box across.
 
@@ -206,7 +225,8 @@ Other programs that run only when you ask:
 - Enter on a web row opens your browser with `xdg-open`; Sextant sends nothing itself.
 - Enter on the **Ask** row runs the chosen tool with your question. Nothing is sent while
   you type. What the tool sends is up to the tool. With Ollama the question goes only to
-  `127.0.0.1:11434` on this computer, never through a proxy and never after a redirect.
+  `127.0.0.1:11434` on this computer, never through a proxy and never after a redirect. With
+  your own API key it goes to the address in Settings, with the key for that address.
 - Contacts and calendar come from Evolution Data Server over the session D-Bus. Sextant only
   reads them; the sync with Google or another provider is Evolution's.
 - Previews run the thumbnailers installed on your system on the selected file.

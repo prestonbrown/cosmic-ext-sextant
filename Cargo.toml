@@ -19,6 +19,8 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 chrono-tz = "0.10"
 nucleo-matcher = "0.3"
 ureq = "3"
+# The Secret Service session cipher (AES, HKDF, random bytes); the crate rustls already builds.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"] }
 libc = "0.2"
 # Reads and writes Exec lines; the version libcosmic launches them with.
 shlex = "1.3"

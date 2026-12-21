@@ -27,6 +27,8 @@ pub enum AiTool {
     Ollama,
     /// The command written in settings.
     Custom,
+    /// A web API with a key from the keyring.
+    Api,
 }
 
 impl AiTool {
@@ -67,6 +69,12 @@ pub struct Config {
     pub ai_models: Vec<String>,
     /// The Ollama model; empty means the first one installed.
     pub ai_ollama_model: String,
+    /// Which API the address speaks: a [`crate::ai::api::Kind`] id.
+    pub ai_api_kind: String,
+    /// The API's address, such as `https://api.openai.com/v1`.
+    pub ai_api_address: String,
+    /// The model the API is asked for.
+    pub ai_api_model: String,
     /// The label in "Ask NAME" for the written command.
     pub ai_custom_name: String,
     /// The written command, with `{prompt}` and `{model}` placeholders.
@@ -86,6 +94,9 @@ impl Default for Config {
             ai_model: String::new(),
             ai_models: Vec::new(),
             ai_ollama_model: String::new(),
+            ai_api_kind: String::new(),
+            ai_api_address: String::new(),
+            ai_api_model: String::new(),
             ai_custom_name: String::new(),
             ai_custom_command: String::new(),
             clipboard_enabled: true,
@@ -112,7 +123,7 @@ impl Config {
     pub fn model_key(&self, found: &Found) -> Option<String> {
         match &self.ai_tool {
             AiTool::Auto => found.tools.first().map(|t| t.id.to_string()),
-            AiTool::Ollama | AiTool::Off => None,
+            AiTool::Ollama | AiTool::Api | AiTool::Off => None,
             AiTool::Custom => Some("custom".to_string()),
             named => named.tool_id().map(String::from),
         }
@@ -178,6 +189,7 @@ impl Config {
                 .map(|t| tool(t))
                 .or_else(|| self.ollama_backend(found)),
             AiTool::Ollama => self.ollama_backend(found),
+            AiTool::Api => self.api(),
             AiTool::Custom => Some(Backend::Custom {
                 name: self.ai_custom_name.clone(),
                 template: custom::Template::parse(&self.ai_custom_command).ok()?,
@@ -188,6 +200,21 @@ impl Config {
                 found.tools.iter().find(|t| t.id == id).map(|t| tool(t))
             }
         }
+    }
+
+    /// The API settings as typed, whether or not they are complete.
+    pub fn api_spec(&self) -> crate::ai::api::Api {
+        crate::ai::api::Api {
+            kind: crate::ai::api::Kind::from_id(&self.ai_api_kind),
+            address: self.ai_api_address.trim().to_string(),
+            model: self.ai_api_model.trim().to_string(),
+        }
+    }
+
+    /// The API named in settings; none until it has an address and a model.
+    pub fn api(&self) -> Option<Backend> {
+        let api = self.api_spec();
+        (!api.address.is_empty() && !api.model.is_empty()).then_some(Backend::Api(api))
     }
 
     /// The saved Ollama model when it is installed, else the first installed.
@@ -473,6 +500,37 @@ mod tests {
     }
 
     #[test]
+    fn the_api_needs_an_address_and_a_model_and_is_never_picked_by_automatic() {
+        use crate::ai::api::{Api, Kind};
+        let mut c = with(AiTool::Api);
+        assert_eq!(c.backend(&found(&["claude"], &["a"])), None);
+        c.ai_api_address = " https://api.example.test/v1 ".into();
+        assert_eq!(c.backend(&found(&[], &[])), None, "no model yet");
+        c.ai_api_model = " m-1 ".into();
+        assert_eq!(
+            c.backend(&found(&[], &[])),
+            Some(Backend::Api(Api {
+                kind: Kind::OpenAi,
+                address: "https://api.example.test/v1".into(),
+                model: "m-1".into(),
+            }))
+        );
+        c.ai_api_kind = "anthropic".into();
+        assert!(matches!(
+            c.backend(&found(&[], &[])),
+            Some(Backend::Api(Api {
+                kind: Kind::Anthropic,
+                ..
+            }))
+        ));
+        // Questions are sent over the internet only when the user chose that.
+        c.ai_tool = AiTool::Auto;
+        assert_eq!(c.backend(&found(&[], &[])), None);
+        c.ai_tool = AiTool::Off;
+        assert_eq!(c.backend(&found(&["claude"], &[])), None);
+    }
+
+    #[test]
     fn settings_saved_by_earlier_versions_still_mean_the_same() {
         // The three names an earlier version wrote, as RON text.
         for (text, id) in [
@@ -503,6 +561,9 @@ mod tests {
             ai_model: "gpt".into(),
             ai_models: vec!["qwen=coder".into(), "custom=x".into()],
             ai_ollama_model: "llama3.2:latest".into(),
+            ai_api_kind: "anthropic".into(),
+            ai_api_address: "https://api.example.test".into(),
+            ai_api_model: "m-1".into(),
             ai_custom_name: "Helper".into(),
             ai_custom_command: "my-ai {prompt}".into(),
             clipboard_enabled: false,

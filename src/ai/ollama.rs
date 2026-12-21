@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::Sender;
 
-use super::lines::LineSplitter;
+use super::Event;
 use super::loopback::{self, Error};
-use super::{Event, SYSTEM_PROMPT};
+pub use super::stream::Line;
+use super::stream::{Driver, chat_body};
 
 /// Where Ollama listens by default.
 pub const BASE: &str = "http://127.0.0.1:11434";
@@ -75,15 +76,6 @@ pub fn short_name(model: &str) -> &str {
     model.strip_suffix(":latest").unwrap_or(model)
 }
 
-/// What one line of the chat stream adds.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Line {
-    Text(String),
-    Done,
-    Error(String),
-    Nothing,
-}
-
 pub fn parse_line(line: &str) -> Line {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
         return Line::Nothing;
@@ -92,7 +84,10 @@ pub fn parse_line(line: &str) -> Line {
         return Line::Error(e.to_string());
     }
     if v.get("done").and_then(|d| d.as_bool()) == Some(true) {
-        return Line::Done;
+        return match v.get("done_reason").and_then(|r| r.as_str()) {
+            Some("length") => Line::Truncated,
+            _ => Line::Done,
+        };
     }
     match v.pointer("/message/content").and_then(|c| c.as_str()) {
         Some(t) if !t.is_empty() => Line::Text(t.to_string()),
@@ -109,34 +104,8 @@ pub fn chat(base: &str, model: &str, prompt: &str, out: &Sender<Event>) {
 
 /// [`chat`] with the longest silence between two parts of the answer given.
 fn chat_within(base: &str, model: &str, prompt: &str, out: &Sender<Event>, idle: Duration) {
-    let body = serde_json::json!({
-        "model": model,
-        "stream": true,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": prompt},
-        ],
-    });
-    let mut splitter = LineSplitter::default();
-    let mut done = false;
-    let mut reported = false;
-    // Returns false when nobody listens or the server reported an error.
-    let mut handle = |line: &str| -> bool {
-        let event = match parse_line(line) {
-            Line::Text(t) => Event::Text(t),
-            Line::Error(e) => {
-                reported = true;
-                let _ = out.blocking_send(Event::Failed(e));
-                return false;
-            }
-            Line::Done => {
-                done = true;
-                return true;
-            }
-            Line::Nothing => return true,
-        };
-        out.blocking_send(event).is_ok()
-    };
+    let body = chat_body(model, prompt);
+    let mut driver = Driver::new(out, parse_line);
     let mut result = loopback::exchange(
         base,
         "POST",
@@ -144,28 +113,18 @@ fn chat_within(base: &str, model: &str, prompt: &str, out: &Sender<Event>, idle:
         Some(&body.to_string()),
         idle,
         &|| out.is_closed(),
-        &mut |data| {
-            splitter
-                .push(data)
-                .iter()
-                .all(|p| !p.ends_line || handle(&p.text))
-        },
+        &mut |data| driver.push(data),
     );
-    if result.is_ok()
-        && let Some(last) = splitter.finish()
-        && !handle(&last.text)
-    {
+    if result.is_ok() && !driver.finish() {
         result = Err(Error::Cancelled);
     }
     match result {
-        _ if reported => {}
+        _ if driver.reported() => {}
         Err(Error::Cancelled) => {}
         Err(Error::Connect) => fail(out, "Ollama is not running on this computer."),
         Err(Error::Idle) => fail(out, "Ollama stopped answering."),
         Err(Error::Broken) => fail(out, "Ollama stopped before the answer was complete."),
-        Ok(200..=299) if done => {
-            let _ = out.blocking_send(Event::Finished);
-        }
+        Ok(200..=299) if driver.end() => {}
         Ok(200..=299) => fail(out, "Ollama stopped before the answer was complete."),
         Ok(status) => fail(out, &format!("Ollama answered with status {status}.")),
     }

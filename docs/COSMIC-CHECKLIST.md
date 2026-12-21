@@ -64,3 +64,10 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
 - [ ] **Open with**: select a PDF and press Ctrl + Shift + O: the apps for PDFs are listed, the default
       first. Enter opens the file in the chosen app and Sextant closes. Do the same with a
       Flatpak app, a terminal app (type its name) and a folder. Escape goes back to the search.
+- [ ] **Ask AI through an API**: in Settings choose "Your own API key", pick OpenAI-compatible
+      or Anthropic, enter the provider's address, a model and a real key, press Enter in the
+      Key box. The line under it says the key is saved; Seahorse ("Passwords and Keys") shows
+      one item "Sextant: API key for Ask AI". Ask a question: the answer streams in. Lock the
+      keyring and ask again: "The keyring is locked. Unlock it, then try again." Check sends a
+      test question and reports it. Change the address: the line says no key is saved for the
+      new address.

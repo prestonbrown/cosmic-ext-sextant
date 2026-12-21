@@ -995,6 +995,7 @@ dependencies = [
 name = "cosmic-ext-sextant"
 version = "0.7.0"
 dependencies = [
+ "aws-lc-rs",
  "chrono",
  "chrono-tz",
  "ignore",
