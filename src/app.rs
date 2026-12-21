@@ -218,6 +218,12 @@ impl Sextant {
         ) {
             self.results = vec![crate::providers::actions::super_offer()];
         }
+        // Last time's recent files now, this time's when the worker has read the list.
+        if self.engine.enabled(ProviderId::Files) {
+            self.results.extend(self.files.recent());
+        }
+        self.file_search += 1;
+        let recent = self.file_rows(self.file_search);
         let stuck = self.accounts.stuck();
         if !stuck.is_empty()
             && (self.engine.enabled(ProviderId::Contacts)
@@ -251,7 +257,13 @@ impl Sextant {
         } else {
             Task::none()
         };
-        Task::batch([surface, reload_apps, self.reload_preview_key(), probe])
+        Task::batch([
+            surface,
+            reload_apps,
+            self.reload_preview_key(),
+            probe,
+            recent.unwrap_or_else(Task::none),
+        ])
     }
 
     /// Runs the current query: instant rows now, file rows when the worker answers.

@@ -93,8 +93,8 @@ scan ends, worker-thread search, the folder shown under each row, Ctrl + Enter o
 folder, Alt + Space (or the key the previewer's quick preview is bound to) previews in
 cosmic-ext-previewer over D-Bus `ShowFile` and closes Sextant, with the file's thumbnail in the
 pane (only when the previewer is installed); `cosmic-ext-sextant preview` does the same for the
-previewer's own global shortcut; Ctrl + 2 and `kind:file`. Left: mounted volumes, an on-disk index for instant start,
-recent files on the empty query, drag out.
+previewer's own global shortcut; Ctrl + 2 and `kind:file`. Recent files on the empty query (from `recently-used.xbel`) are done. Left: mounted volumes,
+an on-disk index for instant start, drag out.
 
 **M4: clipboard history.** Sextant's own: it watches the clipboard through data control and
 keeps its own store, so no separate clipboard manager is needed. It must be good enough to replace

@@ -11,7 +11,7 @@ pub mod recent;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use cosmic::widget::icon;
@@ -41,6 +41,9 @@ struct Request {
 pub struct Files {
     requests: Sender<Request>,
     kick: Sender<()>,
+    /// The recent-file rows from the last time the worker read the list, so a
+    /// show has rows to draw before the worker answers.
+    recent: Arc<Mutex<Vec<Item>>>,
 }
 
 /// The kind of result a file is, for its icon and its `kind:` filter.
@@ -116,11 +119,19 @@ impl Files {
                 .spawn(move || scan_loop(root, shared, kicks))
                 .expect("spawn the file scanner");
         }
-        std::thread::Builder::new()
-            .name("sextant-files-search".into())
-            .spawn(move || search_loop(root, shared, incoming))
-            .expect("spawn the file search");
-        Files { requests, kick }
+        let recent = Arc::new(Mutex::new(Vec::new()));
+        {
+            let recent = recent.clone();
+            std::thread::Builder::new()
+                .name("sextant-files-search".into())
+                .spawn(move || search_loop(root, shared, incoming, recent))
+                .expect("spawn the file search");
+        }
+        Files {
+            requests,
+            kick,
+            recent,
+        }
     }
 
     /// Searches on the worker. A newer search supersedes one still queued, whose
@@ -132,6 +143,11 @@ impl Files {
             reply,
         });
         rx
+    }
+
+    /// The recent-file rows as the worker last read them; empty until it has.
+    pub fn recent(&self) -> Vec<Item> {
+        self.recent.lock().unwrap().clone()
     }
 
     /// The launcher opened: rescan if the index is stale.
@@ -179,7 +195,19 @@ fn scan_loop(root: PathBuf, shared: Shared, kicks: Receiver<()>) {
     }
 }
 
-fn search_loop(root: PathBuf, shared: Shared, incoming: Receiver<Request>) {
+fn search_loop(
+    root: PathBuf,
+    shared: Shared,
+    incoming: Receiver<Request>,
+    recent: Arc<Mutex<Vec<Item>>>,
+) {
+    let read_recent = || {
+        let rows = recent::list_path().map(|list| recent_items(&list, &home()));
+        let rows = rows.unwrap_or_default();
+        *recent.lock().unwrap() = rows.clone();
+        rows
+    };
+    read_recent();
     while let Ok(mut req) = incoming.recv() {
         // Only the newest query matters; older ones are dropped unanswered.
         while let Ok(newer) = incoming.try_recv() {
@@ -189,9 +217,7 @@ fn search_loop(root: PathBuf, shared: Shared, incoming: Receiver<Request>) {
             continue;
         }
         if req.query.trim().is_empty() {
-            let home = home();
-            let rows = recent::list_path().map(|list| recent_items(&list, &home));
-            let _ = req.reply.send(rows.unwrap_or_default());
+            let _ = req.reply.send(read_recent());
             continue;
         }
         let ix = shared.read().unwrap().clone();

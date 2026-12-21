@@ -244,6 +244,10 @@ A launcher that waits for an index fails "out of the box". Sextant:
 - File search runs on a worker thread from two letters up. File rows arrive after the
   instant rows and rank below them, so nothing the user is looking at moves.
 - Combines the two, newest first, until its own index is complete.
+- Empty query: lists up to 10 recently used files from `$XDG_DATA_HOME/recently-used.xbel` (the
+  list GTK apps write), newest use first, skipping files that no longer exist. The worker reads
+  the list at start and on each empty query; a show draws the rows from the last read, then the
+  fresh read replaces them. Rows rank in list order whatever frecency says.
 - Budget: the whole home index under 100 MB on disk, and the scan never above one core
   at idle priority.
 
