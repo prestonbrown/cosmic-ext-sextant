@@ -100,6 +100,8 @@ pub enum Backend {
     },
     /// A model Ollama has installed.
     Ollama { model: String },
+    /// A web API, with the key in the keyring.
+    Api(api::Api),
     /// A command the user wrote.
     Custom {
         name: String,
@@ -114,6 +116,7 @@ impl Backend {
         match self {
             Backend::Tool { tool, .. } => tool.label.to_string(),
             Backend::Ollama { model } => ollama::short_name(model).to_string(),
+            Backend::Api(api) => api.model.trim().to_string(),
             Backend::Custom { name, template, .. } => {
                 let name = name.trim();
                 if name.is_empty() {
@@ -144,6 +147,10 @@ impl Backend {
             Backend::Ollama { .. } => {
                 "Runs on this computer; sent only when you press Enter".to_string()
             }
+            Backend::Api(api) => format!(
+                "Sent to {} when you press Enter",
+                api.host().unwrap_or_else(|| "the API".to_string())
+            ),
             Backend::Custom { template, .. } => format!(
                 "Answers with {}; nothing is sent until you press Enter",
                 template.program()
@@ -156,11 +163,12 @@ impl Backend {
         match self {
             Backend::Tool { tool, .. } => tool.program.to_string(),
             Backend::Ollama { .. } => "ollama".to_string(),
+            Backend::Api(api) => api.host().unwrap_or_else(|| "the API".to_string()),
             Backend::Custom { template, .. } => template.program().to_string(),
         }
     }
 
-    /// The process to run for a question; none for Ollama, which is asked over HTTP.
+    /// The process to run for a question; none for Ollama and the API, which are asked over HTTP.
     fn run(&self, prompt: &str, dir: &Workdir) -> std::io::Result<Option<Run>> {
         Ok(match self {
             Backend::Tool { tool, model } => {
@@ -188,7 +196,7 @@ impl Backend {
                     name: template.program().to_string(),
                 })
             }
-            Backend::Ollama { .. } => None,
+            Backend::Ollama { .. } | Backend::Api(_) => None,
         })
     }
 }
@@ -240,6 +248,13 @@ pub async fn ask(backend: Backend, prompt: String, out: mpsc::Sender<Event>) {
                 .await;
         return;
     }
+    if let Backend::Api(api) = backend {
+        let _ = tokio::task::spawn_blocking(move || {
+            api::ask(&api, &keyring::SecretService::session(), &prompt, &out)
+        })
+        .await;
+        return;
+    }
     let dir = match Workdir::create() {
         Ok(d) => d,
         Err(e) => {
@@ -282,7 +297,7 @@ pub fn program_exists(program: &str) -> bool {
 /// by Settings for a command the user wrote.
 pub async fn try_answer(backend: Backend, wait: std::time::Duration) -> String {
     let program = backend.program();
-    if !program_exists(&program) {
+    if !matches!(backend, Backend::Api(_)) && !program_exists(&program) {
         if let Err(e) = custom::program_path(&program) {
             return format!("Not found: {e}");
         }
@@ -393,6 +408,22 @@ mod tests {
             tool: tool(id),
             model: None,
         }
+    }
+
+    #[test]
+    fn an_api_backend_is_named_by_its_model_and_says_where_the_question_goes() {
+        let b = Backend::Api(api::Api {
+            kind: api::Kind::OpenAi,
+            address: "https://Api.Example.test:8443/v1".into(),
+            model: "m-1".into(),
+        });
+        assert_eq!(b.label(), "m-1");
+        assert_eq!(b.row_title("why?"), "Ask m-1: “why?”");
+        assert_eq!(
+            b.row_subtitle(),
+            "Sent to api.example.test:8443 when you press Enter"
+        );
+        assert_eq!(b.program(), "api.example.test:8443");
     }
 
     #[test]

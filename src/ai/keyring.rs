@@ -62,9 +62,7 @@ impl KeyringError {
             KeyringError::Absent => {
                 "No keyring is running, so the API key cannot be read or saved.".into()
             }
-            KeyringError::Locked => {
-                "The keyring is locked. Unlock it, then try again.".into()
-            }
+            KeyringError::Locked => "The keyring is locked. Unlock it, then try again.".into(),
             KeyringError::Failed(_) => "The keyring did not answer as expected.".into(),
         }
     }
@@ -141,6 +139,7 @@ impl SecretService {
     }
 
     /// A keyring on the bus at `address`; for tests with a private bus.
+    #[cfg(test)]
     pub fn at(address: &str) -> SecretService {
         SecretService {
             address: Some(address.to_string()),
@@ -150,8 +149,9 @@ impl SecretService {
     fn connect(&self) -> Result<Connection, KeyringError> {
         let built = match &self.address {
             None => Connection::session(),
-            Some(a) => zbus::blocking::connection::Builder::address(a.as_str())
-                .and_then(|b| b.build()),
+            Some(a) => {
+                zbus::blocking::connection::Builder::address(a.as_str()).and_then(|b| b.build())
+            }
         };
         built.map_err(|e| {
             log_error("connect", &e);
@@ -214,7 +214,11 @@ impl Session {
         })
     }
 
-    fn proxy(&self, path: &ObjectPath<'_>, iface: &'static str) -> Result<Proxy<'static>, KeyringError> {
+    fn proxy(
+        &self,
+        path: &ObjectPath<'_>,
+        iface: &'static str,
+    ) -> Result<Proxy<'static>, KeyringError> {
         Proxy::new(&self.conn, SERVICE, path.to_owned(), iface).map_err(|e| failed("proxy", e))
     }
 
