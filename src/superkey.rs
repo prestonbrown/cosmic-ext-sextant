@@ -96,12 +96,6 @@ fn asks_so_far(state_home: &Path) -> u32 {
         .unwrap_or(0)
 }
 
-/// Notification ids restart whenever the daemon does, so an id is never kept
-/// across runs; an older version stored one here.
-fn remove_old_card_file(state_home: &Path) {
-    let _ = std::fs::remove_file(state_home.join("cosmic-ext-sextant/super-key-card"));
-}
-
 /// Whether this service start should post the question.
 fn may_ask(config_home: &Path, state_home: &Path) -> bool {
     ask_due(config_home, state_home) && asks_so_far(state_home) < MAX_ASKS
@@ -116,7 +110,6 @@ pub fn ask_once_in_background() {
         return;
     }
     let (config, state) = (config_home(), state_home());
-    remove_old_card_file(&state);
     if !may_ask(&config, &state) {
         return;
     }
@@ -184,6 +177,10 @@ pub fn ask_on(
     let proxy = notifications(conn).map_err(text)?;
     // Ids belong to one daemon run: only this owner's signals count, and the
     // card is gone once the owner changes.
+    // Subscribed before the owner is read, so a change after that is not missed.
+    let changes = zbus::blocking::fdo::DBusProxy::new(conn)
+        .and_then(|bus| bus.receive_name_owner_changed())
+        .map_err(text)?;
     let owner = name_owner(conn).map_err(text)?;
     // Subscribed before posting, so an instant answer is not missed.
     let signals = proxy.receive_all_signals().map_err(text)?;
@@ -212,12 +209,14 @@ pub fn ask_on(
         .map_err(text)?;
     let _ = write(&asks_file(state), &(asks_so_far(state) + 1).to_string());
     crate::ipc::log("asked whether Super should open Sextant");
-    let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::channel();
     forward_signals(signals, owner.clone(), tx.clone());
-    let watcher = watch_card(conn.clone(), id, owner, config, state, stop.clone(), tx);
+    watch_owner(changes, tx);
+    // Dropping `stop` ends the settings watcher at once.
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let watcher = watch_settings(conn.clone(), id, owner, config, state, stopped);
     let answer = wait_for_answer(&rx, id, config, state, open_settings);
-    stop.store(true, SeqCst);
+    drop(stop);
     let _ = watcher.join();
     answer
 }
@@ -228,10 +227,6 @@ enum Event {
     /// The notification daemon that holds the card is gone or replaced.
     Gone,
 }
-
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering::SeqCst;
 
 /// The unique bus name that currently owns the notification service.
 fn name_owner(conn: &zbus::blocking::Connection) -> zbus::Result<String> {
@@ -321,33 +316,52 @@ fn wait_for_answer(
     Ok(Answer::Unanswered)
 }
 
-/// Watches the card while it waits. Closes it once the question is answered
-/// in another process or window (Settings and the "super" action row write
-/// the answer), and only while the daemon that posted it still owns the
-/// service. Reports `Gone` when that owner changes. Runs until `stop`.
-fn watch_card(
+/// Reports `Gone` when the owner of the notification service changes. The thread ends at the next change
+/// after the receiver is gone.
+fn watch_owner(
+    changes: zbus::blocking::fdo::NameOwnerChangedIterator,
+    tx: std::sync::mpsc::Sender<Event>,
+) {
+    std::thread::spawn(move || {
+        for change in changes {
+            if change
+                .args()
+                .is_ok_and(|a| a.name().as_str() == "org.freedesktop.Notifications")
+            {
+                let _ = tx.send(Event::Gone);
+                return;
+            }
+        }
+    });
+}
+
+/// How often the answer files are read while a card waits.
+const SETTINGS_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Closes the card once the question is answered in another window (Settings and the "super" action row
+/// write the answer), and only while the daemon that posted it still owns the service. The answer is a
+/// file, which has no change signal, so it is read every `SETTINGS_EVERY`. Ends when `stopped` disconnects.
+fn watch_settings(
     conn: zbus::blocking::Connection,
     id: u32,
     owner: String,
     config: &Path,
     state: &Path,
-    stop: Arc<AtomicBool>,
-    tx: std::sync::mpsc::Sender<Event>,
+    stopped: std::sync::mpsc::Receiver<()>,
 ) -> std::thread::JoinHandle<()> {
     let (config, state) = (config.to_path_buf(), state.to_path_buf());
     std::thread::spawn(move || {
-        while !stop.load(SeqCst) {
-            if name_owner(&conn).ok().as_deref() != Some(owner.as_str()) {
-                let _ = tx.send(Event::Gone);
-                return;
-            }
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            stopped.recv_timeout(SETTINGS_EVERY)
+        {
             if !ask_due(&config, &state) {
-                if let Ok(proxy) = notifications(&conn) {
+                if name_owner(&conn).ok().as_deref() == Some(owner.as_str())
+                    && let Ok(proxy) = notifications(&conn)
+                {
                     let _: zbus::Result<()> = proxy.call("CloseNotification", &(id,));
                 }
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(250));
         }
     })
 }
@@ -835,13 +849,20 @@ mod tests {
                 ),
             )
             .unwrap();
-            let mut bus = std::process::Command::new("dbus-daemon")
-                .arg(format!("--config-file={}", conf.display()))
+            let mut bus = std::process::Command::new("dbus-daemon");
+            bus.arg(format!("--config-file={}", conf.display()))
                 .args(["--nofork", "--print-address=1"])
                 .env_remove("DBUS_SESSION_BUS_ADDRESS")
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
+                .stdout(std::process::Stdio::piped());
+            // SAFETY: the hook only calls prctl, which is async-signal-safe. The daemon dies with the test run.
+            unsafe {
+                use std::os::unix::process::CommandExt;
+                bus.pre_exec(|| {
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                    Ok(())
+                });
+            }
+            let mut bus = bus.spawn().unwrap();
             let mut address = String::new();
             std::io::BufReader::new(bus.stdout.take().unwrap())
                 .read_line(&mut address)
@@ -1131,15 +1152,6 @@ mod tests {
         // Still unanswered, but the service stops posting it.
         assert!(ask_due(&config, &state));
         assert!(!may_ask(&config, &state));
-    }
-
-    #[test]
-    fn a_card_id_file_from_an_older_version_is_deleted_unused() {
-        let (_root, _config, state) = temp();
-        let old = state.join("cosmic-ext-sextant/super-key-card");
-        write(&old, "5").unwrap();
-        remove_old_card_file(&state);
-        assert!(!old.exists());
     }
 
     #[test]
