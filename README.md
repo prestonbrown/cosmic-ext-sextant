@@ -6,6 +6,8 @@ clipboard history, and searches the web. It can also pass a question to an AI
 command-line tool you have installed, to a model running on your computer through
 Ollama, or to a command you write yourself.
 
+The user manual, with pictures, is at <https://kuiperbelt.dev/sextant/manual/>.
+
 A small resident service keeps the launcher ready, so it is on screen within a few
 milliseconds of the key press (about 3 ms in the headless test desktop). The first show after
 the service starts takes about 130 ms.
