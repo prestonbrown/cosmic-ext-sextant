@@ -225,7 +225,7 @@ mod tests {
     #[test]
     fn a_picture_is_scaled_once_to_the_pane_box_and_never_enlarged() {
         let dir = TempDir::new().unwrap();
-        let mut at = |name: &str, w: u32, h: u32| {
+        let at = |name: &str, w: u32, h: u32| {
             let path = dir.path().join(name);
             write_png(
                 &path,
