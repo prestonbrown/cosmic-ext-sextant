@@ -299,8 +299,9 @@ impl Sextant {
 
     fn file_rows(&mut self, n: u64) -> Option<Task<Message>> {
         let (_, text) = crate::engine::scope(&self.query, self.mode);
-        // One letter matches most of home: wait for a second.
-        if text.trim().chars().count() < 2
+        // One letter matches most of home: wait for a second. Nothing typed
+        // lists the recently used files.
+        if text.trim().chars().count() == 1
             || !self.engine.enabled(ProviderId::Files)
             || !crate::engine::searches(&self.query, self.mode, ProviderId::Files)
         {

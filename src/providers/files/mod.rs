@@ -7,6 +7,7 @@
 //! the instant ones and go below them, so the top of the list never jumps.
 
 pub mod index;
+pub mod recent;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -187,6 +188,12 @@ fn search_loop(root: PathBuf, shared: Shared, incoming: Receiver<Request>) {
         if req.reply.is_closed() {
             continue;
         }
+        if req.query.trim().is_empty() {
+            let home = home();
+            let rows = recent::list_path().map(|list| recent_items(&list, &home));
+            let _ = req.reply.send(rows.unwrap_or_default());
+            continue;
+        }
         let ix = shared.read().unwrap().clone();
         let hits = match ix {
             Some(ix) => ix.search(&req.query, LIMIT),
@@ -197,6 +204,34 @@ fn search_loop(root: PathBuf, shared: Shared, incoming: Receiver<Request>) {
             .reply
             .send(hits.into_iter().map(|h| item(h, &home)).collect());
     }
+}
+
+/// The rows for an empty query: recently used files, newest first, as
+/// file rows whose score falls with age by more than frecency can add, so
+/// their order is the list's order.
+fn recent_items(list: &Path, home: &Path) -> Vec<Item> {
+    let entries = recent::parse(&recent::read(list));
+    let found = recent::existing(&entries, recent::SHOWN, |p| {
+        std::fs::metadata(p).ok().map(|m| m.is_dir())
+    });
+    let count = found.len() as u32;
+    found
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, (path, dir))| {
+            let name = path.file_name()?.to_str()?.to_string();
+            let score = (count - i as u32) * crate::frecency::MAX_BOOST_STEP;
+            Some(item(
+                Hit {
+                    score,
+                    path,
+                    name,
+                    dir,
+                },
+                home,
+            ))
+        })
+        .collect()
 }
 
 /// Asks the system `plocate` database (readable only through its setgid
@@ -327,6 +362,37 @@ mod tests {
             [pair("Kind", "Folder"), pair("Modified", "2 h ago")]
         );
         assert!(metadata_facts(&dir, now).is_empty());
+    }
+
+    #[test]
+    fn an_empty_query_lists_existing_recent_files_newest_first() {
+        let root = std::env::temp_dir().join(format!("sextant-recent-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Docs")).unwrap();
+        for f in ["Docs/old.odt", "Docs/new.pdf", "mid.txt"] {
+            std::fs::write(root.join(f), "").unwrap();
+        }
+        let uri = |f: &str| format!("file://{}/{f}", root.display());
+        let xbel = format!(
+            "<xbel>\n<bookmark href=\"{}\" modified=\"2026-01-01T00:00:00Z\"/>\n\
+             <bookmark href=\"{}\" modified=\"2026-03-01T00:00:00Z\"/>\n\
+             <bookmark href=\"{}\" modified=\"2026-04-01T00:00:00Z\"/>\n\
+             <bookmark href=\"{}\" modified=\"2026-02-01T00:00:00Z\"/>\n</xbel>",
+            uri("Docs/old.odt"),
+            uri("Docs/new.pdf"),
+            uri("deleted.txt"),
+            uri("mid.txt"),
+        );
+        let list = root.join("recently-used.xbel");
+        std::fs::write(&list, xbel).unwrap();
+        let rows = recent_items(&list, &root);
+        std::fs::remove_dir_all(&root).unwrap();
+        let titles: Vec<_> = rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["new.pdf", "mid.txt", "old.odt"]);
+        assert!(rows.iter().all(|r| r.kind == Kind::File));
+        assert_eq!(rows[0].subtitle.as_deref(), Some("~/Docs"));
+        assert_eq!(rows[1].subtitle.as_deref(), Some("~"));
+        // Frecency adds at most 600; each step down is more than that.
+        assert!(rows.windows(2).all(|w| w[0].score >= w[1].score + 601));
     }
 
     #[test]

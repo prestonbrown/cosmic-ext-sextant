@@ -10,6 +10,8 @@ const HALF_LIFE_SECS: f64 = 14.0 * 86_400.0;
 /// 1000 more than fuzzy ones (see providers::apps), so heavy use lifts an app
 /// within its match class without burying a better match.
 const MAX_BOOST: f64 = 600.0;
+/// A score gap no frecency boost can close.
+pub const MAX_BOOST_STEP: u32 = MAX_BOOST as u32 + 1;
 
 #[derive(Debug, Default)]
 pub struct Frecency {
