@@ -82,23 +82,42 @@ const CLOSED_BY_USER: u32 = 2;
 const ASK_TRIES: u32 = 6;
 const ASK_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// File holding the id of the question's card, so a later start replaces it
-/// and a change of the Super setting can close it.
-fn card_file(state_home: &Path) -> PathBuf {
-    state_home.join("cosmic-ext-sextant/super-key-card")
+/// Service starts that may post the question before it is dropped for good.
+pub const MAX_ASKS: u32 = 3;
+
+fn asks_file(state_home: &Path) -> PathBuf {
+    state_home.join("cosmic-ext-sextant/super-key-asks")
+}
+
+fn asks_so_far(state_home: &Path) -> u32 {
+    std::fs::read_to_string(asks_file(state_home))
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Notification ids restart whenever the daemon does, so an id is never kept
+/// across runs; an older version stored one here.
+fn remove_old_card_file(state_home: &Path) {
+    let _ = std::fs::remove_file(state_home.join("cosmic-ext-sextant/super-key-card"));
+}
+
+/// Whether this service start should post the question.
+fn may_ask(config_home: &Path, state_home: &Path) -> bool {
+    ask_due(config_home, state_home) && asks_so_far(state_home) < MAX_ASKS
 }
 
 /// Asks by desktop notification whether Super should open Sextant, and takes
-/// it if the user says so. The question stays open at every service start
-/// until the user answers it: takes Super, picks "Not now", dismisses the
-/// card, or decides in Settings. Runs on its own thread; test runs set
-/// SEXTANT_NO_NOTIFY.
+/// it if the user says so. A service start whose question went unanswered
+/// asks again, at most `MAX_ASKS` starts in all. Runs on its own thread; test
+/// runs set SEXTANT_NO_NOTIFY.
 pub fn ask_once_in_background() {
     if std::env::var_os("SEXTANT_NO_NOTIFY").is_some() {
         return;
     }
     let (config, state) = (config_home(), state_home());
-    if !ask_due(&config, &state) {
+    remove_old_card_file(&state);
+    if !may_ask(&config, &state) {
         return;
     }
     let spawned = std::thread::Builder::new()
@@ -144,10 +163,11 @@ pub enum Answer {
 }
 
 /// Posts the question on `conn` and waits for what happens to the card.
-/// COSMIC's popup draws no buttons and a click on the card runs the first
-/// action, so that one only opens Settings and is never an answer. Expired
-/// notifications stay in COSMIC's notification center, so the card has no
-/// timeout of its own.
+/// COSMIC's popup draws no buttons and a click on the card runs the "default"
+/// action, which only opens Settings; the close COSMIC reports after that
+/// click is not an answer. The card stays on screen about 3 s, then sits in
+/// the notification history, still clickable. It is closed when the question
+/// is answered elsewhere (Settings, the "super" action row).
 pub fn ask_on(
     conn: &zbus::blocking::Connection,
     config: &Path,
@@ -161,16 +181,12 @@ pub fn ask_on(
     // Subscribed before posting, so an instant answer is not missed.
     let signals = proxy.receive_all_signals().map_err(text)?;
     let hints: HashMap<&str, Value> = HashMap::new();
-    let replaces: u32 = std::fs::read_to_string(card_file(state))
-        .ok()
-        .and_then(|t| t.trim().parse().ok())
-        .unwrap_or(0);
     let id: u32 = proxy
         .call(
             "Notify",
             &(
                 "Sextant",
-                replaces,
+                0u32,
                 "io.github.prestonbrown.cosmic-ext-sextant",
                 "Open Sextant with Super?",
                 "Super opens COSMIC Launcher now. Click to open Sextant Settings and choose.",
@@ -187,8 +203,24 @@ pub fn ask_on(
             ),
         )
         .map_err(text)?;
-    write(&card_file(state), &id.to_string()).map_err(|e| e.to_string())?;
+    let _ = write(&asks_file(state), &(asks_so_far(state) + 1).to_string());
     crate::ipc::log("asked whether Super should open Sextant");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = close_when_answered(conn.clone(), id, config, state, stop.clone());
+    let answer = wait_for_answer(signals, id, config, state, open_settings);
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = watcher.join();
+    answer
+}
+
+fn wait_for_answer(
+    signals: zbus::blocking::proxy::SignalIterator<'_>,
+    id: u32,
+    config: &Path,
+    state: &Path,
+    open_settings: &dyn Fn(),
+) -> Result<Answer, String> {
+    let mut clicked = false;
     for msg in signals {
         let header = msg.header();
         let member = header.member().map(|m| m.as_str());
@@ -201,7 +233,10 @@ pub fn ask_on(
                     continue;
                 }
                 match action.as_str() {
-                    DEFAULT_ACTION => open_settings(),
+                    DEFAULT_ACTION => {
+                        clicked = true;
+                        open_settings();
+                    }
                     TAKE_ACTION => {
                         return match take(config, state) {
                             Ok(()) => {
@@ -229,7 +264,7 @@ pub fn ask_on(
                 if nid != id {
                     continue;
                 }
-                if reason == CLOSED_BY_USER {
+                if reason == CLOSED_BY_USER && !clicked {
                     answered(state);
                     return Ok(Answer::NotNow);
                 }
@@ -239,6 +274,31 @@ pub fn ask_on(
         }
     }
     Ok(Answer::Unanswered)
+}
+
+/// Closes the card once the question is answered in another process or
+/// window: Settings and the "super" action row write the answer, this
+/// notices it. Runs until `stop`.
+fn close_when_answered(
+    conn: zbus::blocking::Connection,
+    id: u32,
+    config: &Path,
+    state: &Path,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    let (config, state) = (config.to_path_buf(), state.to_path_buf());
+    std::thread::spawn(move || {
+        use std::sync::atomic::Ordering::SeqCst;
+        while !stop.load(SeqCst) {
+            if !ask_due(&config, &state) {
+                if let Ok(proxy) = notifications(&conn) {
+                    let _: zbus::Result<()> = proxy.call("CloseNotification", &(id,));
+                }
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    })
 }
 
 fn notifications<'a>(
@@ -257,39 +317,12 @@ fn answered(state: &Path) {
     if let Err(e) = write(&asked_file(state), "") {
         crate::ipc::log(&format!("cannot record the Super key answer: {e}"));
     }
-    let _ = std::fs::remove_file(card_file(state));
 }
 
-/// Called after the Super setting changed somewhere else (Settings, the
-/// "super" action row): the question is answered, and its card is closed.
-/// Skipped when SEXTANT_NO_NOTIFY is set.
+/// Called after the Super setting changed (Settings, the "super" action
+/// row): the question is answered. A card still on screen closes itself.
 pub fn settled(state: &Path) {
-    if std::env::var_os("SEXTANT_NO_NOTIFY").is_some() {
-        return;
-    }
-    if !card_file(state).exists() {
-        answered(state);
-        return;
-    }
-    let state = state.to_path_buf();
-    let _ = std::thread::Builder::new()
-        .name("super-settle".into())
-        .spawn(move || {
-            if let Ok(conn) = zbus::blocking::Connection::session() {
-                settle_on(&conn, &state);
-            }
-        });
-}
-
-/// Marks the question answered and closes its card on `conn`.
-pub fn settle_on(conn: &zbus::blocking::Connection, state: &Path) {
-    let id: Option<u32> = std::fs::read_to_string(card_file(state))
-        .ok()
-        .and_then(|t| t.trim().parse().ok());
     answered(state);
-    if let (Some(id), Ok(proxy)) = (id, notifications(conn)) {
-        let _: zbus::Result<()> = proxy.call("CloseNotification", &(id,));
-    }
 }
 
 /// Where the replaced `Launcher` value is kept, for giving Super back.
@@ -657,13 +690,18 @@ mod tests {
     }
 
     /// A private session bus with a fake notification daemon on it. Nothing
-    /// here reaches the user's own bus or notification service.
+    /// here reaches the user's own bus or notification service, and the bus
+    /// can start no services.
     struct Daemon {
         bus: std::process::Child,
         conn: zbus::blocking::Connection,
         address: String,
-        seen: std::sync::Arc<std::sync::Mutex<Vec<Seen>>>,
+        seen: Arc<Mutex<Vec<Seen>>>,
+        closed: Arc<Mutex<Vec<u32>>>,
+        _dir: tempfile::TempDir,
     }
+
+    use std::sync::{Arc, Mutex};
 
     #[derive(Clone, Debug)]
     struct Seen {
@@ -673,8 +711,8 @@ mod tests {
     }
 
     struct Fake {
-        seen: std::sync::Arc<std::sync::Mutex<Vec<Seen>>>,
-        closed: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
+        seen: Arc<Mutex<Vec<Seen>>>,
+        closed: Arc<Mutex<Vec<u32>>>,
     }
 
     #[zbus::interface(name = "org.freedesktop.Notifications")]
@@ -696,7 +734,7 @@ mod tests {
                 actions,
                 timeout,
             });
-            if replaces_id != 0 { replaces_id } else { 41 }
+            41
         }
 
         fn close_notification(&self, id: u32) {
@@ -704,11 +742,36 @@ mod tests {
         }
     }
 
+    /// Polls `done` for up to 5 s.
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
     impl Daemon {
-        fn start() -> (Daemon, std::sync::Arc<std::sync::Mutex<Vec<u32>>>) {
+        fn start() -> Daemon {
             use std::io::BufRead;
+            let dir = tempfile::tempdir().unwrap();
+            let conf = dir.path().join("bus.conf");
+            std::fs::write(
+                &conf,
+                format!(
+                    r#"<busconfig><type>session</type>
+<listen>unix:dir={}</listen><auth>EXTERNAL</auth>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/>
+<allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"#,
+                    dir.path().display()
+                ),
+            )
+            .unwrap();
             let mut bus = std::process::Command::new("dbus-daemon")
-                .args(["--session", "--nofork", "--print-address=1"])
+                .arg(format!("--config-file={}", conf.display()))
+                .args(["--nofork", "--print-address=1"])
                 .env_remove("DBUS_SESSION_BUS_ADDRESS")
                 .stdout(std::process::Stdio::piped())
                 .spawn()
@@ -719,8 +782,8 @@ mod tests {
                 .unwrap();
             let address = address.trim().to_string();
             assert!(!address.is_empty(), "dbus-daemon printed no address");
-            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let closed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let closed = Arc::new(Mutex::new(Vec::new()));
             let conn = zbus::blocking::connection::Builder::address(address.as_str())
                 .unwrap()
                 .name("org.freedesktop.Notifications")
@@ -735,15 +798,14 @@ mod tests {
                 .unwrap()
                 .build()
                 .unwrap();
-            (
-                Daemon {
-                    bus,
-                    conn,
-                    address,
-                    seen,
-                },
+            Daemon {
+                bus,
+                conn,
+                address,
+                seen,
                 closed,
-            )
+                _dir: dir,
+            }
         }
 
         fn client(&self) -> zbus::blocking::Connection {
@@ -751,16 +813,6 @@ mod tests {
                 .unwrap()
                 .build()
                 .unwrap()
-        }
-
-        fn wait_for_cards(&self, n: usize) {
-            for _ in 0..500 {
-                if self.seen.lock().unwrap().len() >= n {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            panic!("no notification arrived");
         }
 
         fn send(&self, member: &str, body: impl serde::Serialize + zbus::zvariant::DynamicType) {
@@ -783,30 +835,38 @@ mod tests {
         }
     }
 
+    /// Temp config and state folders, removed even when a test panics.
+    fn temp() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let (config, state) = (root.path().join("config"), root.path().join("state"));
+        (root, config, state)
+    }
+
     /// Runs `ask_on` against the fake daemon; `then` plays the user's part once
     /// the card is posted. Returns the answer, and how often Settings opened.
     fn ask_with(
         daemon: &Daemon,
         config: &Path,
         state: &Path,
-        cards_before: usize,
         then: impl FnOnce(&Daemon),
     ) -> (Result<Answer, String>, usize) {
-        let opened = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (tx, rx) = std::sync::mpsc::channel();
         let client = daemon.client();
         let (config, state) = (config.to_path_buf(), state.to_path_buf());
         let counter = opened.clone();
+        let cards = daemon.seen.lock().unwrap().len();
         std::thread::spawn(move || {
             let hook = move || {
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             };
             tx.send(ask_on(&client, &config, &state, &hook)).unwrap();
         });
-        daemon.wait_for_cards(cards_before + 1);
-        // Signals sent before the client is listening are lost: wait for the
-        // reply to Notify to have been written to the card file.
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        // The client listens before it posts, so signals sent once the card
+        // is posted are not lost.
+        wait_until("the notification", || {
+            daemon.seen.lock().unwrap().len() > cards
+        });
         then(daemon);
         let answer = rx
             .recv_timeout(std::time::Duration::from_secs(10))
@@ -815,14 +875,13 @@ mod tests {
     }
 
     #[test]
-    fn the_card_offers_a_default_action_first_and_never_times_out() {
-        let (root, config, state) = dirs();
-        let (daemon, _) = Daemon::start();
-        let (answer, _) = ask_with(&daemon, &config, &state, 0, |d| {
+    fn the_card_offers_a_default_action_first_and_stays_in_the_history() {
+        let (_root, config, state) = temp();
+        let daemon = Daemon::start();
+        let (answer, _) = ask_with(&daemon, &config, &state, |d| {
             d.send("NotificationClosed", (41u32, 3u32))
         });
         let seen = daemon.seen.lock().unwrap()[0].clone();
-        std::fs::remove_dir_all(&root).ok();
         assert_eq!(answer, Ok(Answer::Unanswered));
         assert_eq!(
             seen.actions,
@@ -835,47 +894,43 @@ mod tests {
                 "Not now"
             ]
         );
+        // The server's default: a few seconds on screen, then the history.
         assert_eq!(seen.timeout, -1);
     }
 
     #[test]
-    fn clicking_the_card_opens_settings_and_leaves_super_alone() {
-        let (root, config, state) = dirs();
-        let (daemon, _) = Daemon::start();
-        let (answer, opened) = ask_with(&daemon, &config, &state, 0, |d| {
+    fn clicking_the_card_opens_settings_and_the_close_after_it_is_no_answer() {
+        let (_root, config, state) = temp();
+        let daemon = Daemon::start();
+        let (answer, opened) = ask_with(&daemon, &config, &state, |d| {
+            // What COSMIC sends for a body click: the action, then a
+            // user-dismissal close.
             d.send("ActionInvoked", (41u32, "default"));
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            // COSMIC then closes the card as activated.
-            d.send("NotificationClosed", (41u32, 3u32));
+            d.send("NotificationClosed", (41u32, 2u32));
         });
-        let theirs = super::state(&config);
-        let asked = asked_file(&state).exists();
-        std::fs::remove_dir_all(&root).ok();
         assert_eq!(answer, Ok(Answer::Unanswered));
         assert_eq!(opened, 1);
-        assert_eq!(theirs, State::Theirs);
-        assert!(!asked);
+        assert_eq!(super::state(&config), State::Theirs);
+        assert!(!asked_file(&state).exists());
+        assert!(ask_due(&config, &state));
     }
 
     #[test]
     fn the_take_action_takes_super_in_the_temp_config() {
-        let (root, config, state) = dirs();
-        let (daemon, _) = Daemon::start();
-        let (answer, opened) = ask_with(&daemon, &config, &state, 0, |d| {
+        let (_root, config, state) = temp();
+        let daemon = Daemon::start();
+        let (answer, opened) = ask_with(&daemon, &config, &state, |d| {
             d.send("ActionInvoked", (41u32, "take-super"))
         });
-        let now = super::state(&config);
-        let asked = asked_file(&state).exists();
-        std::fs::remove_dir_all(&root).ok();
         assert_eq!(answer, Ok(Answer::Taken));
         assert_eq!(opened, 0);
-        assert_eq!(now, State::Ours);
-        assert!(asked);
+        assert_eq!(super::state(&config), State::Ours);
+        assert!(asked_file(&state).exists());
     }
 
     #[test]
     fn only_a_dismissal_or_not_now_counts_as_not_now() {
-        // (signal, member, reason or action, answered)
+        // (signal, reason, answered)
         let cases: [(&str, u32, bool); 5] = [
             ("NotificationClosed", 1, false), // expired
             ("NotificationClosed", 2, true),  // dismissed by the user
@@ -884,87 +939,119 @@ mod tests {
             ("ActionInvoked", 0, true),       // "later"
         ];
         for (member, reason, answered) in cases {
-            let (root, config, state) = dirs();
-            let (daemon, _) = Daemon::start();
-            let (answer, _) = ask_with(&daemon, &config, &state, 0, |d| {
+            let (_root, config, state) = temp();
+            let daemon = Daemon::start();
+            let (answer, _) = ask_with(&daemon, &config, &state, |d| {
                 if member == "ActionInvoked" {
                     d.send(member, (41u32, "later"));
                 } else {
                     d.send(member, (41u32, reason));
                 }
             });
-            let asked = asked_file(&state).exists();
-            let theirs = super::state(&config);
-            std::fs::remove_dir_all(&root).ok();
             let expected = if answered {
                 Answer::NotNow
             } else {
                 Answer::Unanswered
             };
             assert_eq!(answer, Ok(expected), "{member} {reason}");
-            assert_eq!(asked, answered, "{member} {reason}");
-            assert_eq!(theirs, State::Theirs, "{member} {reason}");
+            assert_eq!(asked_file(&state).exists(), answered, "{member} {reason}");
+            assert_eq!(super::state(&config), State::Theirs, "{member} {reason}");
         }
     }
 
     #[test]
     fn a_closed_card_for_another_notification_changes_nothing() {
-        let (root, config, state) = dirs();
-        let (daemon, _) = Daemon::start();
-        let (answer, _) = ask_with(&daemon, &config, &state, 0, |d| {
+        let (_root, config, state) = temp();
+        let daemon = Daemon::start();
+        let (answer, _) = ask_with(&daemon, &config, &state, |d| {
             d.send("NotificationClosed", (7u32, 2u32));
-            std::thread::sleep(std::time::Duration::from_millis(200));
             d.send("NotificationClosed", (41u32, 1u32));
         });
-        let asked = asked_file(&state).exists();
-        std::fs::remove_dir_all(&root).ok();
         assert_eq!(answer, Ok(Answer::Unanswered));
-        assert!(!asked);
+        assert!(!asked_file(&state).exists());
     }
 
     #[test]
-    fn an_unanswered_question_replaces_its_old_card_at_the_next_start() {
-        let (root, config, state) = dirs();
-        let (daemon, _) = Daemon::start();
-        let _ = ask_with(&daemon, &config, &state, 0, |d| {
+    fn a_later_start_posts_a_new_card_and_never_reuses_an_id() {
+        let (_root, config, state) = temp();
+        let daemon = Daemon::start();
+        let _ = ask_with(&daemon, &config, &state, |d| {
             d.send("NotificationClosed", (41u32, 3u32))
         });
         assert!(ask_due(&config, &state));
-        let _ = ask_with(&daemon, &config, &state, 1, |d| {
+        let _ = ask_with(&daemon, &config, &state, |d| {
             d.send("NotificationClosed", (41u32, 2u32))
         });
         let seen = daemon.seen.lock().unwrap().clone();
-        let due = ask_due(&config, &state);
-        std::fs::remove_dir_all(&root).ok();
-        assert_eq!(seen[0].replaces_id, 0);
-        assert_eq!(seen[1].replaces_id, 41);
-        assert!(!due);
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1].replaces_id, 0);
+        assert!(!ask_due(&config, &state));
     }
 
     #[test]
-    fn deciding_in_settings_closes_the_card_and_ends_the_question() {
-        let (root, config, state) = dirs();
-        let (daemon, closed) = Daemon::start();
-        let _ = ask_with(&daemon, &config, &state, 0, |d| {
-            d.send("NotificationClosed", (41u32, 3u32))
+    fn an_answer_in_settings_closes_the_card_and_ends_the_question() {
+        let (_root, config, state) = temp();
+        let daemon = Daemon::start();
+        let (answer, _) = ask_with(&daemon, &config, &state, |d| {
+            take(&config, &state).unwrap();
+            settled(&state);
+            wait_until("the card to be closed", || {
+                *d.closed.lock().unwrap() == [41]
+            });
+            d.send("NotificationClosed", (41u32, 3u32));
         });
-        take(&config, &state).unwrap();
-        settle_on(&daemon.client(), &state);
-        let closed = closed.lock().unwrap().clone();
-        let asked = asked_file(&state).exists();
-        std::fs::remove_dir_all(&root).ok();
-        assert_eq!(closed, [41]);
-        assert!(asked);
+        assert_eq!(answer, Ok(Answer::Unanswered));
+        assert!(asked_file(&state).exists());
+        assert!(!ask_due(&config, &state));
     }
 
     #[test]
-    fn settling_without_a_card_never_touches_the_bus() {
-        let (root, config, state) = dirs();
-        take(&config, &state).unwrap();
-        // No card file: settled() records the answer without a connection.
+    fn an_answer_given_while_the_card_is_posted_still_closes_it() {
+        let (_root, config, state) = temp();
+        // The answer exists before the card does.
         settled(&state);
-        let asked = asked_file(&state).exists();
-        std::fs::remove_dir_all(&root).ok();
-        assert!(asked);
+        let daemon = Daemon::start();
+        let (answer, _) = ask_with(&daemon, &config, &state, |d| {
+            wait_until("the card to be closed", || {
+                *d.closed.lock().unwrap() == [41]
+            });
+            d.send("NotificationClosed", (41u32, 3u32));
+        });
+        assert_eq!(answer, Ok(Answer::Unanswered));
+    }
+
+    #[test]
+    fn an_unanswered_question_is_asked_at_three_service_starts_only() {
+        let (_root, config, state) = temp();
+        let daemon = Daemon::start();
+        for n in 0..MAX_ASKS {
+            assert_eq!(asks_so_far(&state), n);
+            assert!(may_ask(&config, &state));
+            let _ = ask_with(&daemon, &config, &state, |d| {
+                d.send("NotificationClosed", (41u32, 3u32))
+            });
+        }
+        assert_eq!(asks_so_far(&state), MAX_ASKS);
+        assert_eq!(MAX_ASKS, 3);
+        // Still unanswered, but the service stops posting it.
+        assert!(ask_due(&config, &state));
+        assert!(!may_ask(&config, &state));
+    }
+
+    #[test]
+    fn a_card_id_file_from_an_older_version_is_deleted_unused() {
+        let (_root, _config, state) = temp();
+        let old = state.join("cosmic-ext-sextant/super-key-card");
+        write(&old, "5").unwrap();
+        remove_old_card_file(&state);
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn settling_records_the_answer() {
+        let (_root, config, state) = temp();
+        take(&config, &state).unwrap();
+        settled(&state);
+        assert!(asked_file(&state).exists());
     }
 }
