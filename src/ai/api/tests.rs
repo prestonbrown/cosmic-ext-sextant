@@ -733,3 +733,27 @@ BGXKxsUnW1wt\n\
     assert_eq!(certs_in(b"not a certificate").len(), 0);
     assert_eq!(certs_in(b"").len(), 0);
 }
+
+#[test]
+fn the_reviewers_addresses_are_refused_or_accepted_with_a_matching_host() {
+    for address in [
+        "http://127.0.0.1:8080#.api.openai.com/v1",
+        "https://api.openai.com#@evil.test/v1",
+        "https://evil.test?.api.openai.com/v1",
+        "https://api.openai.com\\@evil.test/v1",
+        // IPv4-mapped loopback is not treated as this computer.
+        "http://[::ffff:7f00:1]/v1",
+    ] {
+        assert!(api(Kind::OpenAi, address).endpoint().is_err(), "{address}");
+        assert_eq!(api(Kind::OpenAi, address).host(), None, "{address}");
+    }
+    for (address, host) in [
+        ("https://[::1]:8080/v1", "[::1]:8080"),
+        ("http://[::1]:8080/v1", "[::1]:8080"),
+    ] {
+        let a = api(Kind::OpenAi, address);
+        assert_eq!(a.host().as_deref(), Some(host), "{address}");
+        let url: ureq::http::Uri = a.endpoint().unwrap().parse().unwrap();
+        assert_eq!(url.authority().unwrap().as_str(), host, "{address}");
+    }
+}
