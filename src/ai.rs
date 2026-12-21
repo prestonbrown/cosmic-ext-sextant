@@ -134,6 +134,11 @@ impl Backend {
             Backend::Ollama { .. } => {
                 format!("Ask {}, on this computer: “{question}”", self.label())
             }
+            Backend::Api(api) => format!(
+                "Ask {} at {}: “{question}”",
+                self.label(),
+                api.host().unwrap_or_else(|| "the API".to_string())
+            ),
             _ => format!("Ask {}: “{question}”", self.label()),
         }
     }
@@ -418,7 +423,10 @@ mod tests {
             model: "m-1".into(),
         });
         assert_eq!(b.label(), "m-1");
-        assert_eq!(b.row_title("why?"), "Ask m-1: “why?”");
+        assert_eq!(
+            b.row_title("why?"),
+            "Ask m-1 at api.example.test:8443: “why?”"
+        );
         assert_eq!(
             b.row_subtitle(),
             "Sent to api.example.test:8443 when you press Enter"

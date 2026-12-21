@@ -337,6 +337,42 @@ impl Keyring for SecretService {
     }
 }
 
+// One-line results for Settings.
+
+/// What the keyring holds for `host`, in one line.
+pub fn status_line(keyring: &dyn Keyring, host: &str) -> String {
+    match keyring.get(host) {
+        Ok(Some(_)) => format!("A key is saved for {host}."),
+        Ok(None) => format!("No key is saved for {host}."),
+        Err(e) => e.message(),
+    }
+}
+
+/// Saves the typed key for `host` and says what happened.
+pub fn save_line(keyring: &dyn Keyring, host: Option<&str>, typed: &str) -> String {
+    let Some(host) = host else {
+        return "Set a valid API address first.".into();
+    };
+    let Some(key) = Key::new(typed) else {
+        return "Paste the key first.".into();
+    };
+    match keyring.set(host, &key) {
+        Ok(()) => format!("Key saved for {host}."),
+        Err(e) => e.message(),
+    }
+}
+
+/// Deletes the key for `host` and says what happened.
+pub fn remove_line(keyring: &dyn Keyring, host: Option<&str>) -> String {
+    let Some(host) = host else {
+        return "Set a valid API address first.".into();
+    };
+    match keyring.remove(host) {
+        Ok(()) => format!("Key removed for {host}."),
+        Err(e) => e.message(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::private_bus::PrivateBus;
@@ -412,5 +448,34 @@ mod tests {
     fn blank_keys_are_not_keys_and_spaces_are_trimmed() {
         assert_eq!(Key::new("  \n"), None);
         assert_eq!(Key::new(" abc \n").unwrap().expose(), "abc");
+    }
+
+    #[test]
+    fn key_lines_say_what_the_keyring_holds_and_never_the_key() {
+        let k = MemoryKeyring::default();
+        assert_eq!(status_line(&k, "a.test"), "No key is saved for a.test.");
+        assert_eq!(save_line(&k, Some("a.test"), "  "), "Paste the key first.");
+        assert_eq!(
+            save_line(&k, None, "sk-test-1"),
+            "Set a valid API address first."
+        );
+        assert_eq!(
+            save_line(&k, Some("a.test"), " sk-test-1 "),
+            "Key saved for a.test."
+        );
+        assert_eq!(status_line(&k, "a.test"), "A key is saved for a.test.");
+        assert_eq!(k.get("a.test").unwrap().unwrap().expose(), "sk-test-1");
+        assert_eq!(status_line(&k, "b.test"), "No key is saved for b.test.");
+        assert_eq!(remove_line(&k, Some("a.test")), "Key removed for a.test.");
+        assert_eq!(status_line(&k, "a.test"), "No key is saved for a.test.");
+        let locked = MemoryKeyring::failing(KeyringError::Locked);
+        assert_eq!(
+            status_line(&locked, "a.test"),
+            "The keyring is locked. Unlock it, then try again."
+        );
+        assert_eq!(
+            save_line(&locked, Some("a.test"), "sk-test-1"),
+            "The keyring is locked. Unlock it, then try again."
+        );
     }
 }

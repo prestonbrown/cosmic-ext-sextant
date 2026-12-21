@@ -343,8 +343,11 @@ Following the approach of the author's CAD Studio app:
 - It finds them on `PATH` and in the usual install locations. **Settings > AI** chooses
   the provider and executable path, with a **Check** button that runs a version and
   auth probe.
-- An API key can be entered instead. It is stored in the Secret Service keyring and
-  used for direct HTTPS calls.
+- An API key can be entered instead ("Your own API key": an OpenAI-compatible or Anthropic
+  address, a model and a key). The key is stored in the Secret Service keyring, saved for
+  one host so a changed address never receives an old key, and used for direct HTTPS calls
+  (`http://` only for this computer, no redirects). Automatic never picks it. Sextant never
+  runs the keyring's unlock prompt: a locked keyring is a one-line message.
 - Entry points: Tab on a query to "Ask AI", an `?` prefix, and AI actions on a selected
   item (summarize a file, explain clipboard text).
 - AI is never run on a keystroke without the user asking.

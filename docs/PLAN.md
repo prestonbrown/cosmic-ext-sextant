@@ -131,6 +131,14 @@ vdesk with stand-in programs and a fake Ollama. Only `claude` was ever run again
 service; the other tools' flags come from their official documentation and are untested
 against the programs. Done.
 
+**Ask AI through an API.**
+`src/ai/api.rs` (OpenAI-compatible and Anthropic streaming over `ureq`, one-line errors),
+`src/ai/keyring.rs` (Secret Service over zbus; keys are per host). Settings > AI > "Your own
+API key". Unit tests use a fake HTTP server and a private D-Bus bus with its own
+`gnome-keyring-daemon` (`src/ai/private_bus.rs`); `tools/api-check.sh` drives the whole thing
+in vdesk. Never run against a real provider or the real keyring: see the COSMIC checklist.
+Done.
+
 **Open with.**
 Ctrl + Shift + O on a file row: `src/open_with.rs` asks `gio` for the registered apps on a worker, and the apps provider lists them.
 Done.

@@ -12,7 +12,7 @@ use cosmic::widget::{self, settings};
 use cosmic::{Application, ApplicationExt, Element, executor};
 
 use crate::ai::api::Kind;
-use crate::ai::keyring::{Key, Keyring, SecretService};
+use crate::ai::keyring::{self, Keyring, SecretService};
 use crate::ai::{Backend, Found, ollama};
 use crate::config::{AiTool, Config, TOGGLEABLE};
 use crate::ipc::{self, Command, log};
@@ -207,40 +207,6 @@ pub async fn check(config: Config, found: Found) -> String {
     }
 }
 
-/// What the keyring holds for `host`, in one line.
-pub fn key_status(keyring: &dyn Keyring, host: &str) -> String {
-    match keyring.get(host) {
-        Ok(Some(_)) => format!("A key is saved for {host}."),
-        Ok(None) => format!("No key is saved for {host}."),
-        Err(e) => e.message(),
-    }
-}
-
-/// Saves the typed key for `host` and says what happened.
-pub fn save_key(keyring: &dyn Keyring, host: Option<&str>, typed: &str) -> String {
-    let Some(host) = host else {
-        return "Set a valid API address first.".into();
-    };
-    let Some(key) = Key::new(typed) else {
-        return "Paste the key first.".into();
-    };
-    match keyring.set(host, &key) {
-        Ok(()) => format!("Key saved for {host}."),
-        Err(e) => e.message(),
-    }
-}
-
-/// Deletes the key for `host` and says what happened.
-pub fn remove_key(keyring: &dyn Keyring, host: Option<&str>) -> String {
-    let Some(host) = host else {
-        return "Set a valid API address first.".into();
-    };
-    match keyring.remove(host) {
-        Ok(()) => format!("Key removed for {host}."),
-        Err(e) => e.message(),
-    }
-}
-
 /// Asks the running service to empty the clipboard history (pinned stay).
 pub fn send_clear() -> std::io::Result<()> {
     let mut s = std::os::unix::net::UnixStream::connect(ipc::socket_path())?;
@@ -349,7 +315,7 @@ impl Settings {
 
     fn look_for_key(&self) -> Task<Message> {
         self.keyring_task(|k, host| match host {
-            Some(h) => key_status(k, h),
+            Some(h) => keyring::status_line(k, h),
             None => String::new(),
         })
     }
@@ -467,9 +433,11 @@ impl Application for Settings {
             Message::KeyShown => self.key_shown = !self.key_shown,
             Message::SaveKey => {
                 let typed = std::mem::take(&mut self.key_text);
-                return self.keyring_task(move |k, host| save_key(k, host, &typed));
+                return self.keyring_task(move |k, host| keyring::save_line(k, host, &typed));
             }
-            Message::RemoveKey => return self.keyring_task(|k, host| remove_key(k, host)),
+            Message::RemoveKey => {
+                return self.keyring_task(|k, host| keyring::remove_line(k, host));
+            }
             Message::KeyLine(host, line) => self.key_line = Some((host, line)),
             Message::LookForKey => return self.look_for_key(),
             Message::CustomName(n) => self.save(|c, h| c.set_ai_custom_name(h, n)),
@@ -780,36 +748,6 @@ mod tests {
         assert_eq!(
             block(check(c, f)),
             "Set the API address and the model first."
-        );
-    }
-
-    #[test]
-    fn key_lines_say_what_the_keyring_holds_and_never_the_key() {
-        use crate::ai::keyring::{KeyringError, MemoryKeyring};
-        let k = MemoryKeyring::default();
-        assert_eq!(key_status(&k, "a.test"), "No key is saved for a.test.");
-        assert_eq!(save_key(&k, Some("a.test"), "  "), "Paste the key first.");
-        assert_eq!(
-            save_key(&k, None, "sk-test-1"),
-            "Set a valid API address first."
-        );
-        assert_eq!(
-            save_key(&k, Some("a.test"), " sk-test-1 "),
-            "Key saved for a.test."
-        );
-        assert_eq!(key_status(&k, "a.test"), "A key is saved for a.test.");
-        assert_eq!(k.get("a.test").unwrap().unwrap().expose(), "sk-test-1");
-        assert_eq!(key_status(&k, "b.test"), "No key is saved for b.test.");
-        assert_eq!(remove_key(&k, Some("a.test")), "Key removed for a.test.");
-        assert_eq!(key_status(&k, "a.test"), "No key is saved for a.test.");
-        let locked = MemoryKeyring::failing(KeyringError::Locked);
-        assert_eq!(
-            key_status(&locked, "a.test"),
-            "The keyring is locked. Unlock it, then try again."
-        );
-        assert_eq!(
-            save_key(&locked, Some("a.test"), "sk-test-1"),
-            "The keyring is locked. Unlock it, then try again."
         );
     }
 }
