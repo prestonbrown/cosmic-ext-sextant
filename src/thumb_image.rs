@@ -56,24 +56,25 @@ impl ThumbCache {
     }
 }
 
-/// Pictures kept for the pane; one at the pane's box size is at most about 220 KiB.
-const PICTURE_CAPACITY: usize = 16;
+/// Pictures kept: a screenful of rows, the pane's, and some to go back to. One is at most
+/// about 230 KiB.
+const PICTURE_CAPACITY: usize = 24;
 
-/// Pane pictures by row key, oldest dropped first.
+/// Copied images' pictures by row key, oldest dropped first.
 #[derive(Default)]
 pub struct PictureCache {
-    entries: VecDeque<(String, Handle)>,
+    entries: VecDeque<(String, Thumb)>,
 }
 
 impl PictureCache {
-    pub fn get(&self, key: &str) -> Option<Handle> {
+    pub fn get(&self, key: &str) -> Option<Thumb> {
         self.entries
             .iter()
             .find(|(k, _)| k == key)
             .map(|(_, h)| h.clone())
     }
 
-    pub fn insert(&mut self, key: String, picture: Handle) {
+    pub fn insert(&mut self, key: String, picture: Thumb) {
         self.entries.retain(|(k, _)| *k != key);
         if self.entries.len() >= PICTURE_CAPACITY {
             self.entries.pop_front();
@@ -82,12 +83,18 @@ impl PictureCache {
     }
 }
 
-/// The PNG at `path` decoded and scaled down once to fit `box_w`×`box_h`.
+/// The PNG at `path` decoded once: scaled down to fit `box_w`×`box_h` for the pane, and the
+/// row's picture made from that.
 /// `None` when the file is missing or not a PNG this can read.
-pub fn picture(path: &Path, box_w: u32, box_h: u32) -> Option<Handle> {
+pub fn picture(path: &Path, box_w: u32, box_h: u32) -> Option<Thumb> {
     let (w, h, px) = decode_rgba(path)?;
     let img = fit_box(Rgba { w, h, px }, box_w, box_h);
-    Some(Handle::from_rgba(img.w, img.h, img.px))
+    let pane = Handle::from_rgba(img.w, img.h, img.px.clone());
+    let row = fit_within(img, ROW_PIXELS);
+    Some(Thumb {
+        pane,
+        row: Handle::from_rgba(row.w, row.h, row.px),
+    })
 }
 
 /// Width, height and RGBA bytes of a PNG of any color type or depth.
@@ -162,13 +169,14 @@ mod tests {
                 png::ColorType::Rgba,
                 &vec![9; (w * h * 4) as usize],
             );
-            picture(&path, 340, 170).map(|p| dims(&p))
+            picture(&path, 340, 170).map(|p| (dims(&p.pane), dims(&p.row)))
         };
-        // Width limits: 1600x900 -> 340/1600 = 0.2125 would make 191 high; height limits: 170/900.
-        assert_eq!(at("a.png", 1600, 900), Some((302, 170)));
-        assert_eq!(at("b.png", 706, 196), Some((340, 94)));
-        assert_eq!(at("c.png", 100, 50), Some((100, 50)));
-        assert_eq!(at("d.png", 340, 170), Some((340, 170)));
+        // One decode gives the pane size and the 64 px row size made from it.
+        // 1600x900: the height limits (170/900); 706x196: the width limits (340/706).
+        assert_eq!(at("a.png", 1600, 900), Some(((302, 170), (64, 36))));
+        assert_eq!(at("b.png", 706, 196), Some(((340, 94), (64, 18))));
+        assert_eq!(at("c.png", 100, 50), Some(((100, 50), (64, 32))));
+        assert_eq!(at("d.png", 40, 20), Some(((40, 20), (40, 20))));
     }
 
     #[test]
@@ -183,7 +191,11 @@ mod tests {
     #[test]
     fn the_picture_cache_forgets_the_oldest_past_its_capacity() {
         let mut cache = PictureCache::default();
-        let pic = Handle::from_rgba(1, 1, vec![0, 0, 0, 255]);
+        let one = Handle::from_rgba(1, 1, vec![0, 0, 0, 255]);
+        let pic = Thumb {
+            pane: one.clone(),
+            row: one,
+        };
         for i in 0..=PICTURE_CAPACITY {
             cache.insert(format!("clip:{i}"), pic.clone());
         }

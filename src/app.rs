@@ -87,9 +87,9 @@ pub enum Message {
     /// conversions) for the row with this key: body lines and facts.
     /// The key and fill generation it was started for travel with it.
     PaneMore(String, u64, crate::pane::Extra),
-    /// A copied image decoded and scaled for the pane, for the row with this key and fill
-    /// generation; none when the stored image could not be read.
-    PanePicture(String, u64, Option<cosmic::widget::image::Handle>),
+    /// A copied image decoded and scaled for its row and the pane, for the row with this key;
+    /// none when the stored image could not be read.
+    Picture(String, Option<Thumb>),
     Done,
     /// A provider finished loading in the background.
     Loaded(Loaded),
@@ -172,6 +172,8 @@ pub struct Sextant {
     found_thumbs: view::Thumbs,
     /// Pane pictures of copied images, so moving over the same entry again decodes nothing.
     pictures: crate::thumb_image::PictureCache,
+    /// Clipboard rows whose picture a worker is making.
+    asking_pictures: std::collections::HashSet<String>,
     /// The files asked for and not answered yet, in order.
     asked_thumbs: Vec<String>,
     /// The row selected by a click, until something else selects. The list does
@@ -607,6 +609,7 @@ impl Application for Sextant {
             thumbs,
             found_thumbs: view::Thumbs::new(),
             pictures: crate::thumb_image::PictureCache::default(),
+            asking_pictures: std::collections::HashSet::new(),
             asked_thumbs: Vec::new(),
             clicked: None,
             wheel: 0.0,
@@ -627,7 +630,8 @@ impl Application for Sextant {
         let task = self.handle(message);
         let fit = self.fit_surface();
         self.ask_thumbnails();
-        Task::batch([task, fit])
+        let pictures = self.ask_pictures();
+        Task::batch([task, fit, pictures])
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -956,11 +960,12 @@ impl Sextant {
                 }
                 Task::none()
             }
-            Message::PanePicture(key, generation, picture) => {
-                if let Some(h) = &picture {
-                    self.pictures.insert(key.clone(), h.clone());
+            Message::Picture(key, picture) => {
+                self.asking_pictures.remove(&key);
+                if let Some(t) = &picture {
+                    self.pictures.insert(key.clone(), t.clone());
                 }
-                self.pane.accept_picture(&key, generation, picture);
+                self.apply_picture(key, picture);
                 Task::none()
             }
             Message::PaneMore(key, generation, extra) => {
@@ -1027,7 +1032,6 @@ impl Sextant {
         };
         let key = item.key.clone();
         let preview = self.engine.preview(item);
-        let picture_source = preview.picture_source.clone();
         let generation = self.pane.fill(item.clone(), preview);
         if let Some(at) = self.applied_at.filter(|_| self.trace) {
             let ms = at.elapsed().as_secs_f64() * 1000.0;
@@ -1035,28 +1039,17 @@ impl Sextant {
                 "pane filled {ms:.2} ms after the query was applied"
             ));
         }
-        if let Some(Some(t)) = self.found_thumbs.get(&key) {
-            self.pane.accept_thumbnail(&key, t.pane.clone());
+        match self.found_thumbs.get(&key) {
+            Some(Some(t)) => {
+                self.pane.accept_thumbnail(&key, t.pane.clone());
+            }
+            // A copied image that could not be read.
+            Some(None) => {
+                self.pane.accept_picture(&key, generation, None);
+            }
+            None => {}
         }
         let mut tasks = Vec::new();
-        if let Some(path) = picture_source {
-            if let Some(h) = self.pictures.get(&key) {
-                self.pane.accept_picture(&key, generation, Some(h));
-            } else {
-                let key = key.clone();
-                tasks.push(cosmic::task::future(async move {
-                    let decoded = tokio::task::spawn_blocking(move || {
-                        crate::thumb_image::picture(
-                            &path,
-                            crate::layout::PANE_PICTURE_W,
-                            crate::layout::PANE_PICTURE_H,
-                        )
-                    })
-                    .await;
-                    Message::PanePicture(key, generation, decoded.ok().flatten())
-                }));
-            }
-        }
         let more: Option<PaneJob> = if crate::providers::paths::is_file_row(item) {
             let path = std::path::PathBuf::from(&item.key);
             Some(Box::new(move || {
@@ -1118,6 +1111,66 @@ impl Sextant {
             crate::thumbnails::ThumbSize::Large,
         );
         self.asked_thumbs = wanted;
+    }
+
+    /// Records a copied image's picture (none: unreadable) for its row and, if the pane shows
+    /// that row, for the pane.
+    fn apply_picture(&mut self, key: String, picture: Option<Thumb>) {
+        if let Some(generation) = self.pane.generation_of(&key) {
+            match &picture {
+                Some(t) => {
+                    self.pane.accept_thumbnail(&key, t.pane.clone());
+                }
+                None => {
+                    self.pane.accept_picture(&key, generation, None);
+                }
+            }
+        }
+        self.found_thumbs.insert(key, picture);
+    }
+
+    /// Makes the pictures of the copied images in view and in the pane that have none yet: from
+    /// the cache at once, else from one worker decode that serves row and pane.
+    fn ask_pictures(&mut self) -> Task<Message> {
+        if self.surface.is_none() {
+            return Task::none();
+        }
+        let (entries, heights) = self.lines();
+        let height = layout::area_height(layout::list_height(&heights));
+        let drawn = layout::rows_drawn(&entries, self.list_top, height);
+        let mut tasks = Vec::new();
+        for i in std::iter::once(self.selected).chain(drawn) {
+            let Some(item) = self.results.get(i).filter(|i| i.kind == Kind::Clip) else {
+                continue;
+            };
+            if self.found_thumbs.contains_key(&item.key) || self.asking_pictures.contains(&item.key)
+            {
+                continue;
+            }
+            let key = item.key.clone();
+            let Some(path) = self.engine.preview(item).picture_source else {
+                // Text and file entries have no picture; remember that.
+                self.found_thumbs.insert(key, None);
+                continue;
+            };
+            if let Some(t) = self.pictures.get(&key) {
+                self.apply_picture(key, Some(t));
+                continue;
+            }
+            self.asking_pictures.insert(key.clone());
+            tasks.push(cosmic::task::future(async move {
+                let decoded = tokio::task::spawn_blocking(move || {
+                    crate::thumb_image::picture(
+                        &path,
+                        crate::layout::PANE_PICTURE_W,
+                        crate::layout::PANE_PICTURE_H,
+                    )
+                })
+                .await;
+                Message::Picture(key, decoded.ok().flatten())
+            }));
+        }
+        Task::batch(tasks)
     }
 
     /// The surface's height for what is listed now.

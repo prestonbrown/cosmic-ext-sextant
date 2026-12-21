@@ -111,6 +111,14 @@ impl PaneSlot {
         true
     }
 
+    /// The generation of the fill that shows the row keyed `key`, if it is the one shown.
+    pub fn generation_of(&self, key: &str) -> Option<u64> {
+        self.filled
+            .as_ref()
+            .filter(|f| f.item.key == key)
+            .map(|f| f.generation)
+    }
+
     /// The row the pane shows and its content.
     pub fn shown(&self) -> Option<(&Item, &Preview)> {
         self.filled.as_ref().map(|f| (&f.item, &f.shown))
@@ -184,6 +192,18 @@ mod tests {
         assert!(slot.shown().unwrap().1.thumbnail.is_none());
         assert!(slot.accept_picture("clip:2", second, Some(pic.clone())));
         assert_eq!(slot.shown().unwrap().1.thumbnail, Some(pic));
+    }
+
+    #[test]
+    fn only_the_row_the_pane_shows_has_a_fill_generation() {
+        let mut slot = PaneSlot::default();
+        assert_eq!(slot.generation_of("clip:1"), None);
+        let g = slot.fill(item("clip:1"), Preview::default());
+        assert_eq!(slot.generation_of("clip:1"), Some(g));
+        assert_eq!(slot.generation_of("clip:2"), None);
+        let g2 = slot.fill(item("clip:2"), Preview::default());
+        assert_eq!(slot.generation_of("clip:1"), None);
+        assert_eq!(slot.generation_of("clip:2"), Some(g2));
     }
 
     #[test]
