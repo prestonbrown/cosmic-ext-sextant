@@ -78,3 +78,7 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
       unanswered at three service starts: the fourth start posts nothing. In every case the
       Settings switch and the "super" search row still work, and changing the switch while
       the card is up closes it.
+- [ ] **Frosted theme**: turn on frosted (blurred) system interface in Appearance and open
+      Sextant over a busy window. Only the rounded panel shows the frosted background; the
+      shadow fades into the desktop with no blurred rectangle or straight edge around it.
+      Type until the panel shrinks and grows again: the blur follows the panel.
