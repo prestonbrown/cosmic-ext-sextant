@@ -345,6 +345,9 @@ impl Provider for Actions {
                 } else {
                     crate::superkey::give_back(config, state)
                 };
+                if done.is_ok() {
+                    crate::superkey::settled(state);
+                }
                 match done {
                     Ok(()) => crate::ipc::log(if take {
                         "Super now opens Sextant"
