@@ -177,7 +177,14 @@ pub fn ask_on(
     use std::collections::HashMap;
     use zbus::zvariant::Value;
     let text = |e: zbus::Error| e.to_string();
+    // An answer given before this point needs no card and no ask.
+    if !may_ask(config, state) {
+        return Ok(Answer::Unanswered);
+    }
     let proxy = notifications(conn).map_err(text)?;
+    // Ids belong to one daemon run: only this owner's signals count, and the
+    // card is gone once the owner changes.
+    let owner = name_owner(conn).map_err(text)?;
     // Subscribed before posting, so an instant answer is not missed.
     let signals = proxy.receive_all_signals().map_err(text)?;
     let hints: HashMap<&str, Value> = HashMap::new();
@@ -205,65 +212,103 @@ pub fn ask_on(
         .map_err(text)?;
     let _ = write(&asks_file(state), &(asks_so_far(state) + 1).to_string());
     crate::ipc::log("asked whether Super should open Sextant");
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let watcher = close_when_answered(conn.clone(), id, config, state, stop.clone());
-    let answer = wait_for_answer(signals, id, config, state, open_settings);
-    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    forward_signals(signals, owner.clone(), tx.clone());
+    let watcher = watch_card(conn.clone(), id, owner, config, state, stop.clone(), tx);
+    let answer = wait_for_answer(&rx, id, config, state, open_settings);
+    stop.store(true, SeqCst);
     let _ = watcher.join();
     answer
 }
 
+enum Event {
+    Action(u32, String),
+    Closed(u32, u32),
+    /// The notification daemon that holds the card is gone or replaced.
+    Gone,
+}
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::SeqCst;
+
+/// The unique bus name that currently owns the notification service.
+fn name_owner(conn: &zbus::blocking::Connection) -> zbus::Result<String> {
+    let bus = zbus::blocking::fdo::DBusProxy::new(conn)?;
+    let name = zbus::names::BusName::try_from("org.freedesktop.Notifications")?;
+    Ok(bus.get_name_owner(name)?.to_string())
+}
+
+/// Passes the owner's card signals on as events. The thread ends at the
+/// next signal after the receiver is dropped.
+fn forward_signals(
+    signals: zbus::blocking::proxy::SignalIterator<'static>,
+    owner: String,
+    tx: std::sync::mpsc::Sender<Event>,
+) {
+    std::thread::spawn(move || {
+        for msg in signals {
+            let header = msg.header();
+            if header.sender().map(|s| s.as_str()) != Some(owner.as_str()) {
+                continue;
+            }
+            let event = match header.member().map(|m| m.as_str()) {
+                Some("ActionInvoked") => msg
+                    .body()
+                    .deserialize::<(u32, String)>()
+                    .map(|(id, a)| Event::Action(id, a)),
+                Some("NotificationClosed") => msg
+                    .body()
+                    .deserialize::<(u32, u32)>()
+                    .map(|(id, r)| Event::Closed(id, r)),
+                _ => continue,
+            };
+            if let Ok(event) = event
+                && tx.send(event).is_err()
+            {
+                return;
+            }
+        }
+    });
+}
+
 fn wait_for_answer(
-    signals: zbus::blocking::proxy::SignalIterator<'_>,
+    rx: &std::sync::mpsc::Receiver<Event>,
     id: u32,
     config: &Path,
     state: &Path,
     open_settings: &dyn Fn(),
 ) -> Result<Answer, String> {
     let mut clicked = false;
-    for msg in signals {
-        let header = msg.header();
-        let member = header.member().map(|m| m.as_str());
-        match member {
-            Some("ActionInvoked") => {
-                let Ok((nid, action)) = msg.body().deserialize::<(u32, String)>() else {
-                    continue;
-                };
-                if nid != id {
-                    continue;
+    for event in rx {
+        match event {
+            Event::Gone => return Ok(Answer::Unanswered),
+            Event::Action(nid, action) if nid == id => match action.as_str() {
+                DEFAULT_ACTION => {
+                    clicked = true;
+                    open_settings();
                 }
-                match action.as_str() {
-                    DEFAULT_ACTION => {
-                        clicked = true;
-                        open_settings();
-                    }
-                    TAKE_ACTION => {
-                        return match take(config, state) {
-                            Ok(()) => {
-                                crate::ipc::log("Super now opens Sextant");
-                                answered(state);
-                                Ok(Answer::Taken)
-                            }
-                            Err(e) => {
-                                crate::ipc::log(&format!("cannot change the Super key: {e}"));
-                                Ok(Answer::Unanswered)
-                            }
-                        };
-                    }
-                    LATER_ACTION => {
-                        answered(state);
-                        return Ok(Answer::NotNow);
-                    }
-                    _ => {}
+                TAKE_ACTION => {
+                    return match take(config, state) {
+                        Ok(()) => {
+                            crate::ipc::log("Super now opens Sextant");
+                            answered(state);
+                            Ok(Answer::Taken)
+                        }
+                        Err(e) => {
+                            crate::ipc::log(&format!("cannot change the Super key: {e}"));
+                            Ok(Answer::Unanswered)
+                        }
+                    };
                 }
-            }
-            Some("NotificationClosed") => {
-                let Ok((nid, reason)) = msg.body().deserialize::<(u32, u32)>() else {
-                    continue;
-                };
-                if nid != id {
-                    continue;
+                LATER_ACTION => {
+                    answered(state);
+                    return Ok(Answer::NotNow);
                 }
+                _ => {}
+            },
+            Event::Closed(nid, reason) if nid == id => {
                 if reason == CLOSED_BY_USER && !clicked {
                     answered(state);
                     return Ok(Answer::NotNow);
@@ -276,20 +321,26 @@ fn wait_for_answer(
     Ok(Answer::Unanswered)
 }
 
-/// Closes the card once the question is answered in another process or
-/// window: Settings and the "super" action row write the answer, this
-/// notices it. Runs until `stop`.
-fn close_when_answered(
+/// Watches the card while it waits. Closes it once the question is answered
+/// in another process or window (Settings and the "super" action row write
+/// the answer), and only while the daemon that posted it still owns the
+/// service. Reports `Gone` when that owner changes. Runs until `stop`.
+fn watch_card(
     conn: zbus::blocking::Connection,
     id: u32,
+    owner: String,
     config: &Path,
     state: &Path,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stop: Arc<AtomicBool>,
+    tx: std::sync::mpsc::Sender<Event>,
 ) -> std::thread::JoinHandle<()> {
     let (config, state) = (config.to_path_buf(), state.to_path_buf());
     std::thread::spawn(move || {
-        use std::sync::atomic::Ordering::SeqCst;
         while !stop.load(SeqCst) {
+            if name_owner(&conn).ok().as_deref() != Some(owner.as_str()) {
+                let _ = tx.send(Event::Gone);
+                return;
+            }
             if !ask_due(&config, &state) {
                 if let Ok(proxy) = notifications(&conn) {
                     let _: zbus::Result<()> = proxy.call("CloseNotification", &(id,));
@@ -742,6 +793,21 @@ mod tests {
         }
     }
 
+    fn emit(
+        conn: &zbus::blocking::Connection,
+        member: &str,
+        body: impl serde::Serialize + zbus::zvariant::DynamicType,
+    ) {
+        conn.emit_signal(
+            None::<&str>,
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+            member,
+            &body,
+        )
+        .unwrap();
+    }
+
     /// Polls `done` for up to 5 s.
     fn wait_until(what: &str, done: impl Fn() -> bool) {
         for _ in 0..500 {
@@ -816,15 +882,30 @@ mod tests {
         }
 
         fn send(&self, member: &str, body: impl serde::Serialize + zbus::zvariant::DynamicType) {
+            emit(&self.conn, member, body);
+        }
+
+        /// Another daemon takes over the notification service name.
+        fn replace_owner(&self) -> (zbus::blocking::Connection, Arc<Mutex<Vec<u32>>>) {
             self.conn
-                .emit_signal(
-                    None::<&str>,
-                    "/org/freedesktop/Notifications",
-                    "org.freedesktop.Notifications",
-                    member,
-                    &body,
-                )
+                .release_name("org.freedesktop.Notifications")
                 .unwrap();
+            let closed = Arc::new(Mutex::new(Vec::new()));
+            let conn = zbus::blocking::connection::Builder::address(self.address.as_str())
+                .unwrap()
+                .name("org.freedesktop.Notifications")
+                .unwrap()
+                .serve_at(
+                    "/org/freedesktop/Notifications",
+                    Fake {
+                        seen: Arc::new(Mutex::new(Vec::new())),
+                        closed: closed.clone(),
+                    },
+                )
+                .unwrap()
+                .build()
+                .unwrap();
+            (conn, closed)
         }
     }
 
@@ -1006,18 +1087,32 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_given_while_the_card_is_posted_still_closes_it() {
+    fn an_answer_given_before_the_post_posts_no_card_and_uses_no_ask() {
         let (_root, config, state) = temp();
-        // The answer exists before the card does.
         settled(&state);
         let daemon = Daemon::start();
-        let (answer, _) = ask_with(&daemon, &config, &state, |d| {
-            wait_until("the card to be closed", || {
-                *d.closed.lock().unwrap() == [41]
-            });
-            d.send("NotificationClosed", (41u32, 3u32));
-        });
+        let answer = ask_on(&daemon.client(), &config, &state, &|| {});
         assert_eq!(answer, Ok(Answer::Unanswered));
+        assert!(daemon.seen.lock().unwrap().is_empty());
+        assert_eq!(asks_so_far(&state), 0);
+    }
+
+    #[test]
+    fn a_replaced_daemon_ends_the_question_and_is_neither_believed_nor_told_to_close() {
+        let (_root, config, state) = temp();
+        let daemon = Daemon::start();
+        let mut kept = None;
+        let (answer, _) = ask_with(&daemon, &config, &state, |d| {
+            let (new, closed) = d.replace_owner();
+            // The new daemon's id 41 is another app's card.
+            emit(&new, "NotificationClosed", (41u32, 2u32));
+            kept = Some((new, closed));
+        });
+        let (_new, closed) = kept.unwrap();
+        assert_eq!(answer, Ok(Answer::Unanswered));
+        assert!(!asked_file(&state).exists());
+        assert!(daemon.closed.lock().unwrap().is_empty());
+        assert!(closed.lock().unwrap().is_empty());
     }
 
     #[test]

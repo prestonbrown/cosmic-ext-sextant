@@ -71,3 +71,10 @@ The service logs to `$XDG_RUNTIME_DIR/cosmic-ext-sextant.log`, each show with it
       keyring and ask again: "The keyring is locked. Unlock it, then try again." Check sends a
       test question and reports it. Change the address: the line says no key is saved for the
       new address.
+- [ ] **Super key question**: with Super still on COSMIC's launcher, start the service so the
+      card appears. (a) Click the card: Settings opens and Super is unchanged. Close Settings
+      without choosing, restart the service: the card is posted again. (b) Dismiss the card
+      with its X: restarting the service never asks again. (c) Let the card go away
+      unanswered at three service starts: the fourth start posts nothing. In every case the
+      Settings switch and the "super" search row still work, and changing the switch while
+      the card is up closes it.
