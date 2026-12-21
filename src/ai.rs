@@ -3,6 +3,7 @@
 //! the user wrote. Sextant never reads credentials; a tool authenticates itself,
 //! and Ollama runs on this computer.
 
+pub mod api;
 pub mod custom;
 mod group;
 pub mod keyring;
@@ -15,6 +16,8 @@ mod workdir;
 
 #[cfg(test)]
 mod behavior_tests;
+#[cfg(test)]
+mod fake_api;
 #[cfg(test)]
 mod private_bus;
 

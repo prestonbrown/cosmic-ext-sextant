@@ -80,6 +80,55 @@ pub trait Keyring: Send + Sync {
     fn remove(&self, host: &str) -> Result<(), KeyringError>;
 }
 
+/// A keyring held in memory, or one that always fails, for tests of code that
+/// uses keys.
+#[cfg(test)]
+#[derive(Default)]
+pub struct MemoryKeyring {
+    keys: std::sync::Mutex<HashMap<String, Key>>,
+    error: Option<KeyringError>,
+}
+
+#[cfg(test)]
+impl MemoryKeyring {
+    pub fn failing(error: KeyringError) -> MemoryKeyring {
+        MemoryKeyring {
+            keys: Default::default(),
+            error: Some(error),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Keyring for MemoryKeyring {
+    fn get(&self, host: &str) -> Result<Option<Key>, KeyringError> {
+        match &self.error {
+            Some(e) => Err(e.clone()),
+            None => Ok(self.keys.lock().unwrap().get(host).cloned()),
+        }
+    }
+
+    fn set(&self, host: &str, key: &Key) -> Result<(), KeyringError> {
+        match &self.error {
+            Some(e) => Err(e.clone()),
+            None => {
+                self.keys.lock().unwrap().insert(host.into(), key.clone());
+                Ok(())
+            }
+        }
+    }
+
+    fn remove(&self, host: &str) -> Result<(), KeyringError> {
+        match &self.error {
+            Some(e) => Err(e.clone()),
+            None => {
+                self.keys.lock().unwrap().remove(host);
+                Ok(())
+            }
+        }
+    }
+}
+
 /// The user's Secret Service, on the session bus or on `address`.
 pub struct SecretService {
     address: Option<String>,
