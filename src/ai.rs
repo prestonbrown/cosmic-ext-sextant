@@ -5,6 +5,7 @@
 
 pub mod custom;
 mod group;
+pub mod keyring;
 mod lines;
 mod loopback;
 pub mod ollama;
@@ -14,6 +15,8 @@ mod workdir;
 
 #[cfg(test)]
 mod behavior_tests;
+#[cfg(test)]
+mod private_bus;
 
 use std::path::PathBuf;
 
