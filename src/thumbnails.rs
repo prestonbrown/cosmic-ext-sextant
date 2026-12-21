@@ -560,9 +560,17 @@ pub struct Rgba {
     pub px: Vec<u8>,
 }
 
-/// Largest thumbnailer output accepted, checked before the pixel buffer is allocated.
+/// Longest side of a PNG that is decoded.
 const MAX_SIDE: u32 = 16384;
-const MAX_PIXELS: u64 = 64 * 1024 * 1024;
+/// The most pixels a PNG may have and still be decoded: a normal 8K screenshot (33 million)
+/// passes.
+const MAX_PIXELS: u64 = 36_000_000;
+
+/// Whether a PNG of `w`×`h` is small enough to decode. Every PNG decoder checks its header
+/// with this before allocating a pixel buffer.
+pub fn within_cap(w: u32, h: u32) -> bool {
+    w <= MAX_SIDE && h <= MAX_SIDE && u64::from(w) * u64::from(h) <= MAX_PIXELS
+}
 
 fn decode_png(path: &Path) -> Result<Rgba, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
@@ -570,7 +578,7 @@ fn decode_png(path: &Path) -> Result<Rgba, String> {
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = dec.read_info().map_err(|e| e.to_string())?;
     let (w, h) = (reader.info().width, reader.info().height);
-    if w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS {
+    if !within_cap(w, h) {
         return Err(format!("image too large: {w}x{h}"));
     }
     let size = reader.output_buffer_size().ok_or("image too large")?;
@@ -597,14 +605,28 @@ fn decode_png(path: &Path) -> Result<Rgba, String> {
     })
 }
 
+/// The size `w`×`h` takes when scaled down, keeping its shape, to fit `box_w`×`box_h`.
+/// Never larger than 1:1, never zero.
+pub fn size_within(w: u32, h: u32, box_w: u32, box_h: u32) -> (u32, u32) {
+    if w <= box_w && h <= box_h {
+        return (w, h);
+    }
+    let scale = (f64::from(box_w) / f64::from(w)).min(f64::from(box_h) / f64::from(h));
+    let fit = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+    (fit(w), fit(h))
+}
+
 /// Box-filter downscale so the longer side is at most `limit`; smaller images are kept.
 pub fn fit_within(img: Rgba, limit: u32) -> Rgba {
-    if img.w <= limit && img.h <= limit {
+    fit_box(img, limit, limit)
+}
+
+/// Box-filter downscale to fit `box_w`×`box_h`; smaller images are kept.
+pub fn fit_box(img: Rgba, box_w: u32, box_h: u32) -> Rgba {
+    let (nw, nh) = size_within(img.w, img.h, box_w, box_h);
+    if (nw, nh) == (img.w, img.h) {
         return img;
     }
-    let scale = f64::from(limit) / f64::from(img.w.max(img.h));
-    let nw = ((f64::from(img.w) * scale).round() as u32).max(1);
-    let nh = ((f64::from(img.h) * scale).round() as u32).max(1);
     let mut px = Vec::with_capacity((nw * nh * 4) as usize);
     for y in 0..nh {
         let y0 = (u64::from(y) * u64::from(img.h) / u64::from(nh)) as u32;
@@ -821,6 +843,27 @@ mod tests {
     use std::ffi::OsStr;
     use std::sync::mpsc;
     use tempfile::TempDir;
+
+    #[test]
+    fn the_decode_cap_lets_8k_through_and_refuses_more() {
+        assert!(within_cap(7680, 4320));
+        assert!(within_cap(6000, 6000));
+        assert!(!within_cap(6001, 6000));
+        assert!(!within_cap(30_000, 30_000));
+        // One long side is refused even with few pixels; huge pairs do not overflow.
+        assert!(!within_cap(16_385, 1));
+        assert!(!within_cap(u32::MAX, u32::MAX));
+    }
+
+    #[test]
+    fn an_image_shrinks_into_its_box_keeping_its_shape_and_is_never_enlarged() {
+        assert_eq!(size_within(1600, 900, 340, 170), (302, 170));
+        assert_eq!(size_within(706, 196, 340, 170), (340, 94));
+        assert_eq!(size_within(100, 50, 340, 170), (100, 50));
+        assert_eq!(size_within(3840, 2160, 96, 96), (96, 54));
+        // A sliver keeps at least one pixel.
+        assert_eq!(size_within(5000, 2, 100, 100), (100, 1));
+    }
 
     fn cfg_in(root: &Path) -> Config {
         Config {

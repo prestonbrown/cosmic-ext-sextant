@@ -87,6 +87,9 @@ pub enum Message {
     /// conversions) for the row with this key: body lines and facts.
     /// The key and fill generation it was started for travel with it.
     PaneMore(String, u64, crate::pane::Extra),
+    /// A copied image decoded and scaled for its row and the pane, for the row with this key;
+    /// none when the stored image could not be read.
+    Picture(String, u64, Option<Thumb>),
     Done,
     /// A provider finished loading in the background.
     Loaded(Loaded),
@@ -167,6 +170,12 @@ pub struct Sextant {
     thumbs: Option<crate::thumbnails::Thumbnails>,
     /// Thumbnails found since Sextant was shown.
     found_thumbs: view::Thumbs,
+    /// Pane pictures of copied images, so moving over the same entry again decodes nothing.
+    pictures: crate::thumb_image::PictureCache,
+    /// The clipboard rows whose picture or "none" is in `found_thumbs`, newest last.
+    clip_thumb_keys: crate::thumb_image::RecentKeys,
+    /// Clipboard rows whose picture a worker is making.
+    asking_pictures: std::collections::HashSet<String>,
     /// The files asked for and not answered yet, in order.
     asked_thumbs: Vec<String>,
     /// The row selected by a click, until something else selects. The list does
@@ -496,6 +505,9 @@ impl Sextant {
         self.open_with = None;
         self.pending_show = None;
         self.found_thumbs.clear();
+        self.clip_thumb_keys = Default::default();
+        // Entries the store pruned meanwhile.
+        self.pictures.retain(|k| self.clip.has(k));
         self.asked_thumbs.clear();
         if let Some(thumbs) = &self.thumbs {
             thumbs.request([], crate::thumbnails::ThumbSize::Large);
@@ -601,6 +613,9 @@ impl Application for Sextant {
             preview_key,
             thumbs,
             found_thumbs: view::Thumbs::new(),
+            pictures: crate::thumb_image::PictureCache::default(),
+            asking_pictures: std::collections::HashSet::new(),
+            clip_thumb_keys: crate::thumb_image::RecentKeys::default(),
             asked_thumbs: Vec::new(),
             clicked: None,
             wheel: 0.0,
@@ -621,7 +636,8 @@ impl Application for Sextant {
         let task = self.handle(message);
         let fit = self.fit_surface();
         self.ask_thumbnails();
-        Task::batch([task, fit])
+        let pictures = self.ask_pictures();
+        Task::batch([task, fit, pictures])
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -665,6 +681,9 @@ impl Sextant {
             Message::Control(Command::ClearClipboard) => {
                 log("clearing the clipboard history, pinned entries kept");
                 self.clip.clear(true);
+                self.pictures.clear();
+                self.found_thumbs.retain(|k, _| !k.starts_with("clip:"));
+                self.clip_thumb_keys = Default::default();
                 Task::none()
             }
             Message::Settings(config) => {
@@ -699,6 +718,9 @@ impl Sextant {
                 };
                 if matches!(message, Message::ClipDelete) {
                     self.clip.delete(&item.key);
+                    self.pictures.remove(&item.key);
+                    self.found_thumbs.remove(&item.key);
+                    self.clip_thumb_keys.forget(&item.key);
                     self.results.remove(self.selected);
                     self.selected = self.selected.min(self.results.len().saturating_sub(1));
                 } else {
@@ -950,6 +972,15 @@ impl Sextant {
                 }
                 Task::none()
             }
+            Message::Picture(key, epoch, picture) => {
+                self.asking_pictures.remove(&key);
+                // Not kept when the entry was deleted, cleared or pruned while it decoded.
+                if self.clip.has(&key) && self.pictures.accept(key.clone(), epoch, picture.clone())
+                {
+                    self.apply_picture(key, picture);
+                }
+                Task::none()
+            }
             Message::PaneMore(key, generation, extra) => {
                 self.pane.accept(&key, generation, extra);
                 Task::none()
@@ -1013,16 +1044,29 @@ impl Sextant {
             return Task::none();
         };
         let key = item.key.clone();
-        let generation = self.pane.fill(item.clone(), self.engine.preview(item));
+        let preview = self.engine.preview(item);
+        let generation = self.pane.fill(item.clone(), preview);
         if let Some(at) = self.applied_at.filter(|_| self.trace) {
             let ms = at.elapsed().as_secs_f64() * 1000.0;
             log(&format!(
                 "pane filled {ms:.2} ms after the query was applied"
             ));
         }
-        if let Some(Some(t)) = self.found_thumbs.get(&key) {
-            self.pane.accept_thumbnail(&key, t.pane.clone());
+        let known = match self.found_thumbs.get(&key) {
+            Some(t) => Some(t.clone()),
+            None => self.pictures.get(&key),
+        };
+        match known {
+            Some(Some(t)) => {
+                self.pane.accept_thumbnail(&key, t.pane.clone());
+            }
+            // A copied image already found unreadable: no box is reserved for it.
+            Some(None) => {
+                self.pane.accept_picture(&key, generation, None);
+            }
+            None => {}
         }
+        let mut tasks = Vec::new();
         let more: Option<PaneJob> = if crate::providers::paths::is_file_row(item) {
             let path = std::path::PathBuf::from(&item.key);
             Some(Box::new(move || {
@@ -1041,15 +1085,15 @@ impl Sextant {
         } else {
             None
         };
-        let Some(job) = more else {
-            return Task::none();
-        };
-        cosmic::task::future(async move {
-            match tokio::task::spawn_blocking(job).await {
-                Ok(extra) => Message::PaneMore(key, generation, extra),
-                Err(_) => Message::Done,
-            }
-        })
+        if let Some(job) = more {
+            tasks.push(cosmic::task::future(async move {
+                match tokio::task::spawn_blocking(job).await {
+                    Ok(extra) => Message::PaneMore(key, generation, extra),
+                    Err(_) => Message::Done,
+                }
+            }));
+        }
+        Task::batch(tasks)
     }
 
     fn move_selection(&mut self, by: i32) {
@@ -1084,6 +1128,80 @@ impl Sextant {
             crate::thumbnails::ThumbSize::Large,
         );
         self.asked_thumbs = wanted;
+    }
+
+    /// Records a copied image's picture (none: unreadable) for its row and, if the pane shows
+    /// that row, for the pane.
+    fn apply_picture(&mut self, key: String, picture: Option<Thumb>) {
+        if let Some(generation) = self.pane.generation_of(&key) {
+            match &picture {
+                Some(t) => {
+                    self.pane.accept_thumbnail(&key, t.pane.clone());
+                }
+                None => {
+                    self.pane.accept_picture(&key, generation, None);
+                }
+            }
+        }
+        self.note_clip_thumb(key, picture);
+    }
+
+    /// Keeps a clipboard row's picture in `found_thumbs`, dropping the oldest past the cache's
+    /// capacity so it stays as bounded as the cache while the launcher is open.
+    fn note_clip_thumb(&mut self, key: String, picture: Option<Thumb>) {
+        for old in self.clip_thumb_keys.note(&key) {
+            self.found_thumbs.remove(&old);
+        }
+        self.found_thumbs.insert(key, picture);
+    }
+
+    /// Makes the pictures of the copied images in view and in the pane that have none yet: from
+    /// the cache at once, else from one worker decode that serves row and pane.
+    fn ask_pictures(&mut self) -> Task<Message> {
+        if self.surface.is_none() {
+            return Task::none();
+        }
+        let (entries, heights) = self.lines();
+        let height = layout::area_height(layout::list_height(&heights));
+        let drawn = layout::rows_drawn(&entries, self.list_top, height);
+        let mut wanted = Vec::new();
+        for i in std::iter::once(self.selected).chain(drawn) {
+            let Some(item) = self.results.get(i).filter(|i| i.kind == Kind::Clip) else {
+                continue;
+            };
+            if self.found_thumbs.contains_key(&item.key) {
+                continue;
+            }
+            let key = item.key.clone();
+            if let Some(known) = self.pictures.get(&key) {
+                self.apply_picture(key, known);
+                continue;
+            }
+            let Some(path) = self.engine.preview(item).picture_source else {
+                // Text and file entries have no picture; remember that.
+                self.note_clip_thumb(key, None);
+                continue;
+            };
+            if !wanted.iter().any(|(k, _)| *k == key) {
+                wanted.push((key, path));
+            }
+        }
+        let keys: Vec<String> = wanted.iter().map(|(k, _)| k.clone()).collect();
+        let start = pictures_to_start(&keys, &self.asking_pictures, MAX_DECODES);
+        let epoch = self.pictures.epoch();
+        let mut tasks = Vec::new();
+        for (key, path) in wanted.into_iter().filter(|(k, _)| start.contains(k)) {
+            self.asking_pictures.insert(key.clone());
+            tasks.push(cosmic::task::future(async move {
+                let decoded = tokio::task::spawn_blocking(move || {
+                    let (w, h) = crate::layout::pane_picture_size();
+                    crate::thumb_image::picture(&path, w, h)
+                })
+                .await;
+                Message::Picture(key, epoch, decoded.ok().flatten())
+            }));
+        }
+        Task::batch(tasks)
     }
 
     /// The surface's height for what is listed now.
@@ -1469,6 +1587,25 @@ pub fn default_selection(results: &[Item]) -> usize {
         .unwrap_or(0)
 }
 
+/// Pictures decoded at once; a screenshot is tens of milliseconds of work.
+const MAX_DECODES: usize = 2;
+
+/// Which of the `wanted` keys (selected row first, then the rows in view) to start decoding:
+/// those not already running, as many as leave `limit` running. Rows no longer wanted are
+/// simply not started, so holding Down over big screenshots decodes the ones in view.
+fn pictures_to_start(
+    wanted: &[String],
+    running: &std::collections::HashSet<String>,
+    limit: usize,
+) -> Vec<String> {
+    wanted
+        .iter()
+        .filter(|k| !running.contains(*k))
+        .take(limit.saturating_sub(running.len()))
+        .cloned()
+        .collect()
+}
+
 /// The files whose thumbnails to look for: the selected row, then the others in
 /// `drawn`, leaving out rows that aren't files and files already looked up.
 fn wanted_thumbnails(
@@ -1825,6 +1962,28 @@ mod tests {
         assert!(!wants_file_rows("a"));
         assert!(!wants_file_rows(" a "));
         assert!(wants_file_rows("ab"));
+    }
+
+    #[test]
+    fn at_most_two_pictures_decode_at_once_the_selected_row_first_and_none_twice() {
+        use std::collections::HashSet;
+        let keys = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let none = HashSet::new();
+        // Selected clip:5, then the rows in view.
+        let wanted = keys(&["clip:5", "clip:4", "clip:3", "clip:2"]);
+        assert_eq!(
+            pictures_to_start(&wanted, &none, 2),
+            keys(&["clip:5", "clip:4"])
+        );
+        // One running (the old selection): the new selected row takes the free slot.
+        let running: HashSet<String> = keys(&["clip:9"]).into_iter().collect();
+        assert_eq!(pictures_to_start(&wanted, &running, 2), keys(&["clip:5"]));
+        // The selected row is already running: the other slot goes to the next.
+        let running: HashSet<String> = keys(&["clip:5"]).into_iter().collect();
+        assert_eq!(pictures_to_start(&wanted, &running, 2), keys(&["clip:4"]));
+        // Full: nothing starts.
+        let running: HashSet<String> = keys(&["clip:5", "clip:9"]).into_iter().collect();
+        assert!(pictures_to_start(&wanted, &running, 2).is_empty());
     }
 
     #[test]

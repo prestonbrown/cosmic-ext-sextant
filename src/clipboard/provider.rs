@@ -13,6 +13,7 @@ use super::kit::watch::{self, Cmd, Handle, Shared};
 use crate::fuzzy::Fuzzy;
 use crate::ipc::log;
 use crate::providers::{Item, Kind, Outcome, Preview, Provider, ProviderId};
+use crate::thumbnails::within_cap;
 
 /// Rows returned for a query.
 const MAX_ROWS: usize = 50;
@@ -25,6 +26,8 @@ const TOP_SCORE: u32 = 10_000;
 const IMAGE_WORDS: &str = "image png screenshot picture";
 
 pub struct Clipboard {
+    /// The store's folder, where an image entry's PNG lives.
+    dir: PathBuf,
     handle: Option<Handle>,
     shared: Option<Arc<Mutex<Shared>>>,
     /// Newest first.
@@ -41,8 +44,9 @@ impl Clipboard {
     }
 
     pub fn start_in(dir: PathBuf) -> Clipboard {
-        match watch::spawn(dir) {
+        match watch::spawn(dir.clone()) {
             Ok(h) => Clipboard {
+                dir,
                 shared: Some(h.shared.clone()),
                 handle: Some(h),
                 snapshot: Vec::new(),
@@ -58,6 +62,7 @@ impl Clipboard {
 
     fn with_entries(newest_first: Vec<Entry>) -> Clipboard {
         Clipboard {
+            dir: PathBuf::new(),
             handle: None,
             shared: None,
             snapshot: newest_first,
@@ -100,6 +105,16 @@ impl Controls {
         if let (Some(h), Some(id)) = (&self.handle, id_of(key)) {
             h.send(Cmd::Pin(id, pinned));
         }
+    }
+
+    /// Whether the history still holds the entry `key`; true when it cannot tell.
+    pub fn has(&self, key: &str) -> bool {
+        let (Some(h), Some(id)) = (&self.handle, id_of(key)) else {
+            return true;
+        };
+        h.shared
+            .lock()
+            .map_or(true, |s| s.entries.iter().any(|e| e.id == id))
     }
 
     pub fn delete(&self, key: &str) {
@@ -188,7 +203,7 @@ impl Provider for Clipboard {
     }
 
     /// The entry's stored text: its first line as the title, the next ones
-    /// as the body. Images keep the row's title and show no text.
+    /// as the body. Images keep the row's title, show no text and name their PNG.
     fn preview(&self, item: &Item) -> Preview {
         let Some(e) = id_of(&item.key).and_then(|id| self.snapshot.iter().find(|e| e.id == id))
         else {
@@ -208,6 +223,10 @@ impl Provider for Clipboard {
             description: item.subtitle.clone(),
             body: lines,
             facts: vec![("Type".to_string(), media_type(&e.mime).to_string())],
+            // An image over the decode cap gets no picture, so no box is reserved for it.
+            picture_source: (e.content == Content::Image
+                && e.image_size().is_none_or(|(w, h)| within_cap(w, h)))
+            .then(|| self.dir.join(store::blob_name(e.id))),
             ..Preview::default()
         }
     }
@@ -422,7 +441,10 @@ mod tests {
             ],
         );
         let rows = c.items("", T0 + 2);
+        c.dir = PathBuf::from("/store");
         let image = c.preview(&rows[0]);
+        // The image has no text, and names the stored PNG the pane decodes.
+        assert_eq!(image.picture_source, Some(PathBuf::from("/store/2.blob")));
         assert!(image.body.is_empty());
         assert_eq!(image.title, None);
         assert_eq!(image.facts[0].1, "image/png");
@@ -432,6 +454,33 @@ mod tests {
         assert_ne!(rows[1].title, "first line");
         assert_eq!(text.title.as_deref(), Some("first line"));
         assert_eq!(text.body, ["  second", "third"]);
+        assert_eq!(text.picture_source, None);
+    }
+
+    #[test]
+    fn an_image_over_the_decode_cap_gets_no_picture_box() {
+        // Only the header is read at copy time: 30000x30000 and 6000x6000 RGBA claims.
+        fn header(w: u32, h: u32) -> Vec<u8> {
+            let mut d = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            d.extend_from_slice(&w.to_be_bytes());
+            d.extend_from_slice(&h.to_be_bytes());
+            d.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+            d
+        }
+        let (huge, ok) = (header(30_000, 30_000), header(6000, 6000));
+        let mut c = clipboard(
+            "cap",
+            &[
+                (Content::Image, "image/png", &huge, T0),
+                (Content::Image, "image/png", &ok, T0 + 1),
+            ],
+        );
+        c.dir = PathBuf::from("/store");
+        let rows = c.items("", T0 + 2);
+        assert_eq!(rows[0].title, "Image 6000×6000");
+        assert!(c.preview(&rows[0]).picture_source.is_some());
+        assert_eq!(rows[1].title, "Image 30000×30000");
+        assert_eq!(c.preview(&rows[1]).picture_source, None);
     }
 
     #[test]

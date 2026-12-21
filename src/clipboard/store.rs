@@ -312,7 +312,7 @@ impl Store {
         let (lines, chars, preview) = match content {
             Content::Image => {
                 let preview = match mime::png_size(data) {
-                    Some((w, h)) => format!("Image {w}×{h}"),
+                    Some((w, h)) => image_label(w, h),
                     None => "Image".to_string(),
                 };
                 (0, 0, preview)
@@ -481,7 +481,20 @@ impl Store {
     }
 }
 
-fn blob_name(id: u64) -> String {
+/// The preview text of an image `w`×`h`.
+fn image_label(w: u32, h: u32) -> String {
+    format!("Image {w}×{h}")
+}
+
+impl Entry {
+    /// The pixel size an image entry was copied at, when its header gave one.
+    pub fn image_size(&self) -> Option<(u32, u32)> {
+        let (w, h) = self.preview.strip_prefix("Image ")?.split_once('×')?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    }
+}
+
+pub fn blob_name(id: u64) -> String {
     format!("{id}.blob")
 }
 

@@ -883,6 +883,25 @@ fn item_pane<'a>(
             .push(picture)
             .push(widget::Space::new().height(layout::PANE_ICON_GAP));
     }
+    if item.kind == Kind::Clip && (preview.picture_source.is_some() || preview.thumbnail.is_some())
+    {
+        // The box is reserved while the picture is still being made, so it arriving moves nothing.
+        let content: Element<'a, Message> = match &preview.thumbnail {
+            Some(h) => widget::image(h.clone())
+                .content_fit(cosmic::iced::ContentFit::None)
+                .into(),
+            None => widget::Space::new().into(),
+        };
+        let (box_w, box_h) = layout::pane_picture_size();
+        column = column
+            .push(
+                widget::container(content)
+                    .width(Length::Fixed(box_w as f32))
+                    .height(Length::Fixed(box_h as f32))
+                    .align_y(cosmic::iced::alignment::Vertical::Center),
+            )
+            .push(widget::Space::new().height(layout::PANE_ICON_GAP));
+    }
     column = column.push(one_line(
         widget::text(title)
             .size(layout::PANE_TITLE_SIZE)
