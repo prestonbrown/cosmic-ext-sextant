@@ -560,9 +560,17 @@ pub struct Rgba {
     pub px: Vec<u8>,
 }
 
-/// Largest thumbnailer output accepted, checked before the pixel buffer is allocated.
+/// Longest side of a PNG that is decoded.
 const MAX_SIDE: u32 = 16384;
-const MAX_PIXELS: u64 = 64 * 1024 * 1024;
+/// The most pixels a PNG may have and still be decoded: a normal 8K screenshot (33 million)
+/// passes.
+const MAX_PIXELS: u64 = 36_000_000;
+
+/// Whether a PNG of `w`×`h` is small enough to decode. Every PNG decoder checks its header
+/// with this before allocating a pixel buffer.
+pub fn within_cap(w: u32, h: u32) -> bool {
+    w <= MAX_SIDE && h <= MAX_SIDE && u64::from(w) * u64::from(h) <= MAX_PIXELS
+}
 
 fn decode_png(path: &Path) -> Result<Rgba, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
@@ -570,7 +578,7 @@ fn decode_png(path: &Path) -> Result<Rgba, String> {
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = dec.read_info().map_err(|e| e.to_string())?;
     let (w, h) = (reader.info().width, reader.info().height);
-    if w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS {
+    if !within_cap(w, h) {
         return Err(format!("image too large: {w}x{h}"));
     }
     let size = reader.output_buffer_size().ok_or("image too large")?;
@@ -835,6 +843,17 @@ mod tests {
     use std::ffi::OsStr;
     use std::sync::mpsc;
     use tempfile::TempDir;
+
+    #[test]
+    fn the_decode_cap_lets_8k_through_and_refuses_more() {
+        assert!(within_cap(7680, 4320));
+        assert!(within_cap(6000, 6000));
+        assert!(!within_cap(6001, 6000));
+        assert!(!within_cap(30_000, 30_000));
+        // One long side is refused even with few pixels; huge pairs do not overflow.
+        assert!(!within_cap(16_385, 1));
+        assert!(!within_cap(u32::MAX, u32::MAX));
+    }
 
     #[test]
     fn an_image_shrinks_into_its_box_keeping_its_shape_and_is_never_enlarged() {

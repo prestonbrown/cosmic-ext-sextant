@@ -13,6 +13,7 @@ use super::kit::watch::{self, Cmd, Handle, Shared};
 use crate::fuzzy::Fuzzy;
 use crate::ipc::log;
 use crate::providers::{Item, Kind, Outcome, Preview, Provider, ProviderId};
+use crate::thumbnails::within_cap;
 
 /// Rows returned for a query.
 const MAX_ROWS: usize = 50;
@@ -104,6 +105,16 @@ impl Controls {
         if let (Some(h), Some(id)) = (&self.handle, id_of(key)) {
             h.send(Cmd::Pin(id, pinned));
         }
+    }
+
+    /// Whether the history still holds the entry `key`; true when it cannot tell.
+    pub fn has(&self, key: &str) -> bool {
+        let (Some(h), Some(id)) = (&self.handle, id_of(key)) else {
+            return true;
+        };
+        h.shared
+            .lock()
+            .map_or(true, |s| s.entries.iter().any(|e| e.id == id))
     }
 
     pub fn delete(&self, key: &str) {
@@ -212,8 +223,10 @@ impl Provider for Clipboard {
             description: item.subtitle.clone(),
             body: lines,
             facts: vec![("Type".to_string(), media_type(&e.mime).to_string())],
-            picture_source: (e.content == Content::Image)
-                .then(|| self.dir.join(store::blob_name(e.id))),
+            // An image over the decode cap gets no picture, so no box is reserved for it.
+            picture_source: (e.content == Content::Image
+                && e.image_size().is_none_or(|(w, h)| within_cap(w, h)))
+            .then(|| self.dir.join(store::blob_name(e.id))),
             ..Preview::default()
         }
     }
@@ -442,6 +455,32 @@ mod tests {
         assert_eq!(text.title.as_deref(), Some("first line"));
         assert_eq!(text.body, ["  second", "third"]);
         assert_eq!(text.picture_source, None);
+    }
+
+    #[test]
+    fn an_image_over_the_decode_cap_gets_no_picture_box() {
+        // Only the header is read at copy time: 30000x30000 and 6000x6000 RGBA claims.
+        fn header(w: u32, h: u32) -> Vec<u8> {
+            let mut d = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            d.extend_from_slice(&w.to_be_bytes());
+            d.extend_from_slice(&h.to_be_bytes());
+            d.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+            d
+        }
+        let (huge, ok) = (header(30_000, 30_000), header(6000, 6000));
+        let mut c = clipboard(
+            "cap",
+            &[
+                (Content::Image, "image/png", &huge, T0),
+                (Content::Image, "image/png", &ok, T0 + 1),
+            ],
+        );
+        c.dir = PathBuf::from("/store");
+        let rows = c.items("", T0 + 2);
+        assert_eq!(rows[0].title, "Image 6000×6000");
+        assert!(c.preview(&rows[0]).picture_source.is_some());
+        assert_eq!(rows[1].title, "Image 30000×30000");
+        assert_eq!(c.preview(&rows[1]).picture_source, None);
     }
 
     #[test]

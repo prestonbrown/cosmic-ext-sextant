@@ -89,7 +89,7 @@ pub enum Message {
     PaneMore(String, u64, crate::pane::Extra),
     /// A copied image decoded and scaled for its row and the pane, for the row with this key;
     /// none when the stored image could not be read.
-    Picture(String, Option<Thumb>),
+    Picture(String, u64, Option<Thumb>),
     Done,
     /// A provider finished loading in the background.
     Loaded(Loaded),
@@ -172,6 +172,8 @@ pub struct Sextant {
     found_thumbs: view::Thumbs,
     /// Pane pictures of copied images, so moving over the same entry again decodes nothing.
     pictures: crate::thumb_image::PictureCache,
+    /// The clipboard rows whose picture or "none" is in `found_thumbs`, newest last.
+    clip_thumb_keys: crate::thumb_image::RecentKeys,
     /// Clipboard rows whose picture a worker is making.
     asking_pictures: std::collections::HashSet<String>,
     /// The files asked for and not answered yet, in order.
@@ -503,6 +505,9 @@ impl Sextant {
         self.open_with = None;
         self.pending_show = None;
         self.found_thumbs.clear();
+        self.clip_thumb_keys = Default::default();
+        // Entries the store pruned meanwhile.
+        self.pictures.retain(|k| self.clip.has(k));
         self.asked_thumbs.clear();
         if let Some(thumbs) = &self.thumbs {
             thumbs.request([], crate::thumbnails::ThumbSize::Large);
@@ -610,6 +615,7 @@ impl Application for Sextant {
             found_thumbs: view::Thumbs::new(),
             pictures: crate::thumb_image::PictureCache::default(),
             asking_pictures: std::collections::HashSet::new(),
+            clip_thumb_keys: crate::thumb_image::RecentKeys::default(),
             asked_thumbs: Vec::new(),
             clicked: None,
             wheel: 0.0,
@@ -675,6 +681,9 @@ impl Sextant {
             Message::Control(Command::ClearClipboard) => {
                 log("clearing the clipboard history, pinned entries kept");
                 self.clip.clear(true);
+                self.pictures.clear();
+                self.found_thumbs.retain(|k, _| !k.starts_with("clip:"));
+                self.clip_thumb_keys = Default::default();
                 Task::none()
             }
             Message::Settings(config) => {
@@ -711,6 +720,7 @@ impl Sextant {
                     self.clip.delete(&item.key);
                     self.pictures.remove(&item.key);
                     self.found_thumbs.remove(&item.key);
+                    self.clip_thumb_keys.forget(&item.key);
                     self.results.remove(self.selected);
                     self.selected = self.selected.min(self.results.len().saturating_sub(1));
                 } else {
@@ -962,10 +972,13 @@ impl Sextant {
                 }
                 Task::none()
             }
-            Message::Picture(key, picture) => {
+            Message::Picture(key, epoch, picture) => {
                 self.asking_pictures.remove(&key);
-                self.pictures.insert(key.clone(), picture.clone());
-                self.apply_picture(key, picture);
+                // Not kept when the entry was deleted, cleared or pruned while it decoded.
+                if self.clip.has(&key) && self.pictures.accept(key.clone(), epoch, picture.clone())
+                {
+                    self.apply_picture(key, picture);
+                }
                 Task::none()
             }
             Message::PaneMore(key, generation, extra) => {
@@ -1130,6 +1143,15 @@ impl Sextant {
                 }
             }
         }
+        self.note_clip_thumb(key, picture);
+    }
+
+    /// Keeps a clipboard row's picture in `found_thumbs`, dropping the oldest past the cache's
+    /// capacity so it stays as bounded as the cache while the launcher is open.
+    fn note_clip_thumb(&mut self, key: String, picture: Option<Thumb>) {
+        for old in self.clip_thumb_keys.note(&key) {
+            self.found_thumbs.remove(&old);
+        }
         self.found_thumbs.insert(key, picture);
     }
 
@@ -1157,7 +1179,7 @@ impl Sextant {
             }
             let Some(path) = self.engine.preview(item).picture_source else {
                 // Text and file entries have no picture; remember that.
-                self.found_thumbs.insert(key, None);
+                self.note_clip_thumb(key, None);
                 continue;
             };
             if !wanted.iter().any(|(k, _)| *k == key) {
@@ -1166,6 +1188,7 @@ impl Sextant {
         }
         let keys: Vec<String> = wanted.iter().map(|(k, _)| k.clone()).collect();
         let start = pictures_to_start(&keys, &self.asking_pictures, MAX_DECODES);
+        let epoch = self.pictures.epoch();
         let mut tasks = Vec::new();
         for (key, path) in wanted.into_iter().filter(|(k, _)| start.contains(k)) {
             self.asking_pictures.insert(key.clone());
@@ -1175,7 +1198,7 @@ impl Sextant {
                     crate::thumb_image::picture(&path, w, h)
                 })
                 .await;
-                Message::Picture(key, decoded.ok().flatten())
+                Message::Picture(key, epoch, decoded.ok().flatten())
             }));
         }
         Task::batch(tasks)
