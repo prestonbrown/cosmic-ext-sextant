@@ -100,7 +100,8 @@ impl Calculator {
 mod tests {
     use super::*;
 
-    const BUDGET: Duration = Duration::from_millis(200);
+    /// Generous, so a loaded machine cannot fail a correctness test.
+    const BUDGET: Duration = Duration::from_secs(5);
 
     #[test]
     fn a_length_reads_in_other_lengths_but_not_the_answer_or_the_input() {
@@ -113,7 +114,10 @@ mod tests {
     fn a_temperature_gives_the_third_scale() {
         let mut c = Calculator::new();
         let query = "100 fahrenheit to celsius";
-        let answer = c.evaluate(query).unwrap().value;
+        let Eval::Answer(answer) = c.evaluate_within(query, BUDGET) else {
+            panic!("{query:?} gave no answer");
+        };
+        let answer = answer.value;
         assert_eq!(answer, "37.7778 celsius");
         assert_eq!(c.related(query, &answer, 3, BUDGET), ["310.928 kelvin"]);
     }
@@ -144,7 +148,10 @@ mod tests {
             &[("USD", 1.10), ("GBP", 0.85), ("JPY", 160.0)],
         ));
         let query = "110 usd in eur";
-        let answer = c.evaluate(query).unwrap().value;
+        let Eval::Answer(answer) = c.evaluate_within(query, BUDGET) else {
+            panic!("{query:?} gave no answer");
+        };
+        let answer = answer.value;
         assert_eq!(answer, "100 EUR");
         // 110 USD = 100 EUR = 85 GBP = 16000 JPY; the typed USD and the answer are left out.
         assert_eq!(
