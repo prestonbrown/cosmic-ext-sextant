@@ -89,11 +89,11 @@ impl Windows {
     /// Copies the tracker's list if it changed. A lock held by the tracker at
     /// this instant means one keystroke searches the previous list.
     fn refresh(&mut self) {
-        if let Ok(shared) = self.shared.try_lock() {
-            if shared.version != self.version {
-                self.snapshot = shared.windows.clone();
-                self.version = shared.version;
-            }
+        if let Ok(shared) = self.shared.try_lock()
+            && shared.version != self.version
+        {
+            self.snapshot = shared.windows.clone();
+            self.version = shared.version;
         }
     }
 }

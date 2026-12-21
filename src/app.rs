@@ -67,6 +67,8 @@ pub enum Message {
     /// Rows that arrived late for search number `.0` (files, a slow answer);
     /// None when a newer search superseded it.
     LateResults(u64, Option<Vec<Item>>),
+    /// The file provider's answer, possibly empty, which replaces its earlier rows.
+    LateFiles(u64, Option<Vec<Item>>),
     /// Ctrl-D on a clipboard row: forget it. (The field consumes Delete and
     /// types Alt+letters, so neither can carry these.)
     ClipDelete,
@@ -218,14 +220,20 @@ impl Sextant {
         ) {
             self.results = vec![crate::providers::actions::super_offer()];
         }
+        // Last time's recent files now, this time's when the worker has read the list.
+        let saved = if self.engine.enabled(ProviderId::Files) {
+            self.files.recent()
+        } else {
+            Vec::new()
+        };
+        self.file_search += 1;
+        let recent = self.file_rows(self.file_search);
         let stuck = self.accounts.stuck();
-        if !stuck.is_empty()
+        let sign_in = (!stuck.is_empty()
             && (self.engine.enabled(ProviderId::Contacts)
-                || self.engine.enabled(ProviderId::Calendar))
-        {
-            self.results.insert(0, crate::accounts::sign_in_row(&stuck));
-        }
-        self.results = layout::group(std::mem::take(&mut self.results));
+                || self.engine.enabled(ProviderId::Calendar)))
+        .then(|| crate::accounts::sign_in_row(&stuck));
+        self.results = first_rows(std::mem::take(&mut self.results), saved, sign_in);
         self.list_top = 0;
         self.clicked = None;
         self.pane.reset();
@@ -251,7 +259,13 @@ impl Sextant {
         } else {
             Task::none()
         };
-        Task::batch([surface, reload_apps, self.reload_preview_key(), probe])
+        Task::batch([
+            surface,
+            reload_apps,
+            self.reload_preview_key(),
+            probe,
+            recent.unwrap_or_else(Task::none),
+        ])
     }
 
     /// Runs the current query: instant rows now, file rows when the worker answers.
@@ -297,18 +311,43 @@ impl Sextant {
         Task::batch(answer.into_iter().chain(files))
     }
 
+    /// Merges rows that arrived late from `from`; while choosing an app they
+    /// belong to the search behind the list.
+    fn merge_late_rows(&mut self, from: ProviderId, items: Vec<Item>) {
+        let (results, selected, moved) = match &mut self.open_with {
+            Some(choosing) => {
+                let back = &mut choosing.back;
+                (&mut back.results, &mut back.selected, back.moved)
+            }
+            None => (&mut self.results, &mut self.selected, self.moved),
+        };
+        merge_late(
+            &self.engine,
+            results,
+            selected,
+            moved,
+            from,
+            items,
+            now_secs(),
+        );
+    }
+
     fn file_rows(&mut self, n: u64) -> Option<Task<Message>> {
         let (_, text) = crate::engine::scope(&self.query, self.mode);
-        // One letter matches most of home: wait for a second.
-        if text.trim().chars().count() < 2
+        if !wants_file_rows(text)
             || !self.engine.enabled(ProviderId::Files)
             || !crate::engine::searches(&self.query, self.mode, ProviderId::Files)
         {
             return None;
         }
+        let text_empty = text.trim().is_empty();
         let rx = self.files.search(text);
         Some(cosmic::task::future(async move {
-            Message::LateResults(n, rx.await.ok())
+            if text_empty {
+                Message::LateFiles(n, rx.await.ok())
+            } else {
+                Message::LateResults(n, rx.await.ok())
+            }
         }))
     }
 
@@ -827,21 +866,20 @@ impl Sextant {
                 let act = run(outcome);
                 Task::batch([act, self.hide()])
             }
-            Message::LateResults(n, Some(items))
+            Message::LateFiles(n, Some(items))
                 if n == self.file_search && self.surface.is_some() =>
             {
-                // While choosing an app they belong to the search behind the list.
-                let (results, selected, moved) = match &mut self.open_with {
-                    Some(choosing) => {
-                        let back = &mut choosing.back;
-                        (&mut back.results, &mut back.selected, back.moved)
-                    }
-                    None => (&mut self.results, &mut self.selected, self.moved),
-                };
-                merge_late(&self.engine, results, selected, moved, items, now_secs());
+                self.merge_late_rows(ProviderId::Files, items);
                 Task::none()
             }
-            Message::LateResults(..) => Task::none(),
+            Message::LateResults(n, Some(items))
+                if n == self.file_search && self.surface.is_some() && !items.is_empty() =>
+            {
+                let from = items[0].provider;
+                self.merge_late_rows(from, items);
+                Task::none()
+            }
+            Message::LateFiles(..) | Message::LateResults(..) => Task::none(),
             Message::PreviewKey(key, took) => {
                 if self.trace {
                     log(&format!("preview key read in {} µs", took.as_micros()));
@@ -1448,25 +1486,48 @@ fn wanted_thumbnails(
 }
 
 /// Adds late rows to `results` and keeps `selected` on the row it should be on.
+/// Merges late rows from `from` into `results`. A row the user has not moved
+/// off keeps the selection when the batch replaces it and still lists it, so a
+/// refreshed list never changes what Enter would open.
 fn merge_late(
     engine: &Engine,
     results: &mut Vec<Item>,
     selected: &mut usize,
     moved: bool,
+    from: ProviderId,
     items: Vec<Item>,
     now: u64,
 ) {
     let key = results.get(*selected).map(|i| i.key.clone());
-    engine.merge(results, items, now);
+    let on_replaced = results.get(*selected).is_some_and(|i| i.provider == from);
+    engine.merge_from(results, from, items, now);
     // The target row is chosen from the ranking, then found again among the
     // grouped rows.
+    let kept = key
+        .as_deref()
+        .filter(|_| on_replaced)
+        .and_then(|k| results.iter().position(|i| i.key == k));
     let target = results
-        .get(selection_after_late_rows(results, key.as_deref(), moved))
+        .get(kept.unwrap_or_else(|| selection_after_late_rows(results, key.as_deref(), moved)))
         .map(|i| i.key.clone());
     *results = layout::group(std::mem::take(results));
     *selected = target
         .and_then(|k| results.iter().position(|i| i.key == k))
         .unwrap_or(0);
+}
+
+/// The rows a fresh show starts with: the sign-in row, then whatever hint is
+/// due, then the saved recent files, grouped.
+fn first_rows(offer: Vec<Item>, saved: Vec<Item>, sign_in: Option<Item>) -> Vec<Item> {
+    let mut rows: Vec<Item> = sign_in.into_iter().chain(offer).collect();
+    rows.extend(saved);
+    layout::group(rows)
+}
+
+/// Whether the file provider is asked for `text`: one letter matches most of
+/// home, so it waits for a second; nothing typed lists the recent files.
+fn wants_file_rows(text: &str) -> bool {
+    text.trim().chars().count() != 1
 }
 
 /// Where the selection goes when late rows are merged in. Until the user
@@ -1662,6 +1723,7 @@ mod tests {
             &mut results,
             &mut selected,
             true,
+            ProviderId::Files,
             vec![late.clone()],
             0,
         );
@@ -1673,8 +1735,96 @@ mod tests {
 
         let mut results = vec![path, web];
         let mut selected = 1;
-        merge_late(&engine, &mut results, &mut selected, false, vec![late], 0);
+        merge_late(
+            &engine,
+            &mut results,
+            &mut selected,
+            false,
+            ProviderId::Files,
+            vec![late],
+            0,
+        );
         assert_eq!(selected, 0);
+    }
+
+    fn files_row(key: &str) -> Item {
+        Item {
+            key: key.to_string(),
+            provider: ProviderId::Files,
+            ..row(Kind::File)
+        }
+    }
+
+    #[test]
+    fn an_empty_fresh_list_removes_the_saved_rows() {
+        let engine = Engine::new(Vec::new(), crate::frecency::Frecency::default());
+        let mut results = vec![files_row("/gone1"), files_row("/gone2")];
+        let mut selected = 0;
+        let from = ProviderId::Files;
+        merge_late(&engine, &mut results, &mut selected, false, from, vec![], 0);
+        assert!(results.is_empty());
+    }
+
+    #[test]
+    fn a_fresh_list_keeps_the_selection_on_the_same_file() {
+        let engine = Engine::new(Vec::new(), crate::frecency::Frecency::default());
+        let scored = |key: &str, score| Item {
+            score,
+            ..files_row(key)
+        };
+        let from = ProviderId::Files;
+        // Saved: a above b, a selected. Fresh: b is now newer than a.
+        let mut results = vec![scored("/a", 2000), scored("/b", 1000)];
+        let mut selected = 0;
+        let fresh = vec![scored("/b", 2000), scored("/a", 1000)];
+        merge_late(&engine, &mut results, &mut selected, false, from, fresh, 0);
+        assert_eq!(results[0].key, "/b");
+        assert_eq!(results[selected].key, "/a");
+        // The selected file left the list: the selection falls back to the top.
+        let mut results = vec![scored("/a", 2000), scored("/b", 1000)];
+        let mut selected = 1;
+        merge_late(
+            &engine,
+            &mut results,
+            &mut selected,
+            false,
+            from,
+            vec![scored("/c", 5)],
+            0,
+        );
+        assert_eq!(results[selected].key, "/c");
+    }
+
+    #[test]
+    fn a_show_draws_the_saved_recent_files_with_the_other_first_rows() {
+        let keys = |rows: &[Item]| rows.iter().map(|i| i.key.clone()).collect::<Vec<_>>();
+        let hint = Item {
+            key: "hint".into(),
+            provider: ProviderId::Actions,
+            ..row(Kind::Action)
+        };
+        let sign_in = Item {
+            key: "sign-in".into(),
+            provider: ProviderId::Contacts,
+            ..row(Kind::Contact)
+        };
+        let saved = vec![files_row("/a"), files_row("/b")];
+        assert_eq!(keys(&first_rows(vec![], saved.clone(), None)), ["/a", "/b"]);
+        assert_eq!(
+            keys(&first_rows(vec![hint.clone()], vec![], None)),
+            ["hint"]
+        );
+        let all = first_rows(vec![hint], saved, Some(sign_in));
+        assert_eq!(keys(&all), ["sign-in", "hint", "/a", "/b"]);
+    }
+
+    #[test]
+    fn the_file_provider_is_asked_for_nothing_typed_and_for_two_letters_but_not_one() {
+        assert!(wants_file_rows(""));
+        assert!(wants_file_rows("  "));
+        assert!(!wants_file_rows("a"));
+        assert!(!wants_file_rows(" a "));
+        assert!(wants_file_rows("ab"));
     }
 
     #[test]

@@ -207,7 +207,7 @@ impl Calculator {
         let value = tidy_result(&text);
         let detail = rates_used
             .load(Ordering::Relaxed)
-            .then(|| self.rates.as_ref())
+            .then_some(self.rates.as_ref())
             .flatten()
             .map(|r| format!("ECB rates from {}", r.date()));
         Eval::Answer(Answer { value, detail })

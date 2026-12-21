@@ -7,10 +7,11 @@
 //! the instant ones and go below them, so the top of the list never jumps.
 
 pub mod index;
+pub mod recent;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use cosmic::widget::icon;
@@ -40,6 +41,12 @@ struct Request {
 pub struct Files {
     requests: Sender<Request>,
     kick: Sender<()>,
+    /// Empty-query requests, answered on their own thread: reading the list
+    /// stats files, which must never hold up a typed search.
+    recent_requests: Sender<oneshot::Sender<Vec<Item>>>,
+    /// The recent-file rows from the last time the worker read the list, so a
+    /// show has rows to draw before the worker answers.
+    recent: Arc<Mutex<Vec<Item>>>,
 }
 
 /// The kind of result a file is, for its icon and its `kind:` filter.
@@ -104,6 +111,11 @@ fn home() -> PathBuf {
 impl Files {
     /// Starts the scanner and the search worker for `root`.
     pub fn start(root: PathBuf) -> Files {
+        Files::start_with(root, Box::new(read_recent))
+    }
+
+    /// [`Files::start`] with `read_recent` producing the empty-query rows.
+    fn start_with(root: PathBuf, read_recent: Box<dyn Fn() -> Vec<Item> + Send>) -> Files {
         let shared: Shared = Arc::new(RwLock::new(None));
         let (kick, kicks) = channel();
         let (requests, incoming) = channel();
@@ -119,18 +131,42 @@ impl Files {
             .name("sextant-files-search".into())
             .spawn(move || search_loop(root, shared, incoming))
             .expect("spawn the file search");
-        Files { requests, kick }
+        let recent = Arc::new(Mutex::new(Vec::new()));
+        let (recent_requests, recent_incoming) = channel();
+        {
+            let recent = recent.clone();
+            std::thread::Builder::new()
+                .name("sextant-files-recent".into())
+                .spawn(move || recent_loop(read_recent, recent, recent_incoming))
+                .expect("spawn the recent files reader");
+        }
+        Files {
+            requests,
+            kick,
+            recent_requests,
+            recent,
+        }
     }
 
     /// Searches on the worker. A newer search supersedes one still queued, whose
-    /// receiver then resolves to an error.
+    /// receiver then resolves to an error. An empty query lists the recently
+    /// used files instead.
     pub fn search(&self, query: &str) -> oneshot::Receiver<Vec<Item>> {
         let (reply, rx) = oneshot::channel();
+        if query.trim().is_empty() {
+            let _ = self.recent_requests.send(reply);
+            return rx;
+        }
         let _ = self.requests.send(Request {
             query: query.to_string(),
             reply,
         });
         rx
+    }
+
+    /// The recent-file rows as the worker last read them; empty until it has.
+    pub fn recent(&self) -> Vec<Item> {
+        self.recent.lock().unwrap().clone()
     }
 
     /// The launcher opened: rescan if the index is stale.
@@ -197,6 +233,65 @@ fn search_loop(root: PathBuf, shared: Shared, incoming: Receiver<Request>) {
             .reply
             .send(hits.into_iter().map(|h| item(h, &home)).collect());
     }
+}
+
+/// Reads the list once at start, then again for each request; the newest
+/// request is answered and older ones dropped. `saved` keeps the last read.
+fn recent_loop(
+    read: Box<dyn Fn() -> Vec<Item> + Send>,
+    saved: Arc<Mutex<Vec<Item>>>,
+    incoming: Receiver<oneshot::Sender<Vec<Item>>>,
+) {
+    *saved.lock().unwrap() = read();
+    while let Ok(mut reply) = incoming.recv() {
+        while let Ok(newer) = incoming.try_recv() {
+            reply = newer;
+        }
+        let rows = read();
+        *saved.lock().unwrap() = rows.clone();
+        let _ = reply.send(rows);
+    }
+}
+
+/// The recent-file rows from the user's own list.
+fn read_recent() -> Vec<Item> {
+    let Some(list) = recent::list_path() else {
+        return Vec::new();
+    };
+    let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    recent_items(&list, &home(), &recent::remote_mounts(&mountinfo))
+}
+
+/// The rows for an empty query: recently used files, newest first, as
+/// file rows whose score falls with age by more than frecency can add, so
+/// their order is the list's order.
+/// Files under `remote` mounts are listed without a stat.
+fn recent_items(list: &Path, home: &Path, remote: &[PathBuf]) -> Vec<Item> {
+    let entries = recent::parse(&recent::read(list));
+    let found = recent::existing(&entries, recent::SHOWN, |p| {
+        if recent::under_any(p, remote) {
+            return Some(false);
+        }
+        std::fs::metadata(p).ok().map(|m| m.is_dir())
+    });
+    let count = found.len() as u32;
+    found
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, (path, dir))| {
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            let score = (count - i as u32) * crate::frecency::MAX_BOOST_STEP;
+            Some(item(
+                Hit {
+                    score,
+                    path,
+                    name,
+                    dir,
+                },
+                home,
+            ))
+        })
+        .collect()
 }
 
 /// Asks the system `plocate` database (readable only through its setgid
@@ -327,6 +422,124 @@ mod tests {
             [pair("Kind", "Folder"), pair("Modified", "2 h ago")]
         );
         assert!(metadata_facts(&dir, now).is_empty());
+    }
+
+    #[test]
+    fn an_empty_query_lists_existing_recent_files_newest_first() {
+        let root = std::env::temp_dir().join(format!("sextant-recent-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Docs")).unwrap();
+        for f in ["Docs/old.odt", "Docs/new.pdf", "mid.txt"] {
+            std::fs::write(root.join(f), "").unwrap();
+        }
+        let uri = |f: &str| format!("file://{}/{f}", root.display());
+        let xbel = format!(
+            "<xbel>\n<bookmark href=\"{}\" modified=\"2026-01-01T00:00:00Z\"/>\n\
+             <bookmark href=\"{}\" modified=\"2026-03-01T00:00:00Z\"/>\n\
+             <bookmark href=\"{}\" modified=\"2026-04-01T00:00:00Z\"/>\n\
+             <bookmark href=\"{}\" modified=\"2026-02-01T00:00:00Z\"/>\n</xbel>",
+            uri("Docs/old.odt"),
+            uri("Docs/new.pdf"),
+            uri("deleted.txt"),
+            uri("mid.txt"),
+        );
+        let list = root.join("recently-used.xbel");
+        std::fs::write(&list, xbel).unwrap();
+        let rows = recent_items(&list, &root, &[]);
+        std::fs::remove_dir_all(&root).unwrap();
+        let titles: Vec<_> = rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["new.pdf", "mid.txt", "old.odt"]);
+        assert!(rows.iter().all(|r| r.kind == Kind::File));
+        assert_eq!(rows[0].subtitle.as_deref(), Some("~/Docs"));
+        assert_eq!(rows[1].subtitle.as_deref(), Some("~"));
+        // Frecency adds at most 600; each step down is more than that.
+        assert!(rows.windows(2).all(|w| w[0].score >= w[1].score + 601));
+    }
+
+    fn recent_row(key: &str) -> Item {
+        Item {
+            provider: ProviderId::Files,
+            key: key.to_string(),
+            title: key.to_string(),
+            subtitle: None,
+            icon: None,
+            score: 1,
+            kind: Kind::File,
+        }
+    }
+
+    #[test]
+    fn a_blocked_recent_read_never_holds_up_a_typed_search() {
+        let root = std::env::temp_dir().join(format!("sextant-blocked-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("quarterly-walrus.ods"), "").unwrap();
+        let (release, gate) = channel::<()>();
+        let gate = Mutex::new(gate);
+        let reads = Arc::new(Mutex::new(0));
+        let counted = reads.clone();
+        // The first read (at start) returns; every later one hangs like a stat on a dead share.
+        let files = Files::start_with(
+            root.clone(),
+            Box::new(move || {
+                let mut n = counted.lock().unwrap();
+                *n += 1;
+                if *n == 1 {
+                    return vec![recent_row("/first")];
+                }
+                drop(n);
+                let _ = gate.lock().unwrap().recv();
+                vec![recent_row("/later")]
+            }),
+        );
+        let blocked = files.search("");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let found = loop {
+            let got = files.search("walrus").blocking_recv().unwrap_or_default();
+            if !got.is_empty() || Instant::now() > deadline {
+                break got;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(found.len(), 1);
+        // The saved rows are the start-time read until the blocked one returns.
+        assert_eq!(files.recent()[0].key, "/first");
+        release.send(()).unwrap();
+        let rows = blocked.blocking_recv().unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(rows[0].key, "/later");
+        assert_eq!(files.recent()[0].key, "/later");
+    }
+
+    #[test]
+    fn an_empty_search_returns_the_recent_rows_and_a_typed_one_does_not() {
+        let root = std::env::temp_dir().join(format!("sextant-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let files = Files::start_with(
+            root.clone(),
+            Box::new(|| vec![recent_row("/r1"), recent_row("/r2")]),
+        );
+        let empty: Vec<_> = files.search("  ").blocking_recv().unwrap();
+        let typed = files.search("zzzqqq").blocking_recv().unwrap_or_default();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(empty.len(), 2);
+        assert!(typed.is_empty());
+    }
+
+    #[test]
+    fn recent_files_under_a_remote_mount_are_listed_without_a_stat() {
+        let root = std::env::temp_dir().join(format!("sextant-remote-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let list = root.join("recently-used.xbel");
+        // Neither file exists; only the one under the "remote" mount is kept.
+        let xbel = format!(
+            "<xbel><bookmark href=\"file://{0}/share/doc.txt\" modified=\"2026-01-02T00:00:00Z\"/>\
+             <bookmark href=\"file://{0}/local/gone.txt\" modified=\"2026-01-01T00:00:00Z\"/></xbel>",
+            root.display()
+        );
+        std::fs::write(&list, xbel).unwrap();
+        let rows = recent_items(&list, &root, &[root.join("share")]);
+        std::fs::remove_dir_all(&root).unwrap();
+        let titles: Vec<_> = rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["doc.txt"]);
     }
 
     #[test]

@@ -415,7 +415,7 @@ mod tests {
 
     fn top(p: &mut Actions, q: &str) -> Option<String> {
         let mut items = p.query(q);
-        items.sort_by(|a, b| b.score.cmp(&a.score));
+        items.sort_by_key(|i| std::cmp::Reverse(i.score));
         items.into_iter().next().map(|i| i.title)
     }
 

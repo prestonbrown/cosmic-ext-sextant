@@ -507,6 +507,9 @@ mod tests {
         assert_eq!(qwen.stdin_text("--yolo"), Some(format!("{SYS}\n\n--yolo")));
     }
 
+    /// Tool, model, expected command line, expected stdin.
+    type Case<'a> = (&'a str, Option<&'a str>, Vec<String>, Option<String>);
+
     fn strings(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
@@ -514,7 +517,7 @@ mod tests {
     #[test]
     fn each_tool_gets_its_command_line_and_its_question_where_it_belongs() {
         let with_system = format!("{SYS}\n\nwhy?");
-        let cases: [(&str, Option<&str>, Vec<String>, Option<String>); 6] = [
+        let cases: [Case; 6] = [
             (
                 "codex",
                 Some("gpt-x"),

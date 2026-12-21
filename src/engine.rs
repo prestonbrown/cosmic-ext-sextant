@@ -131,12 +131,9 @@ impl Engine {
         self.rank(items, now)
     }
 
-    /// Adds rows that arrived from a slow provider, replacing that provider's
-    /// earlier rows. They rank below the instant rows, so nothing above moves.
-    pub fn merge(&self, results: &mut Vec<Item>, more: Vec<Item>, now: u64) {
-        let Some(from) = more.first().map(|i| i.provider) else {
-            return;
-        };
+    /// Adds rows that arrived from a slow provider, replacing that provider's earlier ones; an empty
+    /// batch removes them.
+    pub fn merge_from(&self, results: &mut Vec<Item>, from: ProviderId, more: Vec<Item>, now: u64) {
         let mut items: Vec<Item> = std::mem::take(results)
             .into_iter()
             .filter(|i| i.provider != from)
@@ -541,12 +538,22 @@ mod tests {
             score,
             kind: Kind::File,
         };
-        e.merge(&mut results, vec![file("files.txt", 5000)], NOW);
+        e.merge_from(
+            &mut results,
+            ProviderId::Files,
+            vec![file("files.txt", 5000)],
+            NOW,
+        );
         let titles: Vec<&str> = results.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(titles, ["Files Settings", "Files", "files.txt", "Files"]);
         assert_eq!(results[3].kind, Kind::Web);
         // A newer batch replaces the old one.
-        e.merge(&mut results, vec![file("FILES.md", 10)], NOW);
+        e.merge_from(
+            &mut results,
+            ProviderId::Files,
+            vec![file("FILES.md", 10)],
+            NOW,
+        );
         let titles: Vec<&str> = results.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(titles, ["Files Settings", "Files", "FILES.md", "Files"]);
     }
