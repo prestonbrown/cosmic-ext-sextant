@@ -69,6 +69,11 @@
   </provides>
 
   <releases>
+    <release version="0.7.1" date="2026-12-21">
+      <description>
+        <p>With frosted interface on, the blur stops at the rounded panel instead of a hard rectangle around it. The Super key setting is picked up sooner.</p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-20">
       <description>
         <p>Ctrl + O opens a file in its default app, the mouse works in the list, files show thumbnails, and Ask AI works with more tools and local models.</p>

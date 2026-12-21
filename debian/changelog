@@ -1,3 +1,11 @@
+cosmic-ext-sextant (0.7.1) unstable; urgency=medium
+
+  * With frosted interface on, the blur stops at the rounded panel instead
+    of a hard-edged rectangle around it.
+  * Switching Super to open Sextant is picked up sooner.
+
+ -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Mon, 21 Dec 2026 16:15:31 -0500
+
 cosmic-ext-sextant (0.7.0) unstable; urgency=medium
 
   * Ctrl + O opens a file in its default app. Ctrl + Shift + O lists the
