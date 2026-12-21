@@ -63,23 +63,29 @@ const PICTURE_CAPACITY: usize = 24;
 /// Copied images' pictures by row key, oldest dropped first.
 #[derive(Default)]
 pub struct PictureCache {
-    entries: VecDeque<(String, Thumb)>,
+    entries: VecDeque<(String, Option<Thumb>)>,
 }
 
 impl PictureCache {
-    pub fn get(&self, key: &str) -> Option<Thumb> {
+    /// `Some(None)` for an image already found unreadable.
+    pub fn get(&self, key: &str) -> Option<Option<Thumb>> {
         self.entries
             .iter()
             .find(|(k, _)| k == key)
             .map(|(_, h)| h.clone())
     }
 
-    pub fn insert(&mut self, key: String, picture: Thumb) {
+    pub fn insert(&mut self, key: String, picture: Option<Thumb>) {
         self.entries.retain(|(k, _)| *k != key);
         if self.entries.len() >= PICTURE_CAPACITY {
             self.entries.pop_front();
         }
         self.entries.push_back((key, picture));
+    }
+
+    /// Forgets a row's picture (its entry was deleted).
+    pub fn remove(&mut self, key: &str) {
+        self.entries.retain(|(k, _)| k != key);
     }
 }
 
@@ -97,12 +103,22 @@ pub fn picture(path: &Path, box_w: u32, box_h: u32) -> Option<Thumb> {
     })
 }
 
+/// The most pixels a PNG may claim and still be decoded: a normal 8K screenshot (33 million)
+/// passes. The header is checked before any pixel buffer is allocated.
+const MAX_PIXELS: u64 = 36_000_000;
+
 /// Width, height and RGBA bytes of a PNG of any color type or depth.
+/// `None` for a file that is missing, broken or claims more than [`MAX_PIXELS`].
 fn decode_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     let mut decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).ok()?));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
-    let mut buf = vec![0; reader.output_buffer_size()?];
+    let (w, h) = reader.info().size();
+    let bytes = reader.output_buffer_size()?;
+    if u64::from(w) * u64::from(h) > MAX_PIXELS || bytes as u64 > MAX_PIXELS * 4 {
+        return None;
+    }
+    let mut buf = vec![0; bytes];
     let info = reader.next_frame(&mut buf).ok()?;
     buf.truncate(info.buffer_size());
     let rgba = match info.color_type {
@@ -197,16 +213,92 @@ mod tests {
             row: one,
         };
         for i in 0..=PICTURE_CAPACITY {
-            cache.insert(format!("clip:{i}"), pic.clone());
+            cache.insert(format!("clip:{i}"), Some(pic.clone()));
         }
         assert!(cache.get("clip:0").is_none());
         assert!(cache.get("clip:1").is_some());
         assert!(cache.get(&format!("clip:{PICTURE_CAPACITY}")).is_some());
         // Inserting a key again keeps one copy and makes it the newest.
-        cache.insert("clip:1".into(), pic.clone());
-        cache.insert("clip:new".into(), pic);
+        cache.insert("clip:1".into(), Some(pic.clone()));
+        cache.insert("clip:new".into(), Some(pic));
         assert!(cache.get("clip:1").is_some());
         assert!(cache.get("clip:2").is_none());
+    }
+
+    #[test]
+    fn a_failed_picture_is_remembered_and_a_deleted_one_forgotten() {
+        let mut cache = PictureCache::default();
+        assert!(cache.get("clip:1").is_none());
+        cache.insert("clip:1".into(), None);
+        assert_eq!(cache.get("clip:1").map(|p| p.is_none()), Some(true));
+        cache.remove("clip:1");
+        assert!(cache.get("clip:1").is_none());
+    }
+
+    /// A PNG that claims `w`x`h` RGBA pixels in a few dozen bytes.
+    fn hostile_png(path: &Path, w: u32, h: u32) {
+        fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+            let mut body = kind.to_vec();
+            body.extend_from_slice(data);
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(&body);
+            out.extend_from_slice(&crc32(&body).to_be_bytes());
+        }
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut c = !0u32;
+            for &b in bytes {
+                c ^= u32::from(b);
+                for _ in 0..8 {
+                    c = if c & 1 == 1 {
+                        (c >> 1) ^ 0xEDB8_8320
+                    } else {
+                        c >> 1
+                    };
+                }
+            }
+            !c
+        }
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = w.to_be_bytes().to_vec();
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        chunk(&mut out, b"IHDR", &ihdr);
+        chunk(
+            &mut out,
+            b"IDAT",
+            &[0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01],
+        );
+        chunk(&mut out, b"IEND", &[]);
+        std::fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn a_png_claiming_a_huge_size_has_no_picture_and_allocates_nothing() {
+        // 30000x30000 RGBA is 3.6 GB; run under `ulimit -v` an allocation would abort.
+        let dir = TempDir::new().unwrap();
+        let huge = dir.path().join("huge.png");
+        hostile_png(&huge, 30_000, 30_000);
+        assert!(decode_rgba(&huge).is_none());
+        assert!(picture(&huge, 340, 170).is_none());
+        // Just over the cap: 6001x6001 = 36.01 million pixels.
+        let over = dir.path().join("over.png");
+        hostile_png(&over, 6001, 6001);
+        assert!(decode_rgba(&over).is_none());
+    }
+
+    #[test]
+    fn a_normal_8k_screenshot_still_decodes() {
+        let dir = TempDir::new().unwrap();
+        let p = dir.path().join("8k.png");
+        write_png(
+            &p,
+            7680,
+            4320,
+            png::ColorType::Rgba,
+            &vec![0; 7680 * 4320 * 4],
+        );
+        let (w, h, px) = decode_rgba(&p).unwrap();
+        assert_eq!((w, h, px.len()), (7680, 4320, 7680 * 4320 * 4));
     }
 
     #[test]

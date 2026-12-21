@@ -431,13 +431,7 @@ mod tests {
         c.dir = PathBuf::from("/store");
         let image = c.preview(&rows[0]);
         // The image has no text, and names the stored PNG the pane decodes.
-        assert_eq!(
-            image.picture_source,
-            Some(PathBuf::from(format!(
-                "/store/{}.blob",
-                id_of(&rows[0].key).unwrap()
-            )))
-        );
+        assert_eq!(image.picture_source, Some(PathBuf::from("/store/2.blob")));
         assert!(image.body.is_empty());
         assert_eq!(image.title, None);
         assert_eq!(image.facts[0].1, "image/png");

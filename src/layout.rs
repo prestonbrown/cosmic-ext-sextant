@@ -67,9 +67,8 @@ pub const PANE_ICON_SIZE: u16 = 64;
 /// The square a file's thumbnail or icon sits in; fixed so a thumbnail that arrives late
 /// moves nothing.
 pub const PANE_THUMB_SIZE: u16 = 96;
-/// The box a copied image is scaled into in the pane: the pane's width less its padding,
-/// and a height that leaves the keys and facts beside a short list.
-pub const PANE_PICTURE_W: u32 = 340;
+/// The height of the box a copied image is scaled into in the pane; it leaves room for the
+/// keys and facts beside a short list.
 pub const PANE_PICTURE_H: u32 = 170;
 pub const PANE_TITLE_SIZE: f32 = 19.0;
 pub const PANE_TEXT_SIZE: f32 = 13.0;
@@ -315,6 +314,15 @@ pub fn list_width(inner: u32) -> u32 {
 /// divider leave.
 pub fn pane_width(inner: u32) -> u32 {
     inner - list_width(inner) - DIVIDER_WIDTH
+}
+
+/// The box a copied image is scaled into in the pane: the pane's content width and
+/// [`PANE_PICTURE_H`].
+pub fn pane_picture_size() -> (u32, u32) {
+    (
+        pane_width(inner_width()) - 2 * u32::from(PANE_PAD_X),
+        PANE_PICTURE_H,
+    )
 }
 
 /// One line of the pane's action list: what a key does with the selected row.
@@ -840,6 +848,12 @@ mod tests {
         assert_eq!(area_height(PANE_MIN_HEIGHT + 1), PANE_MIN_HEIGHT + 1);
         // No rows: no list and no pane.
         assert_eq!(area_height(0), 0);
+    }
+
+    #[test]
+    fn a_copied_image_box_is_the_pane_less_its_padding() {
+        // Inner 898; list 56% = 502; divider 1; pane 395; padding 20 each side.
+        assert_eq!(pane_picture_size(), (355, 170));
     }
 
     #[test]

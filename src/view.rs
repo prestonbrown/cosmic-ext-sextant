@@ -892,11 +892,12 @@ fn item_pane<'a>(
                 .into(),
             None => widget::Space::new().into(),
         };
+        let (box_w, box_h) = layout::pane_picture_size();
         column = column
             .push(
                 widget::container(content)
-                    .width(Length::Fixed(layout::PANE_PICTURE_W as f32))
-                    .height(Length::Fixed(layout::PANE_PICTURE_H as f32))
+                    .width(Length::Fixed(box_w as f32))
+                    .height(Length::Fixed(box_h as f32))
                     .align_y(cosmic::iced::alignment::Vertical::Center),
             )
             .push(widget::Space::new().height(layout::PANE_ICON_GAP));
