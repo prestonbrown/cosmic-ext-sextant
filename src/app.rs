@@ -87,6 +87,9 @@ pub enum Message {
     /// conversions) for the row with this key: body lines and facts.
     /// The key and fill generation it was started for travel with it.
     PaneMore(String, u64, crate::pane::Extra),
+    /// A copied image decoded and scaled for the pane, for the row with this key and fill
+    /// generation; none when the stored image could not be read.
+    PanePicture(String, u64, Option<cosmic::widget::image::Handle>),
     Done,
     /// A provider finished loading in the background.
     Loaded(Loaded),
@@ -167,6 +170,8 @@ pub struct Sextant {
     thumbs: Option<crate::thumbnails::Thumbnails>,
     /// Thumbnails found since Sextant was shown.
     found_thumbs: view::Thumbs,
+    /// Pane pictures of copied images, so moving over the same entry again decodes nothing.
+    pictures: crate::thumb_image::PictureCache,
     /// The files asked for and not answered yet, in order.
     asked_thumbs: Vec<String>,
     /// The row selected by a click, until something else selects. The list does
@@ -601,6 +606,7 @@ impl Application for Sextant {
             preview_key,
             thumbs,
             found_thumbs: view::Thumbs::new(),
+            pictures: crate::thumb_image::PictureCache::default(),
             asked_thumbs: Vec::new(),
             clicked: None,
             wheel: 0.0,
@@ -950,6 +956,13 @@ impl Sextant {
                 }
                 Task::none()
             }
+            Message::PanePicture(key, generation, picture) => {
+                if let Some(h) = &picture {
+                    self.pictures.insert(key.clone(), h.clone());
+                }
+                self.pane.accept_picture(&key, generation, picture);
+                Task::none()
+            }
             Message::PaneMore(key, generation, extra) => {
                 self.pane.accept(&key, generation, extra);
                 Task::none()
@@ -1013,7 +1026,9 @@ impl Sextant {
             return Task::none();
         };
         let key = item.key.clone();
-        let generation = self.pane.fill(item.clone(), self.engine.preview(item));
+        let preview = self.engine.preview(item);
+        let picture_source = preview.picture_source.clone();
+        let generation = self.pane.fill(item.clone(), preview);
         if let Some(at) = self.applied_at.filter(|_| self.trace) {
             let ms = at.elapsed().as_secs_f64() * 1000.0;
             log(&format!(
@@ -1022,6 +1037,25 @@ impl Sextant {
         }
         if let Some(Some(t)) = self.found_thumbs.get(&key) {
             self.pane.accept_thumbnail(&key, t.pane.clone());
+        }
+        let mut tasks = Vec::new();
+        if let Some(path) = picture_source {
+            if let Some(h) = self.pictures.get(&key) {
+                self.pane.accept_picture(&key, generation, Some(h));
+            } else {
+                let key = key.clone();
+                tasks.push(cosmic::task::future(async move {
+                    let decoded = tokio::task::spawn_blocking(move || {
+                        crate::thumb_image::picture(
+                            &path,
+                            crate::layout::PANE_PICTURE_W,
+                            crate::layout::PANE_PICTURE_H,
+                        )
+                    })
+                    .await;
+                    Message::PanePicture(key, generation, decoded.ok().flatten())
+                }));
+            }
         }
         let more: Option<PaneJob> = if crate::providers::paths::is_file_row(item) {
             let path = std::path::PathBuf::from(&item.key);
@@ -1041,15 +1075,15 @@ impl Sextant {
         } else {
             None
         };
-        let Some(job) = more else {
-            return Task::none();
-        };
-        cosmic::task::future(async move {
-            match tokio::task::spawn_blocking(job).await {
-                Ok(extra) => Message::PaneMore(key, generation, extra),
-                Err(_) => Message::Done,
-            }
-        })
+        if let Some(job) = more {
+            tasks.push(cosmic::task::future(async move {
+                match tokio::task::spawn_blocking(job).await {
+                    Ok(extra) => Message::PaneMore(key, generation, extra),
+                    Err(_) => Message::Done,
+                }
+            }));
+        }
+        Task::batch(tasks)
     }
 
     fn move_selection(&mut self, by: i32) {

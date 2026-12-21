@@ -25,6 +25,8 @@ const TOP_SCORE: u32 = 10_000;
 const IMAGE_WORDS: &str = "image png screenshot picture";
 
 pub struct Clipboard {
+    /// The store's folder, where an image entry's PNG lives.
+    dir: PathBuf,
     handle: Option<Handle>,
     shared: Option<Arc<Mutex<Shared>>>,
     /// Newest first.
@@ -41,8 +43,9 @@ impl Clipboard {
     }
 
     pub fn start_in(dir: PathBuf) -> Clipboard {
-        match watch::spawn(dir) {
+        match watch::spawn(dir.clone()) {
             Ok(h) => Clipboard {
+                dir,
                 shared: Some(h.shared.clone()),
                 handle: Some(h),
                 snapshot: Vec::new(),
@@ -58,6 +61,7 @@ impl Clipboard {
 
     fn with_entries(newest_first: Vec<Entry>) -> Clipboard {
         Clipboard {
+            dir: PathBuf::new(),
             handle: None,
             shared: None,
             snapshot: newest_first,
@@ -188,7 +192,7 @@ impl Provider for Clipboard {
     }
 
     /// The entry's stored text: its first line as the title, the next ones
-    /// as the body. Images keep the row's title and show no text.
+    /// as the body. Images keep the row's title, show no text and name their PNG.
     fn preview(&self, item: &Item) -> Preview {
         let Some(e) = id_of(&item.key).and_then(|id| self.snapshot.iter().find(|e| e.id == id))
         else {
@@ -208,6 +212,8 @@ impl Provider for Clipboard {
             description: item.subtitle.clone(),
             body: lines,
             facts: vec![("Type".to_string(), media_type(&e.mime).to_string())],
+            picture_source: (e.content == Content::Image)
+                .then(|| self.dir.join(store::blob_name(e.id))),
             ..Preview::default()
         }
     }
@@ -422,7 +428,16 @@ mod tests {
             ],
         );
         let rows = c.items("", T0 + 2);
+        c.dir = PathBuf::from("/store");
         let image = c.preview(&rows[0]);
+        // The image has no text, and names the stored PNG the pane decodes.
+        assert_eq!(
+            image.picture_source,
+            Some(PathBuf::from(format!(
+                "/store/{}.blob",
+                id_of(&rows[0].key).unwrap()
+            )))
+        );
         assert!(image.body.is_empty());
         assert_eq!(image.title, None);
         assert_eq!(image.facts[0].1, "image/png");
@@ -432,6 +447,7 @@ mod tests {
         assert_ne!(rows[1].title, "first line");
         assert_eq!(text.title.as_deref(), Some("first line"));
         assert_eq!(text.body, ["  second", "third"]);
+        assert_eq!(text.picture_source, None);
     }
 
     #[test]

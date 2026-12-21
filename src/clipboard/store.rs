@@ -481,7 +481,7 @@ impl Store {
     }
 }
 
-fn blob_name(id: u64) -> String {
+pub fn blob_name(id: u64) -> String {
     format!("{id}.blob")
 }
 

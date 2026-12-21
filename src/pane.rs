@@ -87,6 +87,30 @@ impl PaneSlot {
         true
     }
 
+    /// Takes the picture a worker made for the row keyed `key` from fill `generation`;
+    /// `None` is a stored image that could not be read, which leaves the pane text-only.
+    /// False when the pane has moved on.
+    pub fn accept_picture(&mut self, key: &str, generation: u64, picture: Option<Handle>) -> bool {
+        let Some(f) = self
+            .filled
+            .as_mut()
+            .filter(|f| f.generation == generation && f.item.key == key)
+        else {
+            return false;
+        };
+        match picture {
+            Some(h) => {
+                f.base.thumbnail = Some(h.clone());
+                f.shown.thumbnail = Some(h);
+            }
+            None => {
+                f.base.picture_source = None;
+                f.shown.picture_source = None;
+            }
+        }
+        true
+    }
+
     /// The row the pane shows and its content.
     pub fn shown(&self) -> Option<(&Item, &Preview)> {
         self.filled.as_ref().map(|f| (&f.item, &f.shown))
@@ -146,6 +170,37 @@ mod tests {
         assert!(slot.shown().unwrap().1.thumbnail.is_none());
         slot.reset();
         assert!(!slot.accept_thumbnail("/b", thumb));
+    }
+
+    #[test]
+    fn a_late_picture_from_an_older_fill_or_for_another_row_is_dropped() {
+        let mut slot = PaneSlot::default();
+        let pic = Handle::from_rgba(1, 1, vec![1, 2, 3, 4]);
+        let first = slot.fill(item("clip:1"), Preview::default());
+        let second = slot.fill(item("clip:2"), Preview::default());
+        assert!(!slot.accept_picture("clip:1", first, Some(pic.clone())));
+        assert!(!slot.accept_picture("clip:1", second, Some(pic.clone())));
+        assert!(!slot.accept_picture("clip:2", first, Some(pic.clone())));
+        assert!(slot.shown().unwrap().1.thumbnail.is_none());
+        assert!(slot.accept_picture("clip:2", second, Some(pic.clone())));
+        assert_eq!(slot.shown().unwrap().1.thumbnail, Some(pic));
+    }
+
+    #[test]
+    fn an_unreadable_image_leaves_the_pane_without_a_picture_or_its_box() {
+        let mut slot = PaneSlot::default();
+        let base = Preview {
+            picture_source: Some("/store/1.blob".into()),
+            ..Preview::default()
+        };
+        let g = slot.fill(item("clip:1"), base);
+        assert!(slot.shown().unwrap().1.picture_source.is_some());
+        assert!(slot.accept_picture("clip:1", g, None));
+        let shown = slot.shown().unwrap().1;
+        assert!(shown.picture_source.is_none() && shown.thumbnail.is_none());
+        // A worker result for the same fill keeps it that way.
+        slot.accept("clip:1", g, size("5 B"));
+        assert!(slot.shown().unwrap().1.picture_source.is_none());
     }
 
     #[test]

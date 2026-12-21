@@ -67,6 +67,10 @@ pub const PANE_ICON_SIZE: u16 = 64;
 /// The square a file's thumbnail or icon sits in; fixed so a thumbnail that arrives late
 /// moves nothing.
 pub const PANE_THUMB_SIZE: u16 = 96;
+/// The box a copied image is scaled into in the pane: the pane's width less its padding,
+/// and a height that leaves the keys and facts beside a short list.
+pub const PANE_PICTURE_W: u32 = 340;
+pub const PANE_PICTURE_H: u32 = 170;
 pub const PANE_TITLE_SIZE: f32 = 19.0;
 pub const PANE_TEXT_SIZE: f32 = 13.0;
 /// Space after the icon, and between the title block, actions and facts.
