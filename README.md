@@ -177,6 +177,11 @@ list; "Another command" can still run it.
   sending the old one. The answer streams in. Addresses must start with `https://`;
   `http://` works only for this computer (`localhost`, `127.0.0.1`, `[::1]`). Redirects are
   never followed. `HTTPS_PROXY` and the other proxy variables apply to remote addresses.
+  Certificates are checked against the system's authorities (`SSL_CERT_FILE` or the usual
+  bundle files), then a bundled list, so a gateway with a private CA works once the CA is
+  installed. Addresses with a query (`?api-version=`, as Azure OpenAI uses) are not supported.
+  The keyring session is encrypted when the keyring allows it. An answer that stops at the
+  model's length limit says so.
   Every failure is one line: key refused, address or model not found, too many requests,
   no network, keyring locked or missing. Sextant never opens the keyring's own unlock
   prompt; unlock the keyring and ask again. Automatic never chooses this: questions leave

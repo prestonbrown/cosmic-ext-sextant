@@ -23,6 +23,8 @@ const TITLE: &str = "Sextant Settings";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long Check waits for a written command to answer its test question.
 const CUSTOM_CHECK_WAIT: Duration = Duration::from_secs(30);
+/// How long Settings waits for the keyring.
+const KEYRING_WAIT: Duration = Duration::from_secs(15);
 /// Offered clipboard retentions, in days; 0 is forever.
 const KEEP_DAYS: [u32; 5] = [1, 7, 30, 90, 0];
 
@@ -304,11 +306,14 @@ impl Settings {
         let host = self.key_host();
         let label = host.clone().unwrap_or_default();
         cosmic::task::future(async move {
-            let line = tokio::task::spawn_blocking(move || {
+            let call = tokio::task::spawn_blocking(move || {
                 run(&SecretService::session(), host.as_deref())
-            })
-            .await
-            .unwrap_or_default();
+            });
+            // A keyring waiting on a person must not leave the line empty forever.
+            let line = match tokio::time::timeout(KEYRING_WAIT, call).await {
+                Ok(done) => done.unwrap_or_default(),
+                Err(_) => "The keyring did not answer in time.".to_string(),
+            };
             Message::KeyLine(label, line)
         })
     }

@@ -1,6 +1,7 @@
 use super::super::fake_api::{Reply, serve};
 use super::super::keyring::MemoryKeyring;
 use super::*;
+use crate::ai::stream::CUT_NOTE;
 
 fn api(kind: Kind, address: &str) -> Api {
     Api {
@@ -11,7 +12,7 @@ fn api(kind: Kind, address: &str) -> Api {
 }
 
 /// Everything one question sends, in order, and the host it went to.
-fn run(api: &Api, keyring: &dyn Keyring, prompt: &str) -> Vec<Event> {
+fn run(api: &Api, keyring: Arc<dyn Keyring>, prompt: &str) -> Vec<Event> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(10_000);
     ask(api, keyring, prompt, &tx);
     let mut got = Vec::new();
@@ -25,11 +26,11 @@ fn host_of(base: &str) -> String {
     base.trim_start_matches("http://").to_string()
 }
 
-fn keyed(base: &str) -> MemoryKeyring {
+fn keyed(base: &str) -> Arc<dyn Keyring> {
     let k = MemoryKeyring::default();
     k.set(&host_of(base), &Key::new("sk-test-123").unwrap())
         .unwrap();
-    k
+    Arc::new(k)
 }
 
 fn failed(events: &[Event]) -> String {
@@ -222,7 +223,7 @@ fn an_openai_answer_streams_and_the_request_carries_the_key_only_in_its_header()
     ]));
     let got = run(
         &api(Kind::OpenAi, &server.base),
-        &keyed(&server.base),
+        keyed(&server.base),
         "capital of France?",
     );
     assert_eq!(
@@ -262,7 +263,7 @@ fn an_anthropic_answer_streams_with_its_own_headers_and_body() {
     ]));
     let got = run(
         &api(Kind::Anthropic, &server.base),
-        &keyed(&server.base),
+        keyed(&server.base),
         "q?",
     );
     assert_eq!(got, [Event::Text("Paris".into()), Event::Finished]);
@@ -288,7 +289,7 @@ fn a_stream_without_its_end_is_not_a_finished_answer() {
     let server = serve(Reply::ok(&[
         "data: {\"choices\":[{\"delta\":{\"content\":\"Par\"}}]}\n\n",
     ]));
-    let got = run(&api(Kind::OpenAi, &server.base), &keyed(&server.base), "q");
+    let got = run(&api(Kind::OpenAi, &server.base), keyed(&server.base), "q");
     assert_eq!(got[0], Event::Text("Par".into()));
     assert_eq!(
         failed(&got),
@@ -303,7 +304,7 @@ fn an_error_in_the_stream_is_one_plain_line_that_never_repeats_the_server() {
     ]));
     let got = run(
         &api(Kind::Anthropic, &server.base),
-        &keyed(&server.base),
+        keyed(&server.base),
         "q",
     );
     assert_eq!(
@@ -329,7 +330,7 @@ fn every_failure_status_shows_its_line_and_never_what_the_server_wrote() {
             "{\"error\":{\"message\":\"Incorrect key sk-test-123\"}}".into(),
         )];
         let server = serve(reply);
-        let got = run(&api(Kind::OpenAi, &server.base), &keyed(&server.base), "q");
+        let got = run(&api(Kind::OpenAi, &server.base), keyed(&server.base), "q");
         assert_eq!(got, [Event::Failed(line)], "{status}");
     }
 }
@@ -339,7 +340,7 @@ fn nothing_listening_says_could_not_connect() {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
     drop(l);
-    let got = run(&api(Kind::OpenAi, &base), &keyed(&base), "q");
+    let got = run(&api(Kind::OpenAi, &base), keyed(&base), "q");
     assert_eq!(
         failed(&got),
         format!(
@@ -356,7 +357,7 @@ fn a_missing_key_is_reported_before_anything_is_sent() {
     other
         .set("some-other.test", &Key::new("sk-test-123").unwrap())
         .unwrap();
-    let got = run(&api(Kind::OpenAi, &server.base), &other, "q");
+    let got = run(&api(Kind::OpenAi, &server.base), Arc::new(other), "q");
     assert_eq!(
         got,
         [Event::Failed(format!(
@@ -375,14 +376,14 @@ fn a_locked_or_absent_keyring_is_reported_before_anything_is_sent() {
     let server = serve(Reply::ok(&["data: [DONE]\n"]));
     let locked = MemoryKeyring::failing(KeyringError::Locked);
     assert_eq!(
-        run(&api(Kind::OpenAi, &server.base), &locked, "q"),
+        run(&api(Kind::OpenAi, &server.base), Arc::new(locked), "q"),
         [Event::Failed(
             "The keyring is locked. Unlock it, then try again.".into()
         )]
     );
     let absent = MemoryKeyring::failing(KeyringError::Absent);
     assert_eq!(
-        run(&api(Kind::OpenAi, &server.base), &absent, "q"),
+        run(&api(Kind::OpenAi, &server.base), Arc::new(absent), "q"),
         [Event::Failed(
             "No keyring is running, so the API key cannot be read or saved.".into()
         )]
@@ -392,9 +393,13 @@ fn a_locked_or_absent_keyring_is_reported_before_anything_is_sent() {
 
 #[test]
 fn a_bad_address_or_no_model_is_reported_without_a_request() {
-    let keyring = MemoryKeyring::default();
+    let keyring = Arc::new(MemoryKeyring::default());
     assert_eq!(
-        run(&api(Kind::OpenAi, "http://api.example.test"), &keyring, "q"),
+        run(
+            &api(Kind::OpenAi, "http://api.example.test"),
+            keyring.clone(),
+            "q"
+        ),
         [Event::Failed(
             "The API address must start with https:// (http:// works only for this computer)."
                 .into()
@@ -403,7 +408,7 @@ fn a_bad_address_or_no_model_is_reported_without_a_request() {
     let mut no_model = api(Kind::OpenAi, "https://api.example.test/v1");
     no_model.model = "  ".into();
     assert_eq!(
-        run(&no_model, &keyring, "q"),
+        run(&no_model, keyring.clone(), "q"),
         [Event::Failed(
             "No model name is set. Add one in Settings.".into()
         )]
@@ -420,10 +425,13 @@ fn a_silent_server_is_given_up_on_after_the_idle_limit() {
     let start = Instant::now();
     ask_within(
         &api(Kind::OpenAi, &server.base),
-        &keyed(&server.base),
+        keyed(&server.base),
         "q",
         &tx,
-        Duration::from_millis(400),
+        Limits {
+            idle: Duration::from_millis(400),
+            ..LIMITS
+        },
     );
     assert!(
         start.elapsed() < Duration::from_secs(3),
@@ -453,7 +461,7 @@ fn dismissing_the_answer_lets_go_within_a_fraction_of_a_second() {
     let start = Instant::now();
     ask(
         &api(Kind::OpenAi, &server.base),
-        &keyed(&server.base),
+        keyed(&server.base),
         "q",
         &tx,
     );
@@ -470,11 +478,258 @@ fn an_answer_past_the_limit_is_cut_off() {
     let line = format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{chunk}\"}}}}]}}\n\n");
     let parts: Vec<&str> = (0..20).map(|_| line.as_str()).collect();
     let server = serve(Reply::ok(&parts));
-    let got = run(&api(Kind::OpenAi, &server.base), &keyed(&server.base), "q");
+    let got = run(&api(Kind::OpenAi, &server.base), keyed(&server.base), "q");
     assert_eq!(failed(&got), "The answer was too long.");
     assert_eq!(
         got.len(),
         17,
         "sixteen parts of 16 KB fill 256 KB, the seventeenth is over"
     );
+}
+
+/// Runs `test` in a new copy of this test program with every proxy variable
+/// pointing at `proxy`, and says whether it passed.
+fn passes_with_proxies_at(test: &str, proxy: &str) -> bool {
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args([test, "--exact", "--test-threads=1"]);
+    for var in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+    ] {
+        cmd.env(var, proxy);
+    }
+    cmd.env_remove("NO_PROXY").env_remove("no_proxy");
+    cmd.output().unwrap().status.success()
+}
+
+#[test]
+fn proxy_variables_never_carry_a_loopback_question_and_its_key_elsewhere() {
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", proxy.local_addr().unwrap());
+    assert!(passes_with_proxies_at(
+        "ai::api::tests::an_openai_answer_streams_and_the_request_carries_the_key_only_in_its_header",
+        &url
+    ));
+    assert!(proxy.accept().is_err(), "something connected to the proxy");
+}
+
+/// A keyring whose lookup takes `for_how_long`.
+struct SlowKeyring(Duration);
+
+impl Keyring for SlowKeyring {
+    fn get(&self, _host: &str) -> Result<Option<Key>, KeyringError> {
+        std::thread::sleep(self.0);
+        Ok(Some(Key::new("sk-test-123").unwrap()))
+    }
+    fn set(&self, _: &str, _: &Key) -> Result<(), KeyringError> {
+        Ok(())
+    }
+    fn remove(&self, _: &str) -> Result<(), KeyringError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_keyring_that_never_answers_is_given_up_on_at_its_limit() {
+    let server = serve(Reply::ok(&["data: [DONE]\n"]));
+    let (tx, mut rx) = tokio::sync::mpsc::channel(10);
+    let start = Instant::now();
+    ask_within(
+        &api(Kind::OpenAi, &server.base),
+        Arc::new(SlowKeyring(Duration::from_secs(20))),
+        "q",
+        &tx,
+        Limits {
+            keyring: Duration::from_millis(300),
+            ..LIMITS
+        },
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Event::Failed("The keyring did not answer in time.".into())
+    );
+    assert!(
+        server.seen.try_recv().is_err(),
+        "a request was sent without the key"
+    );
+}
+
+#[test]
+fn dismissing_the_question_while_the_keyring_is_slow_lets_go_at_once() {
+    let server = serve(Reply::ok(&["data: [DONE]\n"]));
+    let (tx, rx) = tokio::sync::mpsc::channel(10);
+    drop(rx);
+    let start = Instant::now();
+    ask(
+        &api(Kind::OpenAi, &server.base),
+        Arc::new(SlowKeyring(Duration::from_secs(20))),
+        "q",
+        &tx,
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn addresses_whose_host_could_differ_between_parsers_are_refused() {
+    for tail in [
+        "#.api.openai.com",
+        "?.api.openai.com",
+        "/v1?x=1",
+        "\\.api.openai.com",
+        "%2eapi.openai.com",
+        "@evil.test",
+        ".api.openai.com\u{2024}x",
+        " .evil.test",
+        "\u{ff1a}80",
+    ] {
+        let address = format!("http://127.0.0.1:1{tail}");
+        assert!(
+            api(Kind::OpenAi, &address).endpoint().is_err(),
+            "{address} was accepted"
+        );
+        assert_eq!(api(Kind::OpenAi, &address).host(), None, "{address}");
+        let remote = format!("https://gw.example.test{tail}");
+        assert!(api(Kind::OpenAi, &remote).endpoint().is_err(), "{remote}");
+    }
+}
+
+#[test]
+fn the_host_shown_and_keyed_is_the_host_of_the_endpoint() {
+    for (address, host) in [
+        ("https://API.Example.test/v1", "api.example.test"),
+        ("https://api.example.test:8443", "api.example.test:8443"),
+        ("http://[::1]:9/v1", "[::1]:9"),
+        ("http://localhost", "localhost"),
+    ] {
+        let a = api(Kind::OpenAi, address);
+        assert_eq!(a.host().as_deref(), Some(host));
+        let url: ureq::http::Uri = a.endpoint().unwrap().parse().unwrap();
+        assert_eq!(url.authority().unwrap().as_str(), host);
+    }
+}
+
+#[test]
+fn a_stalled_server_is_hung_up_on_at_the_time_limit_not_twenty_minutes_later() {
+    let server = serve(Reply {
+        status: "200 OK",
+        parts: vec![
+            (
+                Duration::ZERO,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n".into(),
+            ),
+            (Duration::from_secs(60), "data: [DONE]\n".into()),
+        ],
+    });
+    let (tx, _rx) = tokio::sync::mpsc::channel(10);
+    ask_within(
+        &api(Kind::OpenAi, &server.base),
+        keyed(&server.base),
+        "q",
+        &tx,
+        Limits {
+            idle: Duration::from_millis(300),
+            total: Duration::from_millis(900),
+            ..LIMITS
+        },
+    );
+    assert!(
+        server.closed.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "the connection stayed open"
+    );
+}
+
+#[test]
+fn an_answer_cut_at_the_length_limit_says_so() {
+    let openai = serve(Reply::ok(&[
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Half\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n",
+    ]));
+    let got = run(&api(Kind::OpenAi, &openai.base), keyed(&openai.base), "q");
+    assert_eq!(
+        got,
+        [
+            Event::Text("Half".into()),
+            Event::Text(CUT_NOTE.into()),
+            Event::Finished
+        ]
+    );
+    let anthropic = serve(Reply::ok(&[
+        "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Half\"}}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+    ]));
+    let got = run(
+        &api(Kind::Anthropic, &anthropic.base),
+        keyed(&anthropic.base),
+        "q",
+    );
+    assert_eq!(
+        got,
+        [
+            Event::Text("Half".into()),
+            Event::Text(CUT_NOTE.into()),
+            Event::Finished
+        ]
+    );
+    // An ordinary end of turn is not a cut.
+    let plain = serve(Reply::ok(&[
+        "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Done\"}}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+    ]));
+    let got = run(&api(Kind::Anthropic, &plain.base), keyed(&plain.base), "q");
+    assert_eq!(got, [Event::Text("Done".into()), Event::Finished]);
+}
+
+#[test]
+fn terminal_codes_in_an_api_answer_are_removed() {
+    let server = serve(Reply::ok(&[
+        "data: {\"choices\":[{\"delta\":{\"content\":\"\\u001b[31mred\\u001b]0;t\\u0007\"}}]}\n\ndata: [DONE]\n\n",
+    ]));
+    let got = run(&api(Kind::OpenAi, &server.base), keyed(&server.base), "q");
+    assert_eq!(got, [Event::Text("red".into()), Event::Finished]);
+}
+
+#[test]
+fn anthropic_key_errors_in_the_stream_say_so() {
+    for kind in ["authentication_error", "permission_error"] {
+        let line = format!("data: {{\"type\":\"error\",\"error\":{{\"type\":\"{kind}\"}}}}");
+        assert_eq!(
+            parse_line(Kind::Anthropic, &line),
+            Line::Error("The API did not accept the key. Check it in Settings.".into()),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn system_certificates_are_read_from_pem_text_and_other_text_is_skipped() {
+    const CERT: &str = "\
+-----BEGIN CERTIFICATE-----\n\
+MIIBhTCCASugAwIBAgIUVfyLBtF6LCpKy9/ZiVz0xFICsn0wCgYIKoZIzj0EAwIw\n\
+FzEVMBMGA1UEAwwMc2V4dGFudC10ZXN0MCAXDTI2MTIyMTA0NTMwMloYDzIxMjYx\n\
+MTI3MDQ1MzAyWjAXMRUwEwYDVQQDDAxzZXh0YW50LXRlc3QwWTATBgcqhkjOPQIB\n\
+BggqhkjOPQMBBwNCAATbamdCh2U1cMY57P8ZKs3T9KWNd4uv2ztjQzQyJ2rZKKKr\n\
+FNTeDOjxu/1lbjiVGKqROqslxmOfpInzvCy5cm7uo1MwUTAdBgNVHQ4EFgQU+tH4\n\
+TcCNnf9zZeH/Bwp9j36u5BMwHwYDVR0jBBgwFoAU+tH4TcCNnf9zZeH/Bwp9j36u\n\
+5BMwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBFAiEAloeiSPmC34Nb\n\
+91m2ZaWXiXGrnI5BOKLZktpK0FWqZwACIG7eLVj4Gs/r2BfYUmOWvJBYtab191vh\n\
+BGXKxsUnW1wt\n\
+-----END CERTIFICATE-----\n";
+    let bundle = format!("# comment\n{CERT}\nsome text\n{CERT}");
+    assert_eq!(certs_in(bundle.as_bytes()).len(), 2);
+    assert_eq!(certs_in(b"not a certificate").len(), 0);
+    assert_eq!(certs_in(b"").len(), 0);
 }

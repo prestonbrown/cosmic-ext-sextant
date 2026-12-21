@@ -12,6 +12,7 @@ mod lines;
 mod loopback;
 pub mod ollama;
 mod process;
+mod stream;
 pub mod tools;
 mod workdir;
 
@@ -258,7 +259,12 @@ pub async fn ask(backend: Backend, prompt: String, out: mpsc::Sender<Event>) {
     }
     if let Backend::Api(api) = backend {
         let _ = tokio::task::spawn_blocking(move || {
-            api::ask(&api, &keyring::SecretService::session(), &prompt, &out)
+            api::ask(
+                &api,
+                std::sync::Arc::new(keyring::SecretService::session()),
+                &prompt,
+                &out,
+            )
         })
         .await;
         return;

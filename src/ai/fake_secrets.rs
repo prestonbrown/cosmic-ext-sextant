@@ -75,7 +75,11 @@ impl Collection {
         _secret: (OwnedObjectPath, Vec<u8>, Vec<u8>, String),
         _replace: bool,
     ) -> (OwnedObjectPath, OwnedObjectPath) {
-        let prompt = if self.0.create_prompt { "/fake/prompt" } else { "/" };
+        let prompt = if self.0.create_prompt {
+            "/fake/prompt"
+        } else {
+            "/"
+        };
         (path("/"), path(prompt))
     }
 }

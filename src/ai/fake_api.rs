@@ -59,17 +59,21 @@ pub struct FakeApi {
     /// `http://127.0.0.1:PORT`
     pub base: String,
     pub seen: Receiver<Seen>,
+    /// A message for each connection the client closed before the reply ended.
+    pub closed: Receiver<()>,
 }
 
 pub fn serve(reply: Reply) -> FakeApi {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (tx, seen) = channel();
+    let (closed_tx, closed) = channel();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut s) = stream else { return };
             let reply = reply.clone();
             let tx = tx.clone();
+            let closed_tx = closed_tx.clone();
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -102,13 +106,25 @@ pub fn serve(reply: Reply) -> FakeApi {
                     reply.status
                 );
                 for (pause, part) in reply.parts {
-                    std::thread::sleep(pause);
+                    // Wait out the pause, noticing a client that hangs up.
+                    let _ = s.set_nonblocking(true);
+                    let start = std::time::Instant::now();
+                    while start.elapsed() < pause {
+                        let mut probe = [0u8; 64];
+                        if matches!(s.read(&mut probe), Ok(0)) {
+                            let _ = closed_tx.send(());
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    let _ = s.set_nonblocking(false);
                     if s.write_all(part.as_bytes()).is_err() || s.flush().is_err() {
+                        let _ = closed_tx.send(());
                         return;
                     }
                 }
             });
         }
     });
-    FakeApi { base, seen }
+    FakeApi { base, seen, closed }
 }

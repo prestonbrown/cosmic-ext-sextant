@@ -68,10 +68,10 @@ impl Num {
     fn add(&self, other: &Num) -> (Num, bool) {
         let mut out = [0u64; LIMBS];
         let mut carry = false;
-        for i in 0..LIMBS {
-            let (a, c1) = self.0[i].overflowing_add(other.0[i]);
+        for (o, (x, y)) in out.iter_mut().zip(self.0.iter().zip(&other.0)) {
+            let (a, c1) = x.overflowing_add(*y);
             let (b, c2) = a.overflowing_add(carry as u64);
-            out[i] = b;
+            *o = b;
             carry = c1 || c2;
         }
         (Num(out), carry)
@@ -81,10 +81,10 @@ impl Num {
     fn sub(&self, other: &Num) -> Num {
         let mut out = [0u64; LIMBS];
         let mut borrow = false;
-        for i in 0..LIMBS {
-            let (a, b1) = self.0[i].overflowing_sub(other.0[i]);
+        for (o, (x, y)) in out.iter_mut().zip(self.0.iter().zip(&other.0)) {
+            let (a, b1) = x.overflowing_sub(*y);
             let (b, b2) = a.overflowing_sub(borrow as u64);
-            out[i] = b;
+            *o = b;
             borrow = b1 || b2;
         }
         Num(out)
@@ -218,7 +218,10 @@ mod tests {
     #[test]
     fn small_powers_are_computed_by_hand_values() {
         let p = prime();
-        assert_eq!(pow_mod(&n(2), &n(10), &p), Num::from_be(&[0x04, 0x00]).unwrap());
+        assert_eq!(
+            pow_mod(&n(2), &n(10), &p),
+            Num::from_be(&[0x04, 0x00]).unwrap()
+        );
         assert_eq!(pow_mod(&n(3), &n(5), &p), n(243));
         assert_eq!(pow_mod(&n(7), &Num::ZERO, &p), n(1));
     }
@@ -272,7 +275,10 @@ mod tests {
         let c = Cipher::from_shared(&ikm).unwrap();
         assert_eq!(
             c.key,
-            [0x8d, 0xa4, 0xe7, 0x75, 0xa5, 0x63, 0xc1, 0x8f, 0x71, 0x5f, 0x80, 0x2a, 0x06, 0x3c, 0x5a, 0x31]
+            [
+                0x8d, 0xa4, 0xe7, 0x75, 0xa5, 0x63, 0xc1, 0x8f, 0x71, 0x5f, 0x80, 0x2a, 0x06, 0x3c,
+                0x5a, 0x31
+            ]
         );
     }
 }

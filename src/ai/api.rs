@@ -10,14 +10,14 @@
 
 use std::io::Read;
 use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::Sender;
 
 use super::keyring::{Key, Keyring, KeyringError};
-use super::lines::{LineSplitter, strip_terminal_codes};
-use super::process::ANSWER_LIMIT;
+use super::stream::{Driver, Line, chat_body};
 use super::{Event, SYSTEM_PROMPT};
 
 /// The most time the API gets to connect, think and send each next part. A
@@ -27,6 +27,25 @@ const IDLE: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_millis(100);
 /// The longest a keyring call gets.
 const KEYRING_WAIT: Duration = Duration::from_secs(15);
+/// The longest one question may take in all; a request thread that is still
+/// waiting on a stalled server ends then, and lets go of its connection.
+const TOTAL: Duration = Duration::from_secs(5 * 60);
+/// The most time to make a connection.
+const CONNECT: Duration = Duration::from_secs(20);
+
+/// The time limits of one question.
+#[derive(Clone, Copy)]
+struct Limits {
+    idle: Duration,
+    keyring: Duration,
+    total: Duration,
+}
+
+const LIMITS: Limits = Limits {
+    idle: IDLE,
+    keyring: KEYRING_WAIT,
+    total: TOTAL,
+};
 /// Anthropic's API version header.
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// The answer length asked of Anthropic, which requires one. A launcher answer is short.
@@ -111,24 +130,33 @@ fn is_loopback(host: &str) -> bool {
 }
 
 fn parse_address(text: &str) -> Result<Address, String> {
+    use ureq::http::Uri;
     let text = text.trim();
-    let (https, rest) = match (text.strip_prefix("https://"), text.strip_prefix("http://")) {
-        (Some(r), _) => (true, r),
-        (None, Some(r)) => (false, r),
-        _ => return Err(BAD_ADDRESS.into()),
-    };
-    let (authority, path) = match rest.find('/') {
-        Some(at) => (&rest[..at], &rest[at..]),
-        None => (rest, ""),
-    };
-    let bad = authority.is_empty()
-        || authority.contains('@')
-        || text.chars().any(|c| c.is_whitespace() || c.is_control())
-        || path.contains(['?', '#']);
-    if bad {
+    // Characters a URL parser and the code below could read differently.
+    if text.is_empty()
+        || text
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || !c.is_ascii() || "\\#%".contains(c))
+    {
         return Err(BAD_ADDRESS.into());
     }
-    let host = authority.to_ascii_lowercase();
+    let uri: Uri = text.parse().map_err(|_| BAD_ADDRESS.to_string())?;
+    let https = match uri.scheme_str() {
+        Some("https") => true,
+        Some("http") => false,
+        _ => return Err(BAD_ADDRESS.into()),
+    };
+    let authority = uri.authority().ok_or_else(|| BAD_ADDRESS.to_string())?;
+    let host = authority.as_str().to_ascii_lowercase();
+    // The host the keyring and the messages use must be the one the parser
+    // found: nothing but its name and port.
+    let found = match authority.port_u16() {
+        Some(port) => format!("{}:{port}", authority.host()),
+        None => authority.host().to_string(),
+    };
+    if uri.query().is_some() || host != found.to_ascii_lowercase() || host.contains('@') {
+        return Err(BAD_ADDRESS.into());
+    }
     if !https && !is_loopback(&host) {
         return Err(
             "The API address must start with https:// (http:// works only for this computer)."
@@ -138,7 +166,7 @@ fn parse_address(text: &str) -> Result<Address, String> {
     Ok(Address {
         https,
         host,
-        path: path.trim_end_matches('/').to_string(),
+        path: uri.path().trim_end_matches('/').to_string(),
     })
 }
 
@@ -168,19 +196,18 @@ impl Api {
                 format!("{base}/messages")
             }
         };
-        Ok(format!("{scheme}://{}{path}", a.host))
+        let url = format!("{scheme}://{}{path}", a.host);
+        // The host a request goes to is the host keys are kept under.
+        let parsed: ureq::http::Uri = url.parse().map_err(|_| BAD_ADDRESS.to_string())?;
+        if parsed.authority().map(|x| x.as_str()) != Some(a.host.as_str()) {
+            return Err(BAD_ADDRESS.into());
+        }
+        Ok(url)
     }
 
     fn body(&self, prompt: &str) -> serde_json::Value {
         match self.kind {
-            Kind::OpenAi => serde_json::json!({
-                "model": self.model,
-                "stream": true,
-                "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
-                ],
-            }),
+            Kind::OpenAi => chat_body(&self.model, prompt),
             Kind::Anthropic => serde_json::json!({
                 "model": self.model,
                 "stream": true,
@@ -224,16 +251,6 @@ pub fn missing_key_message(host: &str) -> String {
     format!("No API key is saved for {host}. Add it in Settings.")
 }
 
-/// What one server-sent line adds to the answer.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Line {
-    Text(String),
-    /// The answer is complete.
-    Done,
-    Error(String),
-    Nothing,
-}
-
 /// Reads one line of the event stream. Only `data:` lines matter: the JSON
 /// holds its own type.
 pub fn parse_line(kind: Kind, line: &str) -> Line {
@@ -260,15 +277,25 @@ pub fn parse_line(kind: Kind, line: &str) -> Line {
             {
                 return Line::Text(t.to_string());
             }
-            match choice.and_then(|c| c.get("finish_reason")) {
-                Some(r) if !r.is_null() => Line::Done,
-                _ => Line::Nothing,
+            match choice
+                .and_then(|c| c.get("finish_reason"))
+                .and_then(|r| r.as_str())
+            {
+                Some("length") => Line::Truncated,
+                Some(_) => Line::Done,
+                None => Line::Nothing,
             }
         }
         Kind::Anthropic => match v.get("type").and_then(|t| t.as_str()) {
             Some("content_block_delta") => {
                 match v.pointer("/delta/text").and_then(|t| t.as_str()) {
                     Some(t) if !t.is_empty() => Line::Text(t.to_string()),
+                    _ => Line::Nothing,
+                }
+            }
+            Some("message_delta") => {
+                match v.pointer("/delta/stop_reason").and_then(|r| r.as_str()) {
+                    Some("max_tokens") => Line::Truncated,
                     _ => Line::Nothing,
                 }
             }
@@ -329,34 +356,120 @@ fn failure_message(f: &Failure, host: &str) -> String {
     }
 }
 
+/// Trusted certificate authorities: the system's, then the bundled list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Roots {
+    System,
+    Bundled,
+}
+
+/// Files that hold the system's certificate authorities, PEM encoded.
+const SYSTEM_ROOT_FILES: [&str; 4] = [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+];
+
+/// The certificates in PEM text; anything else in it is skipped.
+fn certs_in(pem: &[u8]) -> Vec<ureq::tls::Certificate<'static>> {
+    ureq::tls::parse_pem(pem)
+        .filter_map(|item| match item {
+            Ok(ureq::tls::PemItem::Certificate(c)) => Some(c.to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The system's authorities, read once; none when no file holds any.
+fn system_roots() -> Option<&'static Arc<Vec<ureq::tls::Certificate<'static>>>> {
+    static ROOTS: OnceLock<Option<Arc<Vec<ureq::tls::Certificate<'static>>>>> = OnceLock::new();
+    ROOTS
+        .get_or_init(|| {
+            let from_env = std::env::var("SSL_CERT_FILE").ok();
+            from_env
+                .iter()
+                .map(String::as_str)
+                .chain(SYSTEM_ROOT_FILES)
+                .find_map(|f| {
+                    let certs = certs_in(&std::fs::read(f).ok()?);
+                    (!certs.is_empty()).then(|| Arc::new(certs))
+                })
+        })
+        .as_ref()
+}
+
+/// The authorities to try, in order: the system's when it has any, and the bundled list.
+fn root_choices() -> Vec<Roots> {
+    if system_roots().is_some() {
+        vec![Roots::System, Roots::Bundled]
+    } else {
+        vec![Roots::Bundled]
+    }
+}
+
+fn agent(loopback: bool, roots: Roots, limits: Limits) -> ureq::Agent {
+    let root_certs = match (roots, system_roots()) {
+        (Roots::System, Some(certs)) => ureq::tls::RootCerts::Specific(certs.clone()),
+        _ => ureq::tls::RootCerts::WebPki,
+    };
+    let mut config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .timeout_connect(Some(CONNECT.min(limits.total)))
+        .timeout_recv_response(Some(limits.idle.min(limits.total)))
+        .timeout_global(Some(limits.total))
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(root_certs)
+                .build(),
+        );
+    if loopback {
+        config = config.proxy(None);
+    }
+    config.build().into()
+}
+
 /// Sends the request on its own thread, which may block on the network, and
-/// reports what comes back. The thread ends when the connection does.
+/// reports what comes back. The key is let go as soon as the request is sent;
+/// the thread ends when the connection does, or at the question's time limit.
 fn request(
     url: String,
     body: String,
     headers: Vec<(&'static str, String)>,
     loopback: bool,
+    limits: Limits,
     tx: std::sync::mpsc::Sender<Part>,
 ) {
-    let mut config = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .max_redirects_will_error(false)
-        .timeout_global(Some(Duration::from_secs(20 * 60)));
-    if loopback {
-        config = config.proxy(None);
-    }
-    let agent: ureq::Agent = config.build().into();
-    let mut req = agent.post(&url).header("Content-Type", "application/json");
-    for (k, v) in &headers {
-        req = req.header(*k, v);
-    }
-    let response = match req.send(body) {
-        Ok(r) => r,
-        Err(e) => {
-            let _ = tx.send(Part::Failed(failure_of(&e)));
-            return;
+    let mut response = None;
+    let mut failure = Failure::Other;
+    for roots in root_choices() {
+        let mut req = agent(loopback, roots, limits)
+            .post(&url)
+            .header("Content-Type", "application/json");
+        for (k, v) in &headers {
+            req = req.header(*k, v);
         }
+        match req.send(&body) {
+            Ok(r) => {
+                response = Some(r);
+                break;
+            }
+            Err(e) => {
+                failure = failure_of(&e);
+                // Only a certificate the system's list does not trust is worth
+                // another try with the bundled list.
+                if !matches!(failure, Failure::Secure) {
+                    break;
+                }
+            }
+        }
+    }
+    drop(headers);
+    let Some(response) = response else {
+        let _ = tx.send(Part::Failed(failure));
+        return;
     };
     let status = response.status().as_u16();
     if tx.send(Part::Status(status)).is_err() || !(200..300).contains(&status) {
@@ -387,31 +500,58 @@ fn fail(out: &Sender<Event>, message: String) {
     let _ = out.blocking_send(Event::Failed(message));
 }
 
-/// Looks the key up with a time limit; the keyring may be waiting on a person.
-fn find_key(keyring: &dyn Keyring, host: &str) -> Result<Key, String> {
-    let found = std::thread::scope(|scope| {
-        let (tx, rx) = channel();
-        scope.spawn(move || {
-            let _ = tx.send(keyring.get(host));
-        });
-        rx.recv_timeout(KEYRING_WAIT)
-            .unwrap_or(Err(KeyringError::Failed("timed out".into())))
+/// Looks the key up on a thread of its own, so a keyring that never answers
+/// (it may be waiting on a person) costs neither a dismissed question nor more
+/// than `wait`. None when the question was dismissed meanwhile.
+fn find_key(
+    keyring: Arc<dyn Keyring>,
+    host: &str,
+    out: &Sender<Event>,
+    wait: Duration,
+) -> Option<Result<Key, String>> {
+    let (tx, rx) = channel();
+    let asked = host.to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(keyring.get(&asked));
     });
-    match found {
+    let start = Instant::now();
+    let found = loop {
+        match rx.recv_timeout(POLL) {
+            Ok(found) => break found,
+            Err(RecvTimeoutError::Timeout) => {
+                if out.is_closed() {
+                    return None;
+                }
+                if start.elapsed() > wait {
+                    return Some(Err("The keyring did not answer in time.".into()));
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                return Some(Err(KeyringError::Failed("thread ended".into()).message()));
+            }
+        }
+    };
+    Some(match found {
         Ok(Some(key)) => Ok(key),
         Ok(None) => Err(missing_key_message(host)),
         Err(e) => Err(e.message()),
-    }
+    })
 }
 
 /// Asks the API one question and sends the answer as it streams in. Blocks
 /// until the answer ends or nobody is listening, noticing the latter within a
 /// tenth of a second.
-pub fn ask(api: &Api, keyring: &dyn Keyring, prompt: &str, out: &Sender<Event>) {
-    ask_within(api, keyring, prompt, out, IDLE);
+pub fn ask(api: &Api, keyring: Arc<dyn Keyring>, prompt: &str, out: &Sender<Event>) {
+    ask_within(api, keyring, prompt, out, LIMITS);
 }
 
-fn ask_within(api: &Api, keyring: &dyn Keyring, prompt: &str, out: &Sender<Event>, idle: Duration) {
+fn ask_within(
+    api: &Api,
+    keyring: Arc<dyn Keyring>,
+    prompt: &str,
+    out: &Sender<Event>,
+    limits: Limits,
+) {
     let (url, host) = match (api.endpoint(), api.host()) {
         (Ok(u), Some(h)) => (u, h),
         (Err(e), _) => return fail(out, e),
@@ -420,9 +560,10 @@ fn ask_within(api: &Api, keyring: &dyn Keyring, prompt: &str, out: &Sender<Event
     if api.model.trim().is_empty() {
         return fail(out, "No model name is set. Add one in Settings.".into());
     }
-    let key = match find_key(keyring, &host) {
-        Ok(k) => k,
-        Err(m) => return fail(out, m),
+    let key = match find_key(keyring, &host, out, limits.keyring) {
+        None => return,
+        Some(Err(m)) => return fail(out, m),
+        Some(Ok(k)) => k,
     };
     let (tx, rx) = channel();
     let (body, headers, loopback) = (
@@ -431,11 +572,10 @@ fn ask_within(api: &Api, keyring: &dyn Keyring, prompt: &str, out: &Sender<Event
         is_loopback(&host),
     );
     drop(key);
-    std::thread::spawn(move || request(url, body, headers, loopback, tx));
+    std::thread::spawn(move || request(url, body, headers, loopback, limits, tx));
 
-    let mut splitter = LineSplitter::default();
-    let mut text_bytes = 0usize;
-    let mut done = false;
+    let kind = api.kind;
+    let mut driver = Driver::new(out, move |line| parse_line(kind, line));
     let mut last = Instant::now();
     let mut status = None;
     loop {
@@ -445,7 +585,7 @@ fn ask_within(api: &Api, keyring: &dyn Keyring, prompt: &str, out: &Sender<Event
                 if out.is_closed() {
                     return;
                 }
-                if last.elapsed() > idle {
+                if last.elapsed() > limits.idle {
                     return fail(out, format!("{host} stopped answering."));
                 }
                 continue;
@@ -465,64 +605,20 @@ fn ask_within(api: &Api, keyring: &dyn Keyring, prompt: &str, out: &Sender<Event
             Part::Failed(f) => return fail(out, failure_message(&f, &host)),
             Part::End => break,
             Part::Data(bytes) => {
-                for piece in splitter.push(&bytes) {
-                    if !piece.ends_line {
-                        continue;
-                    }
-                    match handle(api.kind, &piece.text, out, &mut text_bytes) {
-                        Flow::Go => {}
-                        Flow::Done => done = true,
-                        Flow::Stop => return,
-                    }
+                if !driver.push(&bytes) {
+                    return;
                 }
             }
         }
     }
-    if let Some(last) = splitter.finish() {
-        match handle(api.kind, &last.text, out, &mut text_bytes) {
-            Flow::Done => done = true,
-            Flow::Stop => return,
-            Flow::Go => {}
-        }
+    if !driver.finish() {
+        return;
     }
-    if status.is_some() && done {
-        let _ = out.blocking_send(Event::Finished);
-    } else {
+    if status.is_none() || !driver.end() {
         fail(
             out,
             "The API stopped before the answer was complete.".into(),
         );
-    }
-}
-
-enum Flow {
-    Go,
-    Done,
-    Stop,
-}
-
-fn handle(kind: Kind, line: &str, out: &Sender<Event>, text_bytes: &mut usize) -> Flow {
-    match parse_line(kind, line.trim_end_matches('\r')) {
-        Line::Text(t) => {
-            *text_bytes += t.len();
-            if *text_bytes > ANSWER_LIMIT {
-                fail(out, "The answer was too long.".into());
-                return Flow::Stop;
-            }
-            if out
-                .blocking_send(Event::Text(strip_terminal_codes(&t)))
-                .is_err()
-            {
-                return Flow::Stop;
-            }
-            Flow::Go
-        }
-        Line::Error(m) => {
-            fail(out, m);
-            Flow::Stop
-        }
-        Line::Done => Flow::Done,
-        Line::Nothing => Flow::Go,
     }
 }
 

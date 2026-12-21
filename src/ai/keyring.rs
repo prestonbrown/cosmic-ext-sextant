@@ -577,7 +577,8 @@ mod tests {
         let kr = bus.service();
         kr.set("a.test", &key("sk-test-mine")).unwrap();
         let s = session_on(&bus);
-        let other = OwnedObjectPath::try_from("/org/freedesktop/secrets/collection/session").unwrap();
+        let other =
+            OwnedObjectPath::try_from("/org/freedesktop/secrets/collection/session").unwrap();
         create_item(&s, &other, "a.test", &key("sk-test-planted")).unwrap();
         assert_eq!(kr.get("a.test"), Ok(Some(key("sk-test-mine"))));
         kr.set("a.test", &key("sk-test-mine-2")).unwrap();
@@ -586,7 +587,11 @@ mod tests {
         assert_eq!(kr.get("a.test"), Ok(None));
         let default = s.default_collection().unwrap();
         assert_eq!(s.find("a.test", &default).unwrap().len(), 0);
-        assert_eq!(s.find("a.test", &other).unwrap().len(), 1, "someone else's item stays");
+        assert_eq!(
+            s.find("a.test", &other).unwrap().len(),
+            1,
+            "someone else's item stays"
+        );
     }
 
     fn fake(opts: FakeOptions) -> (PrivateBus, FakeSecrets) {
@@ -601,7 +606,10 @@ mod tests {
             create_prompt: true,
             ..Default::default()
         });
-        assert_eq!(bus.service().set("a.test", &key("k")), Err(KeyringError::Locked));
+        assert_eq!(
+            bus.service().set("a.test", &key("k")),
+            Err(KeyringError::Locked)
+        );
     }
 
     #[test]
@@ -620,7 +628,10 @@ mod tests {
             no_default: true,
             ..Default::default()
         });
-        assert_eq!(bus.service().set("a.test", &key("k")), Err(KeyringError::NoDefault));
+        assert_eq!(
+            bus.service().set("a.test", &key("k")),
+            Err(KeyringError::NoDefault)
+        );
         assert_eq!(bus.service().get("a.test"), Err(KeyringError::NoDefault));
         assert_eq!(
             KeyringError::NoDefault.message(),
