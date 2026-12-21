@@ -254,6 +254,8 @@ account status. It does not record queries unless `SEXTANT_TRACE=1` is set.
   list protocols a launcher needs, and a workaround through `flatpak-spawn` would defeat the
   sandbox.
 - It searches file and folder names, not file contents.
+- A copied image or file thumbnail over 36 megapixels, or more than 16,384 pixels on a side, shows
+  no picture. A very tall full-page screenshot can hit the side limit.
 - It is a launcher, not a window switcher: windows are one kind of result.
 - COSMIC only. Other wlroots compositors may work and are not tested.
 - It has been tested in a headless desktop and on the author's COSMIC machine. Items that
