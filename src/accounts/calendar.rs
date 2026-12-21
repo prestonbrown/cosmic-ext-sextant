@@ -165,11 +165,11 @@ impl Calendar {
     }
 
     fn refresh(&mut self) {
-        if let Ok(s) = self.shared.try_lock() {
-            if s.version != self.version {
-                self.snapshot = s.events.clone();
-                self.version = s.version;
-            }
+        if let Ok(s) = self.shared.try_lock()
+            && s.version != self.version
+        {
+            self.snapshot = s.events.clone();
+            self.version = s.version;
         }
     }
 

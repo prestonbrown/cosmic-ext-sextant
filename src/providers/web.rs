@@ -71,10 +71,9 @@ fn route(query: &str) -> Option<(&'static str, &'static str, &str)> {
         if let Some((_, site, url)) = SHORTCUTS
             .iter()
             .find(|(k, _, _)| k.eq_ignore_ascii_case(word))
+            && !rest.is_empty()
         {
-            if !rest.is_empty() {
-                return Some((site, url, rest));
-            }
+            return Some((site, url, rest));
         }
     }
     Some((DEFAULT.0, DEFAULT.1, query))

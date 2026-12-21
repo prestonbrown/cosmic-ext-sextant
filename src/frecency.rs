@@ -23,10 +23,10 @@ impl Frecency {
         if let Ok(text) = std::fs::read_to_string(&path) {
             for line in text.lines() {
                 let mut f = line.split('\t');
-                if let (Some(k), Some(c), Some(t)) = (f.next(), f.next(), f.next()) {
-                    if let (Ok(c), Ok(t)) = (c.parse(), t.parse()) {
-                        picks.insert(k.to_string(), (c, t));
-                    }
+                if let (Some(k), Some(c), Some(t)) = (f.next(), f.next(), f.next())
+                    && let (Ok(c), Ok(t)) = (c.parse(), t.parse())
+                {
+                    picks.insert(k.to_string(), (c, t));
                 }
             }
         }

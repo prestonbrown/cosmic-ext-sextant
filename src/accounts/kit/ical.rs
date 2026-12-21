@@ -185,10 +185,9 @@ pub fn parse_events(text: &str, floating: Tz) -> Vec<Event> {
                 let done = stack.pop();
                 if done.as_deref() == Some("VEVENT")
                     && stack.last().map(String::as_str) != Some("VEVENT")
+                    && let Some(e) = cur.take().and_then(|r| build(r, floating))
                 {
-                    if let Some(e) = cur.take().and_then(|r| build(r, floating)) {
-                        events.push(e);
-                    }
+                    events.push(e);
                 }
             }
             // Only properties of the VEVENT itself, not of a nested VALARM.

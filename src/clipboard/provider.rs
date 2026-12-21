@@ -134,11 +134,11 @@ impl Clipboard {
     /// this instant means one keystroke searches the previous list.
     fn refresh(&mut self) {
         let Some(shared) = &self.shared else { return };
-        if let Ok(s) = shared.try_lock() {
-            if s.version != self.version {
-                self.snapshot = s.entries.clone();
-                self.version = s.version;
-            }
+        if let Ok(s) = shared.try_lock()
+            && s.version != self.version
+        {
+            self.snapshot = s.entries.clone();
+            self.version = s.version;
         }
     }
 
@@ -329,15 +329,15 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
                 .ok()
                 .and_then(|h| u8::from_str_radix(h, 16).ok())
-            {
-                out.push(v);
-                i += 3;
-                continue;
-            }
+        {
+            out.push(v);
+            i += 3;
+            continue;
         }
         out.push(b[i]);
         i += 1;

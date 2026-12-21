@@ -3,7 +3,6 @@
 //! files there, so nothing touches the user's bus, keyring or document portal.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -147,10 +146,6 @@ impl PrivateBus {
 
     pub fn service(&self) -> SecretService {
         SecretService::at(&self.address)
-    }
-
-    pub fn dir(&self) -> &Path {
-        self.dir.path()
     }
 }
 

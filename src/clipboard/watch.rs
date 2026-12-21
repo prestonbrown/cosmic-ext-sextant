@@ -514,14 +514,13 @@ impl State {
             .pending
             .as_ref()
             .is_some_and(|p| Instant::now() >= p.deadline)
+            && let Some(p) = self.pending.take()
         {
-            if let Some(p) = self.pending.take() {
-                log(&format!(
-                    "clipboard: a source did not finish {} in time",
-                    p.pick.mime
-                ));
-                p.offer.destroy();
-            }
+            log(&format!(
+                "clipboard: a source did not finish {} in time",
+                p.pick.mime
+            ));
+            p.offer.destroy();
         }
     }
 
@@ -744,13 +743,12 @@ fn run(dir: PathBuf, shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, wake: Arc<Ow
                 wl = None;
                 continue;
             }
-            if let Err(e) = conn.flush() {
-                if !matches!(&e, wayland_client::backend::WaylandError::Io(io) if io.kind() == io::ErrorKind::WouldBlock)
-                {
-                    log(&format!("clipboard: connection lost: {e}"));
-                    wl = None;
-                    continue;
-                }
+            if let Err(e) = conn.flush()
+                && !matches!(&e, wayland_client::backend::WaylandError::Io(io) if io.kind() == io::ErrorKind::WouldBlock)
+            {
+                log(&format!("clipboard: connection lost: {e}"));
+                wl = None;
+                continue;
             }
             match queue.prepare_read() {
                 Some(g) => guard = Some(g),
@@ -797,16 +795,13 @@ fn run(dir: PathBuf, shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, wake: Arc<Ow
             return;
         }
         let ready = |at: Option<usize>| at.is_some_and(|i| fds[i].revents != 0);
-        if let Some(g) = guard {
-            if ready(wayland_at) {
-                if let Err(e) = g.read() {
-                    if !matches!(&e, wayland_client::backend::WaylandError::Io(io) if io.kind() == io::ErrorKind::WouldBlock)
-                    {
-                        log(&format!("clipboard: connection lost: {e}"));
-                        wl = None;
-                    }
-                }
-            }
+        if let Some(g) = guard
+            && ready(wayland_at)
+            && let Err(e) = g.read()
+            && !matches!(&e, wayland_client::backend::WaylandError::Io(io) if io.kind() == io::ErrorKind::WouldBlock)
+        {
+            log(&format!("clipboard: connection lost: {e}"));
+            wl = None;
         }
         if ready(pipe_at) {
             state.read_pending();

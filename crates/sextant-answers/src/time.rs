@@ -199,10 +199,10 @@ fn take_clock<'a, 'b>(words: &'b [&'a str]) -> Option<(NaiveTime, &'b [&'a str])
         _ => {}
     }
     // "3 pm" as two words.
-    if let Some(&meridiem) = words.get(1).filter(|w| matches!(**w, "am" | "pm")) {
-        if let Some(t) = parse_clock(&format!("{first}{meridiem}")) {
-            return Some((t, &words[2..]));
-        }
+    if let Some(&meridiem) = words.get(1).filter(|w| matches!(**w, "am" | "pm"))
+        && let Some(t) = parse_clock(&format!("{first}{meridiem}"))
+    {
+        return Some((t, &words[2..]));
     }
     parse_clock(first).map(|t| (t, &words[1..]))
 }

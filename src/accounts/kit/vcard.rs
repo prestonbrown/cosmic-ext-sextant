@@ -18,21 +18,24 @@ pub fn unfold(text: &str) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for raw in text.split('\n') {
         let raw = raw.strip_suffix('\r').unwrap_or(raw);
-        if let Some(rest) = raw.strip_prefix([' ', '\t']) {
-            if let Some(last) = lines.last_mut() {
-                last.push_str(rest);
-                continue;
-            }
+        if let Some(rest) = raw.strip_prefix([' ', '\t'])
+            && let Some(last) = lines.last_mut()
+        {
+            last.push_str(rest);
+            continue;
         }
         lines.push(raw.to_string());
     }
     lines
 }
 
+/// Name, parameters and raw value of one content line.
+pub type SplitLine<'a> = (String, Vec<(String, String)>, &'a str);
+
 /// Splits `NAME;PARAM=V;PARAM=V:VALUE` at the first colon outside quotes.
 /// Returns the upper-cased name without any group prefix, the upper-cased
 /// parameters as (name, value), and the raw value.
-pub fn split_line(line: &str) -> Option<(String, Vec<(String, String)>, &str)> {
+pub fn split_line(line: &str) -> Option<SplitLine<'_>> {
     let mut quoted = false;
     let mut colon = None;
     for (i, c) in line.char_indices() {

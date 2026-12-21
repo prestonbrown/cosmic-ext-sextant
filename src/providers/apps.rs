@@ -366,9 +366,7 @@ fn program_name(exec: &str) -> Option<&str> {
     }
     let name = first.rsplit('/').next()?;
     if name == "flatpak" {
-        let app_id = words
-            .filter(|w| !w.starts_with('-') && !w.starts_with('%') && *w != "run")
-            .next()?;
+        let app_id = words.find(|w| !w.starts_with('-') && !w.starts_with('%') && *w != "run")?;
         return app_id.rsplit('.').next();
     }
     Some(name)
@@ -606,7 +604,7 @@ mod tests {
 
     fn titles(p: &mut Apps, q: &str) -> Vec<String> {
         let mut items = p.query(q);
-        items.sort_by(|a, b| b.score.cmp(&a.score));
+        items.sort_by_key(|i| std::cmp::Reverse(i.score));
         items.into_iter().map(|i| i.title).collect()
     }
 

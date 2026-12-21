@@ -63,11 +63,11 @@ impl Contacts {
     /// Takes the refresh thread's list when it changed. A lock the thread holds
     /// at this instant means this keystroke searches the previous list.
     fn refresh(&mut self) {
-        if let Ok(s) = self.shared.try_lock() {
-            if s.version != self.version {
-                self.snapshot = s.contacts.clone();
-                self.version = s.version;
-            }
+        if let Ok(s) = self.shared.try_lock()
+            && s.version != self.version
+        {
+            self.snapshot = s.contacts.clone();
+            self.version = s.version;
         }
     }
 
