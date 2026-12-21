@@ -3,15 +3,19 @@
 //! belongs to the host it was saved for: changing the API address never sends
 //! an old key somewhere new.
 //!
-//! The session with the keyring uses the Secret Service's `plain` algorithm: the
-//! secret crosses the user's own session bus unencrypted, as with every client
-//! that does not negotiate encryption.
+//! The session with the keyring is encrypted (see [`super::dh`]), as libsecret
+//! does; only a service that refuses that gets the `plain` algorithm, where the
+//! secret crosses the user's own session bus unencrypted. Only items in the
+//! default collection are read, replaced or deleted, so an item with the same
+//! attributes elsewhere never shadows the saved key.
 
 use std::collections::HashMap;
 use std::fmt;
 
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+
+use super::dh::{self, Cipher, Exchange};
 
 const SERVICE: &str = "org.freedesktop.secrets";
 const SERVICE_PATH: &str = "/org/freedesktop/secrets";
@@ -51,6 +55,8 @@ pub enum KeyringError {
     Absent,
     /// The keyring is locked and only its own prompt can unlock it.
     Locked,
+    /// The keyring has no default collection to keep the key in.
+    NoDefault,
     /// Anything else the keyring said.
     Failed(String),
 }
@@ -63,6 +69,9 @@ impl KeyringError {
                 "No keyring is running, so the API key cannot be read or saved.".into()
             }
             KeyringError::Locked => "The keyring is locked. Unlock it, then try again.".into(),
+            KeyringError::NoDefault => {
+                "The keyring has no default collection to keep the key in.".into()
+            }
             KeyringError::Failed(_) => "The keyring did not answer as expected.".into(),
         }
     }
@@ -193,25 +202,90 @@ fn failed(what: &str, e: zbus::Error) -> KeyringError {
     KeyringError::Failed(what.to_string())
 }
 
+/// How a session protects secrets on the bus.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Algorithm {
+    Encrypted,
+    Plain,
+}
+
 /// One open session with the service; closed on drop.
 struct Session {
     conn: Connection,
     service: Proxy<'static>,
     path: OwnedObjectPath,
+    cipher: Option<Cipher>,
 }
 
 impl Session {
+    /// Encrypted when the service allows it, else plain.
     fn open(conn: Connection) -> Result<Session, KeyringError> {
+        Session::open_with(conn, &[Algorithm::Encrypted, Algorithm::Plain])
+    }
+
+    /// The first of `algorithms` the service accepts.
+    fn open_with(conn: Connection, algorithms: &[Algorithm]) -> Result<Session, KeyringError> {
         let service = Proxy::new(&conn, SERVICE, SERVICE_PATH, SERVICE_IFACE)
             .map_err(|e| failed("proxy", e))?;
-        let (_, path): (OwnedValue, OwnedObjectPath) = service
-            .call("OpenSession", &("plain", Value::from("")))
-            .map_err(|e| failed("open session", e))?;
-        Ok(Session {
-            conn,
-            service,
-            path,
-        })
+        let mut last = KeyringError::Failed("open session".into());
+        for algorithm in algorithms {
+            let attempt = match algorithm {
+                Algorithm::Plain => service
+                    .call("OpenSession", &("plain", Value::from("")))
+                    .map(|(_, path): (OwnedValue, OwnedObjectPath)| (path, None)),
+                Algorithm::Encrypted => {
+                    let Some(exchange) = Exchange::new() else {
+                        continue;
+                    };
+                    service
+                        .call::<_, _, (OwnedValue, OwnedObjectPath)>(
+                            "OpenSession",
+                            &(dh::ALGORITHM, Value::from(exchange.public())),
+                        )
+                        .map(|(theirs, path)| {
+                            let cipher = Vec::<u8>::try_from(theirs)
+                                .ok()
+                                .and_then(|t| exchange.finish(&t));
+                            (path, cipher)
+                        })
+                }
+            };
+            match attempt {
+                Ok((path, cipher)) if *algorithm == Algorithm::Plain || cipher.is_some() => {
+                    return Ok(Session {
+                        conn,
+                        service,
+                        path,
+                        cipher,
+                    });
+                }
+                Ok(_) => last = KeyringError::Failed("open session".into()),
+                Err(e) => {
+                    if is_absent(&e) {
+                        return Err(KeyringError::Absent);
+                    }
+                    last = failed("open session", e);
+                }
+            }
+        }
+        Err(last)
+    }
+
+    /// The `(parameters, value)` that carry `secret` over this session.
+    fn wrap(&self, secret: &[u8]) -> Result<(Vec<u8>, Vec<u8>), KeyringError> {
+        match &self.cipher {
+            None => Ok((Vec::new(), secret.to_vec())),
+            Some(c) => c
+                .encrypt(secret)
+                .ok_or_else(|| KeyringError::Failed("encrypt".into())),
+        }
+    }
+
+    fn unwrap(&self, parameters: &[u8], value: &[u8]) -> Option<Vec<u8>> {
+        match &self.cipher {
+            None => Some(value.to_vec()),
+            Some(c) => c.decrypt(parameters, value),
+        }
     }
 
     fn proxy(
@@ -228,24 +302,52 @@ impl Session {
             .service
             .call("Unlock", &(objects,))
             .map_err(|e| failed("unlock", e))?;
-        if prompt.as_str() != NONE {
-            return Err(KeyringError::Locked);
-        }
+        no_prompt(&prompt)?;
         Ok(done)
     }
 
-    /// The items saved for `host`, unlocked when they can be.
-    fn find(&self, host: &str) -> Result<Vec<OwnedObjectPath>, KeyringError> {
+    /// The collection new keys go to.
+    fn default_collection(&self) -> Result<OwnedObjectPath, KeyringError> {
+        let path: OwnedObjectPath = self
+            .service
+            .call("ReadAlias", &("default",))
+            .map_err(|e| failed("find the default keyring", e))?;
+        if path.as_str() == NONE {
+            return Err(KeyringError::NoDefault);
+        }
+        Ok(path)
+    }
+
+    /// The items saved for `host` in `collection`, unlocked when they can be.
+    fn find(
+        &self,
+        host: &str,
+        collection: &OwnedObjectPath,
+    ) -> Result<Vec<OwnedObjectPath>, KeyringError> {
         let (open, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = self
             .service
             .call("SearchItems", &(attributes(host),))
             .map_err(|e| failed("search", e))?;
-        if locked.is_empty() {
-            return Ok(open);
+        let prefix = format!("{}/", collection.as_str());
+        let ours = |v: Vec<OwnedObjectPath>| -> Vec<OwnedObjectPath> {
+            v.into_iter()
+                .filter(|p| p.as_str().starts_with(&prefix))
+                .collect()
+        };
+        let (mut all, locked) = (ours(open), ours(locked));
+        if !locked.is_empty() {
+            all.extend(self.unlock(&locked)?);
         }
-        let mut all = open;
-        all.extend(self.unlock(&locked)?);
         Ok(all)
+    }
+}
+
+/// Ok when the service needs no prompt; Locked when only a prompt would do.
+fn no_prompt(prompt: &OwnedObjectPath) -> Result<(), KeyringError> {
+    if prompt.as_str() == NONE {
+        Ok(())
+    } else {
+        Err(KeyringError::Locked)
     }
 }
 
@@ -261,8 +363,31 @@ type RawSecret = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
 
 impl Keyring for SecretService {
     fn get(&self, host: &str) -> Result<Option<Key>, KeyringError> {
+        self.get_with(host, &[Algorithm::Encrypted, Algorithm::Plain])
+    }
+
+    fn set(&self, host: &str, key: &Key) -> Result<(), KeyringError> {
+        self.set_with(host, key, &[Algorithm::Encrypted, Algorithm::Plain])
+    }
+
+    fn remove(&self, host: &str) -> Result<(), KeyringError> {
         let s = Session::open(self.connect()?)?;
-        let items = s.find(host)?;
+        let default = s.default_collection()?;
+        for item in s.find(host, &default)? {
+            let proxy = s.proxy(&item, ITEM_IFACE)?;
+            let prompt: OwnedObjectPath =
+                proxy.call("Delete", &()).map_err(|e| failed("delete", e))?;
+            no_prompt(&prompt)?;
+        }
+        Ok(())
+    }
+}
+
+impl SecretService {
+    fn get_with(&self, host: &str, algorithms: &[Algorithm]) -> Result<Option<Key>, KeyringError> {
+        let s = Session::open_with(self.connect()?, algorithms)?;
+        let default = s.default_collection()?;
+        let items = s.find(host, &default)?;
         if items.is_empty() {
             return Ok(None);
         }
@@ -273,19 +398,18 @@ impl Keyring for SecretService {
         Ok(items
             .iter()
             .find_map(|i| secrets.get(i))
-            .and_then(|(_, _, value, _)| Key::new(&String::from_utf8_lossy(value))))
+            .and_then(|(_, parameters, value, _)| s.unwrap(parameters, value))
+            .and_then(|plain| Key::new(&String::from_utf8_lossy(&plain))))
     }
 
-    fn set(&self, host: &str, key: &Key) -> Result<(), KeyringError> {
-        let s = Session::open(self.connect()?)?;
-        let (default,): (OwnedObjectPath,) = s
-            .service
-            .call("ReadAlias", &("default",))
-            .map(|p: OwnedObjectPath| (p,))
-            .map_err(|e| failed("find the default keyring", e))?;
-        if default.as_str() == NONE {
-            return Err(KeyringError::Failed("no default keyring".into()));
-        }
+    fn set_with(
+        &self,
+        host: &str,
+        key: &Key,
+        algorithms: &[Algorithm],
+    ) -> Result<(), KeyringError> {
+        let s = Session::open_with(self.connect()?, algorithms)?;
+        let default = s.default_collection()?;
         let collection = s.proxy(&default, COLLECTION_IFACE)?;
         let locked: bool = collection
             .get_property("Locked")
@@ -293,48 +417,40 @@ impl Keyring for SecretService {
         if locked {
             s.unlock(std::slice::from_ref(&default))?;
         }
-        let props = HashMap::from([
-            (
-                "org.freedesktop.Secret.Item.Label",
-                Value::from("Sextant: API key for Ask AI"),
-            ),
-            (
-                "org.freedesktop.Secret.Item.Attributes",
-                Value::from(
-                    attributes(host)
-                        .into_iter()
-                        .map(|(k, v)| (k.to_string(), v.to_string()))
-                        .collect::<HashMap<String, String>>(),
-                ),
-            ),
-        ]);
-        let secret: (&ObjectPath<'_>, Vec<u8>, Vec<u8>, &str) = (
-            &s.path,
-            Vec::new(),
-            key.expose().as_bytes().to_vec(),
-            "text/plain",
-        );
-        let (_, prompt): (OwnedObjectPath, OwnedObjectPath) = collection
-            .call("CreateItem", &(props, secret, true))
-            .map_err(|e| failed("save", e))?;
-        if prompt.as_str() != NONE {
-            return Err(KeyringError::Locked);
-        }
-        Ok(())
+        create_item(&s, &default, host, key)
     }
+}
 
-    fn remove(&self, host: &str) -> Result<(), KeyringError> {
-        let s = Session::open(self.connect()?)?;
-        for item in s.find(host)? {
-            let proxy = s.proxy(&item, ITEM_IFACE)?;
-            let prompt: OwnedObjectPath =
-                proxy.call("Delete", &()).map_err(|e| failed("delete", e))?;
-            if prompt.as_str() != NONE {
-                return Err(KeyringError::Locked);
-            }
-        }
-        Ok(())
-    }
+/// Saves `key` for `host` in `collection`, replacing the item with the same attributes there.
+fn create_item(
+    s: &Session,
+    collection: &OwnedObjectPath,
+    host: &str,
+    key: &Key,
+) -> Result<(), KeyringError> {
+    let props = HashMap::from([
+        (
+            "org.freedesktop.Secret.Item.Label",
+            Value::from("Sextant: API key for Ask AI"),
+        ),
+        (
+            "org.freedesktop.Secret.Item.Attributes",
+            Value::from(
+                attributes(host)
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect::<HashMap<String, String>>(),
+            ),
+        ),
+    ]);
+    let (parameters, value) = s.wrap(key.expose().as_bytes())?;
+    let secret: (&ObjectPath<'_>, Vec<u8>, Vec<u8>, &str) =
+        (&s.path, parameters, value, "text/plain");
+    let (_, prompt): (OwnedObjectPath, OwnedObjectPath) = s
+        .proxy(collection, COLLECTION_IFACE)?
+        .call("CreateItem", &(props, secret, true))
+        .map_err(|e| failed("save", e))?;
+    no_prompt(&prompt)
 }
 
 // One-line results for Settings.
@@ -375,6 +491,7 @@ pub fn remove_line(keyring: &dyn Keyring, host: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fake_secrets::{FakeOptions, FakeSecrets};
     use super::super::private_bus::PrivateBus;
     use super::*;
 
@@ -429,6 +546,86 @@ mod tests {
         let kr = bus.service();
         assert_eq!(kr.get("a.test"), Err(KeyringError::Locked));
         assert_eq!(kr.set("a.test", &key("new")), Err(KeyringError::Locked));
+    }
+
+    fn session_on(bus: &PrivateBus) -> Session {
+        Session::open(bus.service().connect().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_real_keyring_gets_an_encrypted_session_and_plain_clients_interoperate() {
+        let bus = PrivateBus::with_keyring(Some("pw"));
+        assert!(session_on(&bus).cipher.is_some(), "no encrypted session");
+        let kr = bus.service();
+        kr.set_with("a.test", &key("sk-test-enc"), &[Algorithm::Encrypted])
+            .unwrap();
+        assert_eq!(
+            kr.get_with("a.test", &[Algorithm::Plain]),
+            Ok(Some(key("sk-test-enc")))
+        );
+        kr.set_with("b.test", &key("sk-test-plain"), &[Algorithm::Plain])
+            .unwrap();
+        assert_eq!(
+            kr.get_with("b.test", &[Algorithm::Encrypted]),
+            Ok(Some(key("sk-test-plain")))
+        );
+    }
+
+    #[test]
+    fn an_item_with_the_same_attributes_in_another_collection_never_wins() {
+        let bus = PrivateBus::with_keyring(Some("pw"));
+        let kr = bus.service();
+        kr.set("a.test", &key("sk-test-mine")).unwrap();
+        let s = session_on(&bus);
+        let other = OwnedObjectPath::try_from("/org/freedesktop/secrets/collection/session").unwrap();
+        create_item(&s, &other, "a.test", &key("sk-test-planted")).unwrap();
+        assert_eq!(kr.get("a.test"), Ok(Some(key("sk-test-mine"))));
+        kr.set("a.test", &key("sk-test-mine-2")).unwrap();
+        assert_eq!(kr.get("a.test"), Ok(Some(key("sk-test-mine-2"))));
+        kr.remove("a.test").unwrap();
+        assert_eq!(kr.get("a.test"), Ok(None));
+        let default = s.default_collection().unwrap();
+        assert_eq!(s.find("a.test", &default).unwrap().len(), 0);
+        assert_eq!(s.find("a.test", &other).unwrap().len(), 1, "someone else's item stays");
+    }
+
+    fn fake(opts: FakeOptions) -> (PrivateBus, FakeSecrets) {
+        let bus = PrivateBus::empty();
+        let f = FakeSecrets::start(&bus.address, opts);
+        (bus, f)
+    }
+
+    #[test]
+    fn a_save_that_wants_a_prompt_is_locked() {
+        let (bus, _f) = fake(FakeOptions {
+            create_prompt: true,
+            ..Default::default()
+        });
+        assert_eq!(bus.service().set("a.test", &key("k")), Err(KeyringError::Locked));
+    }
+
+    #[test]
+    fn a_service_that_refuses_encryption_gets_plain_after_one_try() {
+        let (bus, f) = fake(FakeOptions {
+            refuse_encryption: true,
+            ..Default::default()
+        });
+        bus.service().set("a.test", &key("k")).unwrap();
+        assert_eq!(f.algorithms(), [dh::ALGORITHM, "plain"]);
+    }
+
+    #[test]
+    fn a_keyring_without_a_default_collection_says_so() {
+        let (bus, _f) = fake(FakeOptions {
+            no_default: true,
+            ..Default::default()
+        });
+        assert_eq!(bus.service().set("a.test", &key("k")), Err(KeyringError::NoDefault));
+        assert_eq!(bus.service().get("a.test"), Err(KeyringError::NoDefault));
+        assert_eq!(
+            KeyringError::NoDefault.message(),
+            "The keyring has no default collection to keep the key in."
+        );
     }
 
     #[test]

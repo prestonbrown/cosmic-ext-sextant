@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod custom;
+mod dh;
 mod group;
 pub mod keyring;
 mod lines;
@@ -18,6 +19,8 @@ mod workdir;
 mod behavior_tests;
 #[cfg(test)]
 mod fake_api;
+#[cfg(test)]
+mod fake_secrets;
 #[cfg(test)]
 mod private_bus;
 
