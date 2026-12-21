@@ -65,10 +65,13 @@ C library (glibc); the release package is built on Ubuntu 24.04 for that reason.
 
 ## The Super key
 
-The first time the service starts, a notification asks whether Super should open Sextant.
-It asks once. If you do not take it, the empty launcher shows a hint on its first five
-opens. Later, search "super" and press Enter on **Use Sextant for the Super Key**, or use the
-switch in Sextant Settings.
+When the service starts, a notification asks whether Super should open Sextant. COSMIC
+draws no buttons on it: clicking the card opens Sextant Settings, where the switch is. The
+card shows for a few seconds, then waits in the notification history. Choosing "Not now",
+dismissing the card with its X, or using the switch in Settings ends the question. If the
+card goes away any other way, the next service start asks again, up to three starts in all.
+After that, the empty launcher shows a hint on its first five opens. Later, search "super"
+and press Enter on **Use Sextant for the Super Key**, or use the switch in Sextant Settings.
 
 Super and Super+/ run COSMIC's Launcher action. Sextant changes what that action runs: it
 writes the `Launcher` line in

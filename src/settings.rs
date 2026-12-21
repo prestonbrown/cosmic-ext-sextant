@@ -488,6 +488,9 @@ impl Application for Settings {
                 } else {
                     superkey::give_back(&config, &state)
                 };
+                if done.is_ok() {
+                    superkey::settled(&state);
+                }
                 self.super_error = done.err();
                 self.super_state = superkey::state(&config);
             }
