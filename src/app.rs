@@ -5,9 +5,11 @@ use cosmic::app::{Core, Task};
 use cosmic::iced::event::{self, Event};
 use cosmic::iced::keyboard::{self, Key, key::Named};
 use cosmic::iced::mouse;
+use cosmic::iced::platform_specific::runtime::wayland::CornerRadius;
 use cosmic::iced::platform_specific::runtime::wayland::layer_surface::{
     IcedMargin, IcedOutput, SctkLayerSurfaceSettings,
 };
+use cosmic::iced::platform_specific::shell::commands::corner_radius::corner_radius;
 use cosmic::iced::platform_specific::shell::commands::layer_surface::{
     self, Anchor, KeyboardInteractivity, Layer,
 };
@@ -269,7 +271,7 @@ impl Sextant {
             Task::none()
         };
         Task::batch([
-            surface,
+            surface.chain(panel_shape(id)),
             reload_apps,
             self.reload_preview_key(),
             probe,
@@ -1329,6 +1331,33 @@ impl Sextant {
 
 fn surface_width() -> u32 {
     layout::PANEL_WIDTH + 2 * layout::SHADOW_PAD
+}
+
+/// Tells COSMIC where the rounded panel sits inside the surface: the shadow
+/// border as padding, the panel's corners as radii. With a frosted theme the
+/// compositor blurs the background behind the surface, and these keep that
+/// blur inside the rounded panel instead of the whole surface rectangle.
+fn panel_shape(id: window::Id) -> Task<Message> {
+    let radius = layout::PANEL_RADIUS as u32;
+    let pad = layout::SHADOW_PAD as i32;
+    let corners = CornerRadius {
+        top_left: radius,
+        top_right: radius,
+        bottom_left: radius,
+        bottom_right: radius,
+    };
+    // The padding attaches to the corner-radius object, so the radius goes first.
+    corner_radius(id, Some(corners))
+        .discard()
+        .chain(layer_surface::set_padding(
+            id,
+            IcedMargin {
+                top: pad,
+                right: pad,
+                bottom: pad,
+                left: pad,
+            },
+        ))
 }
 
 /// Keys and wheel movements, wherever the pointer is. A widget that scrolls by
