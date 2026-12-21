@@ -31,6 +31,11 @@ fn unquote(query: &str) -> &str {
 }
 
 pub(crate) fn percent_decode(text: &str) -> Option<String> {
+    String::from_utf8(percent_decode_bytes(text)?).ok()
+}
+
+/// The bytes a percent-encoded text stands for; None for a bad escape.
+pub(crate) fn percent_decode_bytes(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -44,11 +49,11 @@ pub(crate) fn percent_decode(text: &str) -> Option<String> {
             i += 1;
         }
     }
-    String::from_utf8(out).ok()
+    Some(out)
 }
 
 /// Drops trailing slashes, keeping a lone "/".
-fn trim_slashes(path: &str) -> &str {
+pub(crate) fn trim_slashes(path: &str) -> &str {
     let t = path.trim_end_matches('/');
     if t.is_empty() && path.starts_with('/') {
         "/"

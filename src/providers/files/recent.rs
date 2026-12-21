@@ -5,7 +5,9 @@
 //! file yields the entries before the damage, never an error.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::Read;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use chrono::DateTime;
@@ -27,11 +29,66 @@ pub struct Entry {
 
 /// `$XDG_DATA_HOME/recently-used.xbel`, or the one under `~/.local/share`.
 pub fn list_path() -> Option<PathBuf> {
-    let data = match std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
+    list_path_in(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
+}
+
+fn list_path_in(xdg_data_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let data = match xdg_data_home.filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
-        None => PathBuf::from(std::env::var_os("HOME")?).join(".local/share"),
+        None => PathBuf::from(home?).join(".local/share"),
     };
     Some(data.join("recently-used.xbel"))
+}
+
+/// Mount points whose files must not be stat'ed: a stat on a network share,
+/// an automount or a FUSE mount can block for as long as the server is down.
+/// `mountinfo` is the text of `/proc/self/mountinfo`.
+pub fn remote_mounts(mountinfo: &str) -> Vec<PathBuf> {
+    mountinfo
+        .lines()
+        .filter_map(|line| {
+            let (before, after) = line.split_once(" - ")?;
+            let fstype = after.split_whitespace().next()?;
+            let remote = fstype == "autofs"
+                || fstype.starts_with("nfs")
+                || fstype.starts_with("fuse")
+                || matches!(
+                    fstype,
+                    "cifs" | "smb3" | "smbfs" | "9p" | "ceph" | "afs" | "davfs"
+                );
+            let point = before.split_whitespace().nth(4)?;
+            remote.then(|| PathBuf::from(OsString::from_vec(unescape_mount(point))))
+        })
+        .collect()
+}
+
+/// `\040` and the like in a mountinfo path.
+fn unescape_mount(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let octal = (bytes[i] == b'\\')
+            .then(|| text.get(i + 1..i + 4))
+            .flatten()
+            .and_then(|d| u8::from_str_radix(d, 8).ok());
+        match octal {
+            Some(b) => {
+                out.push(b);
+                i += 4;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Whether `path` lies under one of `mounts`.
+pub fn under_any(path: &Path, mounts: &[PathBuf]) -> bool {
+    mounts.iter().any(|m| path.starts_with(m))
 }
 
 /// The list's text, or nothing when it is missing or unreadable. Invalid UTF-8
@@ -57,7 +114,11 @@ pub fn parse(xml: &str) -> Vec<Entry> {
             continue;
         }
         let (attrs, used) = attributes(rest);
+        let self_closing = rest[..used].ends_with("/>");
         rest = &rest[used..];
+        if !self_closing && is_private(rest) {
+            continue;
+        }
         let Some(path) = attrs
             .iter()
             .find(|(n, _)| *n == "href")
@@ -81,6 +142,24 @@ pub fn parse(xml: &str) -> Vec<Entry> {
         .collect();
     entries.sort_by(|a, b| b.used.cmp(&a.used).then(a.path.cmp(&b.path)));
     entries
+}
+
+/// Whether the bookmark whose start tag was just read carries
+/// `<bookmark:private/>`, which asks that only the registering app list it.
+/// The body ends at the closing tag or at the next bookmark.
+fn is_private(after_tag: &str) -> bool {
+    let mut end = after_tag.find("</bookmark>").unwrap_or(after_tag.len());
+    let mut from = 0;
+    while let Some(at) = after_tag[from..end].find("<bookmark") {
+        let tag = from + at;
+        let next = after_tag[tag + "<bookmark".len()..end].chars().next();
+        if next.is_some_and(|c| c.is_ascii_whitespace()) {
+            end = tag;
+            break;
+        }
+        from = tag + 1;
+    }
+    after_tag[..end].contains("<bookmark:private")
 }
 
 /// The attributes of a start tag whose name was just consumed, and how many
@@ -127,15 +206,19 @@ fn attributes(text: &str) -> (Vec<(&str, &str)>, usize) {
     }
 }
 
-/// The path a `file:` URI names; None for other schemes, other hosts and
-/// paths that are not valid text once decoded.
+/// The path a `file:` URI names, without a trailing slash; None for other
+/// schemes and other hosts. Names that are not UTF-8 are kept as bytes.
 fn file_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let path = rest.strip_prefix("localhost").unwrap_or(rest);
     if !path.starts_with('/') {
         return None;
     }
-    super::super::paths::percent_decode(path).map(PathBuf::from)
+    let mut bytes = super::super::paths::percent_decode_bytes(path)?;
+    while bytes.len() > 1 && bytes.ends_with(b"/") {
+        bytes.pop();
+    }
+    Some(PathBuf::from(OsString::from_vec(bytes)))
 }
 
 /// Replaces the XML character references an attribute can hold; an unknown
@@ -335,6 +418,107 @@ mod tests {
         assert!(parse("").is_empty());
         assert!(parse("not xml at all").is_empty());
         assert!(parse("<xbel version=\"1.0\"></xbel>").is_empty());
+    }
+
+    #[test]
+    fn private_bookmarks_are_hidden_and_their_neighbors_are_not() {
+        let xml = doc(
+            "<bookmark href=\"file:///secret\" modified=\"2026-01-05T00:00:00Z\">\n\
+                       <info><metadata owner=\"x\"><bookmark:private/></metadata></info>\n</bookmark>\n\
+                       <bookmark href=\"file:///open1\" modified=\"2026-01-04T00:00:00Z\"/>\n\
+                       <bookmark href=\"file:///open2\" modified=\"2026-01-03T00:00:00Z\">\n\
+                       <info><metadata owner=\"x\"></metadata></info>\n</bookmark>\n\
+                       <bookmark href=\"file:///secret2\" modified=\"2026-01-02T00:00:00Z\"><info><metadata>\
+                       <bookmark:private/></metadata></info></bookmark>\n\
+                       <bookmark href=\"file:///open3\" modified=\"2026-01-01T00:00:00Z\"/>\n",
+        );
+        assert_eq!(paths(&parse(&xml)), ["/open1", "/open2", "/open3"]);
+    }
+
+    #[test]
+    fn non_utf8_names_are_kept_and_folder_slashes_dropped() {
+        let t = "2026-01-01T00:00:00Z";
+        let xml = doc(&[
+            bm("file:///home/p/caf%E9.txt", t),
+            bm("file:///home/p/Docs/", t),
+            bm("file:///", t),
+        ]
+        .concat());
+        let got = parse(&xml);
+        let raw: Vec<Vec<u8>> = got
+            .iter()
+            .map(|e| std::os::unix::ffi::OsStrExt::as_bytes(e.path.as_os_str()).to_vec())
+            .collect();
+        assert_eq!(
+            raw,
+            [
+                b"/".to_vec(),
+                b"/home/p/Docs".to_vec(),
+                b"/home/p/caf\xe9.txt".to_vec()
+            ]
+        );
+    }
+
+    #[test]
+    fn the_data_folder_comes_from_xdg_data_home_else_home() {
+        let os = |s: &str| Some(OsString::from(s));
+        assert_eq!(
+            list_path_in(os("/x/data"), os("/home/p")),
+            Some(PathBuf::from("/x/data/recently-used.xbel"))
+        );
+        assert_eq!(
+            list_path_in(os(""), os("/home/p")),
+            Some(PathBuf::from("/home/p/.local/share/recently-used.xbel"))
+        );
+        assert_eq!(
+            list_path_in(None, os("/home/p")),
+            Some(PathBuf::from("/home/p/.local/share/recently-used.xbel"))
+        );
+        assert_eq!(list_path_in(None, None), None);
+    }
+
+    #[test]
+    fn only_the_first_300_entries_are_checked_on_disk() {
+        let entries: Vec<Entry> = (0..400)
+            .map(|i| Entry {
+                path: PathBuf::from(format!("/f{i}")),
+                used: 1000 - i,
+            })
+            .collect();
+        // Only files past the cap exist: none is reached.
+        let late = |p: &Path| {
+            let n: usize = p.to_str().unwrap()[2..].parse().unwrap();
+            (n >= 300).then_some(false)
+        };
+        assert!(existing(&entries, 10, late).is_empty());
+        // The 300th entry (index 299) is the last one checked.
+        let last = |p: &Path| (p == Path::new("/f299")).then_some(false);
+        assert_eq!(existing(&entries, 10, last).len(), 1);
+    }
+
+    #[test]
+    fn network_and_automount_mounts_are_found_in_mountinfo() {
+        let info = "22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw\n\
+                    40 22 0:35 / /mnt/nas rw - nfs4 nas:/export rw\n\
+                    41 22 0:36 / /mnt/with\\040space rw - cifs //srv/s rw\n\
+                    42 22 0:37 / /mnt/auto rw - autofs systemd-1 rw\n\
+                    43 22 0:38 / /home/p/remote rw - fuse.sshfs p@h:/ rw\n\
+                    44 22 0:39 / /boot rw - vfat /dev/sda1 rw\n\
+                    garbage line\n";
+        let mounts = remote_mounts(info);
+        assert_eq!(
+            mounts,
+            [
+                PathBuf::from("/mnt/nas"),
+                PathBuf::from("/mnt/with space"),
+                PathBuf::from("/mnt/auto"),
+                PathBuf::from("/home/p/remote")
+            ]
+        );
+        assert!(under_any(Path::new("/mnt/nas/a/b.txt"), &mounts));
+        assert!(under_any(Path::new("/mnt/with space/x"), &mounts));
+        assert!(!under_any(Path::new("/mnt/nas2/x"), &mounts));
+        assert!(!under_any(Path::new("/boot/x"), &mounts));
     }
 
     #[test]
