@@ -93,7 +93,8 @@ struct Address {
     path: String,
 }
 
-const BAD_ADDRESS: &str = "The API address is not valid. Use https://, or http:// for this computer.";
+const BAD_ADDRESS: &str =
+    "The API address is not valid. Use https://, or http:// for this computer.";
 
 fn is_loopback(host: &str) -> bool {
     let name = if host.starts_with('[') {
@@ -129,7 +130,10 @@ fn parse_address(text: &str) -> Result<Address, String> {
     }
     let host = authority.to_ascii_lowercase();
     if !https && !is_loopback(&host) {
-        return Err("The API address must start with https:// (http:// works only for this computer).".into());
+        return Err(
+            "The API address must start with https:// (http:// works only for this computer)."
+                .into(),
+        );
     }
     Ok(Address {
         https,
@@ -206,7 +210,9 @@ pub fn status_message(status: u16) -> String {
         404 => "The API did not find that address or model. Check both in Settings.".into(),
         429 => "The API says there are too many requests or the quota is used up. Try again later."
             .into(),
-        400 | 422 => "The API did not accept the question. Check the model name in Settings.".into(),
+        400 | 422 => {
+            "The API did not accept the question. Check the model name in Settings.".into()
+        }
         300..=399 => "The API address redirects elsewhere. Use the address it redirects to.".into(),
         408 | 500..=599 => format!("The API had a problem (status {status}). Try again later."),
         _ => format!("The API answered with status {status}."),
@@ -260,10 +266,12 @@ pub fn parse_line(kind: Kind, line: &str) -> Line {
             }
         }
         Kind::Anthropic => match v.get("type").and_then(|t| t.as_str()) {
-            Some("content_block_delta") => match v.pointer("/delta/text").and_then(|t| t.as_str()) {
-                Some(t) if !t.is_empty() => Line::Text(t.to_string()),
-                _ => Line::Nothing,
-            },
+            Some("content_block_delta") => {
+                match v.pointer("/delta/text").and_then(|t| t.as_str()) {
+                    Some(t) if !t.is_empty() => Line::Text(t.to_string()),
+                    _ => Line::Nothing,
+                }
+            }
             Some("message_stop") => Line::Done,
             Some("error") => Line::Error(
                 match v.pointer("/error/type").and_then(|t| t.as_str()) {
@@ -417,7 +425,11 @@ fn ask_within(api: &Api, keyring: &dyn Keyring, prompt: &str, out: &Sender<Event
         Err(m) => return fail(out, m),
     };
     let (tx, rx) = channel();
-    let (body, headers, loopback) = (api.body(prompt).to_string(), api.headers(&key), is_loopback(&host));
+    let (body, headers, loopback) = (
+        api.body(prompt).to_string(),
+        api.headers(&key),
+        is_loopback(&host),
+    );
     drop(key);
     std::thread::spawn(move || request(url, body, headers, loopback, tx));
 
@@ -476,7 +488,10 @@ fn ask_within(api: &Api, keyring: &dyn Keyring, prompt: &str, out: &Sender<Event
     if status.is_some() && done {
         let _ = out.blocking_send(Event::Finished);
     } else {
-        fail(out, "The API stopped before the answer was complete.".into());
+        fail(
+            out,
+            "The API stopped before the answer was complete.".into(),
+        );
     }
 }
 
@@ -542,7 +557,8 @@ mod tests {
 
     fn keyed(base: &str) -> MemoryKeyring {
         let k = MemoryKeyring::default();
-        k.set(&host_of(base), &Key::new("sk-test-123").unwrap()).unwrap();
+        k.set(&host_of(base), &Key::new("sk-test-123").unwrap())
+            .unwrap();
         k
     }
 
@@ -556,18 +572,58 @@ mod tests {
     #[test]
     fn addresses_become_the_endpoint_of_their_api() {
         let cases = [
-            (Kind::OpenAi, "https://api.openai.com/v1", "https://api.openai.com/v1/chat/completions"),
-            (Kind::OpenAi, "https://api.openai.com", "https://api.openai.com/v1/chat/completions"),
-            (Kind::OpenAi, " https://Example.test/api/v2/ ", "https://example.test/api/v2/chat/completions"),
-            (Kind::OpenAi, "http://localhost:11434/v1/", "http://localhost:11434/v1/chat/completions"),
-            (Kind::OpenAi, "http://127.0.0.1:8080", "http://127.0.0.1:8080/v1/chat/completions"),
-            (Kind::OpenAi, "http://[::1]:8080/v1", "http://[::1]:8080/v1/chat/completions"),
-            (Kind::Anthropic, "https://api.anthropic.com", "https://api.anthropic.com/v1/messages"),
-            (Kind::Anthropic, "https://api.anthropic.com/v1", "https://api.anthropic.com/v1/messages"),
-            (Kind::Anthropic, "https://gw.example.test/claude", "https://gw.example.test/claude/v1/messages"),
+            (
+                Kind::OpenAi,
+                "https://api.openai.com/v1",
+                "https://api.openai.com/v1/chat/completions",
+            ),
+            (
+                Kind::OpenAi,
+                "https://api.openai.com",
+                "https://api.openai.com/v1/chat/completions",
+            ),
+            (
+                Kind::OpenAi,
+                " https://Example.test/api/v2/ ",
+                "https://example.test/api/v2/chat/completions",
+            ),
+            (
+                Kind::OpenAi,
+                "http://localhost:11434/v1/",
+                "http://localhost:11434/v1/chat/completions",
+            ),
+            (
+                Kind::OpenAi,
+                "http://127.0.0.1:8080",
+                "http://127.0.0.1:8080/v1/chat/completions",
+            ),
+            (
+                Kind::OpenAi,
+                "http://[::1]:8080/v1",
+                "http://[::1]:8080/v1/chat/completions",
+            ),
+            (
+                Kind::Anthropic,
+                "https://api.anthropic.com",
+                "https://api.anthropic.com/v1/messages",
+            ),
+            (
+                Kind::Anthropic,
+                "https://api.anthropic.com/v1",
+                "https://api.anthropic.com/v1/messages",
+            ),
+            (
+                Kind::Anthropic,
+                "https://gw.example.test/claude",
+                "https://gw.example.test/claude/v1/messages",
+            ),
         ];
         for (kind, address, want) in cases {
-            assert_eq!(api(kind, address).endpoint().as_deref(), Ok(want), "{address}");
+            assert_eq!(
+                api(kind, address).endpoint().as_deref(),
+                Ok(want),
+                "{address}"
+            );
         }
     }
 
@@ -589,7 +645,9 @@ mod tests {
             assert_eq!(api(Kind::OpenAi, address).host(), None, "{address}");
         }
         assert_eq!(
-            api(Kind::OpenAi, "https://Api.Example.test:8443/v1").host().as_deref(),
+            api(Kind::OpenAi, "https://Api.Example.test:8443/v1")
+                .host()
+                .as_deref(),
             Some("api.example.test:8443")
         );
     }
@@ -597,10 +655,24 @@ mod tests {
     #[test]
     fn openai_lines_give_text_then_done() {
         let l = |s: &str| parse_line(Kind::OpenAi, s);
-        assert_eq!(l(r#"data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":null}]}"#), Line::Text("Hi".into()));
-        assert_eq!(l(r#"data:{"choices":[{"delta":{"content":"No space"}}]}"#), Line::Text("No space".into()));
-        assert_eq!(l(r#"data: {"choices":[{"delta":{"role":"assistant","content":""},"finish_reason":null}]}"#), Line::Nothing);
-        assert_eq!(l(r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#), Line::Done);
+        assert_eq!(
+            l(r#"data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":null}]}"#),
+            Line::Text("Hi".into())
+        );
+        assert_eq!(
+            l(r#"data:{"choices":[{"delta":{"content":"No space"}}]}"#),
+            Line::Text("No space".into())
+        );
+        assert_eq!(
+            l(
+                r#"data: {"choices":[{"delta":{"role":"assistant","content":""},"finish_reason":null}]}"#
+            ),
+            Line::Nothing
+        );
+        assert_eq!(
+            l(r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#),
+            Line::Done
+        );
         assert_eq!(l("data: [DONE]"), Line::Done);
         assert_eq!(l(": keep-alive"), Line::Nothing);
         assert_eq!(l("event: ping"), Line::Nothing);
@@ -614,13 +686,28 @@ mod tests {
     #[test]
     fn anthropic_lines_give_text_then_done() {
         let l = |s: &str| parse_line(Kind::Anthropic, s);
-        assert_eq!(l(r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}"#), Line::Text("Hi".into()));
-        assert_eq!(l(r#"data: {"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{"}}"#), Line::Nothing);
-        assert_eq!(l(r#"data: {"type":"message_start","message":{}}"#), Line::Nothing);
+        assert_eq!(
+            l(
+                r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}"#
+            ),
+            Line::Text("Hi".into())
+        );
+        assert_eq!(
+            l(
+                r#"data: {"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{"}}"#
+            ),
+            Line::Nothing
+        );
+        assert_eq!(
+            l(r#"data: {"type":"message_start","message":{}}"#),
+            Line::Nothing
+        );
         assert_eq!(l(r#"data: {"type":"message_stop"}"#), Line::Done);
         assert_eq!(l("event: message_stop"), Line::Nothing);
         assert_eq!(
-            l(r#"data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#),
+            l(
+                r#"data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#
+            ),
             Line::Error("The API is overloaded. Try again later.".into())
         );
         assert_eq!(
@@ -631,13 +718,31 @@ mod tests {
 
     #[test]
     fn each_status_has_its_own_plain_line() {
-        assert_eq!(status_message(401), "The API did not accept the key. Check it in Settings.");
+        assert_eq!(
+            status_message(401),
+            "The API did not accept the key. Check it in Settings."
+        );
         assert_eq!(status_message(403), status_message(401));
-        assert_eq!(status_message(404), "The API did not find that address or model. Check both in Settings.");
-        assert_eq!(status_message(429), "The API says there are too many requests or the quota is used up. Try again later.");
-        assert_eq!(status_message(400), "The API did not accept the question. Check the model name in Settings.");
-        assert_eq!(status_message(503), "The API had a problem (status 503). Try again later.");
-        assert_eq!(status_message(302), "The API address redirects elsewhere. Use the address it redirects to.");
+        assert_eq!(
+            status_message(404),
+            "The API did not find that address or model. Check both in Settings."
+        );
+        assert_eq!(
+            status_message(429),
+            "The API says there are too many requests or the quota is used up. Try again later."
+        );
+        assert_eq!(
+            status_message(400),
+            "The API did not accept the question. Check the model name in Settings."
+        );
+        assert_eq!(
+            status_message(503),
+            "The API had a problem (status 503). Try again later."
+        );
+        assert_eq!(
+            status_message(302),
+            "The API address redirects elsewhere. Use the address it redirects to."
+        );
         assert_eq!(status_message(418), "The API answered with status 418.");
     }
 
@@ -647,14 +752,25 @@ mod tests {
             "data: {\"choices\":[{\"delta\":{\"content\":\"Pa\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"ris\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
         ]));
-        let got = run(&api(Kind::OpenAi, &server.base), &keyed(&server.base), "capital of France?");
+        let got = run(
+            &api(Kind::OpenAi, &server.base),
+            &keyed(&server.base),
+            "capital of France?",
+        );
         assert_eq!(
             got,
-            [Event::Text("Pa".into()), Event::Text("ris".into()), Event::Finished]
+            [
+                Event::Text("Pa".into()),
+                Event::Text("ris".into()),
+                Event::Finished
+            ]
         );
         let seen = server.seen.recv().unwrap();
         assert_eq!(seen.request_line(), "POST /v1/chat/completions HTTP/1.1");
-        assert_eq!(seen.header("authorization").as_deref(), Some("Bearer sk-test-123"));
+        assert_eq!(
+            seen.header("authorization").as_deref(),
+            Some("Bearer sk-test-123")
+        );
         assert_eq!(seen.header("x-api-key"), None);
         let body: serde_json::Value = serde_json::from_str(&seen.body).unwrap();
         assert_eq!(body["model"], "test-model");
@@ -663,7 +779,10 @@ mod tests {
         assert_eq!(body["messages"][1]["role"], "user");
         assert_eq!(body["messages"][1]["content"], "capital of France?");
         assert!(!seen.body.contains("sk-test"), "the key is in the body");
-        assert!(!seen.request_line().contains("sk-test"), "the key is in the URL");
+        assert!(
+            !seen.request_line().contains("sk-test"),
+            "the key is in the URL"
+        );
     }
 
     #[test]
@@ -673,12 +792,19 @@ mod tests {
             "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Paris\"}}\n\n",
             "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
         ]));
-        let got = run(&api(Kind::Anthropic, &server.base), &keyed(&server.base), "q?");
+        let got = run(
+            &api(Kind::Anthropic, &server.base),
+            &keyed(&server.base),
+            "q?",
+        );
         assert_eq!(got, [Event::Text("Paris".into()), Event::Finished]);
         let seen = server.seen.recv().unwrap();
         assert_eq!(seen.request_line(), "POST /v1/messages HTTP/1.1");
         assert_eq!(seen.header("x-api-key").as_deref(), Some("sk-test-123"));
-        assert_eq!(seen.header("anthropic-version").as_deref(), Some("2023-06-01"));
+        assert_eq!(
+            seen.header("anthropic-version").as_deref(),
+            Some("2023-06-01")
+        );
         assert_eq!(seen.header("authorization"), None);
         let body: serde_json::Value = serde_json::from_str(&seen.body).unwrap();
         assert_eq!(body["model"], "test-model");
@@ -691,10 +817,15 @@ mod tests {
 
     #[test]
     fn a_stream_without_its_end_is_not_a_finished_answer() {
-        let server = serve(Reply::ok(&["data: {\"choices\":[{\"delta\":{\"content\":\"Par\"}}]}\n\n"]));
+        let server = serve(Reply::ok(&[
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Par\"}}]}\n\n",
+        ]));
         let got = run(&api(Kind::OpenAi, &server.base), &keyed(&server.base), "q");
         assert_eq!(got[0], Event::Text("Par".into()));
-        assert_eq!(failed(&got), "The API stopped before the answer was complete.");
+        assert_eq!(
+            failed(&got),
+            "The API stopped before the answer was complete."
+        );
     }
 
     #[test]
@@ -702,8 +833,17 @@ mod tests {
         let server = serve(Reply::ok(&[
             "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"sk-test-123\"}}\n\n",
         ]));
-        let got = run(&api(Kind::Anthropic, &server.base), &keyed(&server.base), "q");
-        assert_eq!(got, [Event::Failed("The API is overloaded. Try again later.".into())]);
+        let got = run(
+            &api(Kind::Anthropic, &server.base),
+            &keyed(&server.base),
+            "q",
+        );
+        assert_eq!(
+            got,
+            [Event::Failed(
+                "The API is overloaded. Try again later.".into()
+            )]
+        );
     }
 
     #[test]
@@ -716,7 +856,10 @@ mod tests {
             ("302 Found", status_message(302)),
         ] {
             let mut reply = Reply::status(status);
-            reply.parts = vec![(Duration::ZERO, "{\"error\":{\"message\":\"Incorrect key sk-test-123\"}}".into())];
+            reply.parts = vec![(
+                Duration::ZERO,
+                "{\"error\":{\"message\":\"Incorrect key sk-test-123\"}}".into(),
+            )];
             let server = serve(reply);
             let got = run(&api(Kind::OpenAi, &server.base), &keyed(&server.base), "q");
             assert_eq!(got, [Event::Failed(line)], "{status}");
@@ -731,7 +874,10 @@ mod tests {
         let got = run(&api(Kind::OpenAi, &base), &keyed(&base), "q");
         assert_eq!(
             failed(&got),
-            format!("Could not connect to {}. Check the address and the network.", host_of(&base))
+            format!(
+                "Could not connect to {}. Check the address and the network.",
+                host_of(&base)
+            )
         );
     }
 
@@ -739,13 +885,21 @@ mod tests {
     fn a_missing_key_is_reported_before_anything_is_sent() {
         let server = serve(Reply::ok(&["data: [DONE]\n"]));
         let other = MemoryKeyring::default();
-        other.set("some-other.test", &Key::new("sk-test-123").unwrap()).unwrap();
+        other
+            .set("some-other.test", &Key::new("sk-test-123").unwrap())
+            .unwrap();
         let got = run(&api(Kind::OpenAi, &server.base), &other, "q");
         assert_eq!(
             got,
-            [Event::Failed(format!("No API key is saved for {}. Add it in Settings.", host_of(&server.base)))]
+            [Event::Failed(format!(
+                "No API key is saved for {}. Add it in Settings.",
+                host_of(&server.base)
+            ))]
         );
-        assert!(server.seen.try_recv().is_err(), "a request was sent without the key");
+        assert!(
+            server.seen.try_recv().is_err(),
+            "a request was sent without the key"
+        );
     }
 
     #[test]
@@ -754,12 +908,16 @@ mod tests {
         let locked = MemoryKeyring::failing(KeyringError::Locked);
         assert_eq!(
             run(&api(Kind::OpenAi, &server.base), &locked, "q"),
-            [Event::Failed("The keyring is locked. Unlock it, then try again.".into())]
+            [Event::Failed(
+                "The keyring is locked. Unlock it, then try again.".into()
+            )]
         );
         let absent = MemoryKeyring::failing(KeyringError::Absent);
         assert_eq!(
             run(&api(Kind::OpenAi, &server.base), &absent, "q"),
-            [Event::Failed("No keyring is running, so the API key cannot be read or saved.".into())]
+            [Event::Failed(
+                "No keyring is running, so the API key cannot be read or saved.".into()
+            )]
         );
         assert!(server.seen.try_recv().is_err());
     }
@@ -769,13 +927,18 @@ mod tests {
         let keyring = MemoryKeyring::default();
         assert_eq!(
             run(&api(Kind::OpenAi, "http://api.example.test"), &keyring, "q"),
-            [Event::Failed("The API address must start with https:// (http:// works only for this computer).".into())]
+            [Event::Failed(
+                "The API address must start with https:// (http:// works only for this computer)."
+                    .into()
+            )]
         );
         let mut no_model = api(Kind::OpenAi, "https://api.example.test/v1");
         no_model.model = "  ".into();
         assert_eq!(
             run(&no_model, &keyring, "q"),
-            [Event::Failed("No model name is set. Add one in Settings.".into())]
+            [Event::Failed(
+                "No model name is set. Add one in Settings.".into()
+            )]
         );
     }
 
@@ -794,7 +957,11 @@ mod tests {
             &tx,
             Duration::from_millis(400),
         );
-        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            start.elapsed()
+        );
         assert_eq!(
             rx.try_recv().unwrap(),
             Event::Failed(format!("{} stopped answering.", host_of(&server.base)))
@@ -806,15 +973,27 @@ mod tests {
         let server = serve(Reply {
             status: "200 OK",
             parts: vec![
-                (Duration::ZERO, "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n".into()),
+                (
+                    Duration::ZERO,
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n".into(),
+                ),
                 (Duration::from_secs(8), "data: [DONE]\n".into()),
             ],
         });
         let (tx, rx) = tokio::sync::mpsc::channel(10);
         drop(rx);
         let start = Instant::now();
-        ask(&api(Kind::OpenAi, &server.base), &keyed(&server.base), "q", &tx);
-        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        ask(
+            &api(Kind::OpenAi, &server.base),
+            &keyed(&server.base),
+            "q",
+            &tx,
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
@@ -825,6 +1004,10 @@ mod tests {
         let server = serve(Reply::ok(&parts));
         let got = run(&api(Kind::OpenAi, &server.base), &keyed(&server.base), "q");
         assert_eq!(failed(&got), "The answer was too long.");
-        assert_eq!(got.len(), 17, "sixteen parts of 16 KB fill 256 KB, the seventeenth is over");
+        assert_eq!(
+            got.len(),
+            17,
+            "sixteen parts of 16 KB fill 256 KB, the seventeenth is over"
+        );
     }
 }

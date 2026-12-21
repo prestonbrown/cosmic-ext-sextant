@@ -82,8 +82,11 @@ impl PrivateBus {
         let control = self.dir.path().join("keyring");
         if !control.exists() {
             std::fs::create_dir(&control).unwrap();
-            std::fs::set_permissions(&control, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-                .unwrap();
+            std::fs::set_permissions(
+                &control,
+                std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            )
+            .unwrap();
         }
         let mut cmd = Command::new(which("gnome-keyring-daemon"));
         cmd.args(["--foreground", "--components=secrets"]);
