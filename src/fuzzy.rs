@@ -271,19 +271,22 @@ impl Fuzzy {
     /// The typo match of a name: [`TYPO_WHOLE`] or [`TYPO_BEGINNING`].
     pub fn typo_score(&mut self, q: &Prepared, name: &str) -> Option<u32> {
         let typos = q.typos.as_ref()?;
+        // Two words that don't match are two typos: most names stop here.
+        let mut wrong = None;
+        for (i, w) in q.words.iter().enumerate() {
+            if self.score(w, name).is_none() && wrong.replace(i).is_some() {
+                return None;
+            }
+        }
+        let wrong = wrong?;
         // Folded as the strict match sees it: case always, accents when none
         // were typed.
         let chars: Vec<char> = Utf32Str::new(name, &mut self.buf).chars().collect();
         let accented: String = chars.iter().map(|&c| to_lower_case(c)).collect();
         let plain: String = chars.iter().map(|&c| to_lower_case(normalize(c))).collect();
-        let matched: Vec<bool> = q
-            .words
-            .iter()
-            .map(|w| self.score(w, name).is_some())
-            .collect();
         typos.class(
             |p| if p { &plain } else { &accented },
-            |i| matched.get(i) == Some(&true),
+            |i| i != wrong,
             &mut self.buf,
         )
     }

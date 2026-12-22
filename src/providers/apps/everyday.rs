@@ -122,7 +122,18 @@ fn app_search_per_keystroke() {
     // 225 apps: a well-filled desktop.
     let mut p =
         installed((0..5).flat_map(|n| EVERYDAY_APPS.iter().map(move |name| format!("{name} {n}"))));
-    for typed in ["firefix", "terminal", "libreofice writer", "xqzvwkj"] {
+    let pasted = "the letter ".repeat(1000);
+    let t = std::time::Instant::now();
+    std::hint::black_box(p.query(&pasted));
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    println!("2,000 pasted words: {ms:.3} ms");
+    for typed in [
+        "firefix",
+        "terminal",
+        "libreofice writer",
+        "xqzvwkj",
+        "what is the best way to write a letter to the editor of a newspaper",
+    ] {
         let mut worst = 0.0f64;
         let mut total = 0.0;
         let mut keys = 0;
