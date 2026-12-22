@@ -69,6 +69,11 @@
   </provides>
 
   <releases>
+    <release version="0.7.3" date="2026-12-22">
+      <description>
+        <p>Searching forgives one wrong letter, and results no longer change places while late ones come in.</p>
+      </description>
+    </release>
     <release version="0.7.2" date="2026-12-22">
       <description>
         <p>Recently used files show before you type, copied images show as thumbnails, Ask AI can use an API address with a key, and Settings has an About page.</p>
