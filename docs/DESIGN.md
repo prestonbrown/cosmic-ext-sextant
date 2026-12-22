@@ -166,6 +166,14 @@ Super ──► cosmic-comp ──► `cosmic-ext-sextant toggle` (tiny client, 
 - **Ranking**: match quality (prefix, word start, fuzzy), then how often and how
   recently the user picked that item for a similar query (frecency, stored on disk).
   A quick answer (math, conversion, time) takes the top row when the query parses as one.
+- **Typos**: a name that doesn't match may still match with one query word of four or more
+  letters one edit off (a letter added, dropped or replaced, or two neighbors swapped). The
+  first letter must be right unless the first two are swapped; words with digits are strict.
+  While still typing (five letters or more, second letter right) the edit is measured against
+  the word's beginning. Typo matches rank below every strict match of their kind, whole words
+  first, and frecency only orders them among themselves. Names only: app, window, action,
+  setting, contact and nickname, event title. Files try it only when nothing matches strictly.
+  Clipboard text and other details stay strict.
 
 ### Rendering budget
 

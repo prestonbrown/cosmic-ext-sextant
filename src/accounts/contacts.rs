@@ -289,6 +289,15 @@ mod tests {
     }
 
     #[test]
+    fn a_typo_finds_a_name_or_nickname_but_no_other_detail() {
+        let mut c = book();
+        assert_eq!(titles(&mut c, "lovelcae"), ["Ada Lovelace"]);
+        assert_eq!(titles(&mut c, "countses"), ["Ada Lovelace"]);
+        // The organization "Analytical Engines" stays strict.
+        assert!(titles(&mut c, "anaylti").is_empty());
+    }
+
+    #[test]
     fn a_name_prefix_outranks_the_same_text_elsewhere() {
         let mut c = book();
         // "adam" starts Adam Smith's name and appears inside another contact's email.

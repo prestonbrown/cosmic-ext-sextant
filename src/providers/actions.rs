@@ -485,6 +485,17 @@ mod tests {
     }
 
     #[test]
+    fn a_typo_finds_a_title_but_not_a_keyword() {
+        let mut p = actions();
+        assert_eq!(
+            top(&mut p, "bluetoth").as_deref(),
+            Some("Bluetooth Settings")
+        );
+        // "reboot" is a keyword of Restart, not part of a title.
+        assert!(p.query("rebopt").is_empty());
+    }
+
+    #[test]
     fn power_actions_go_through_the_confirmation_screen() {
         let mut p = actions();
         for q in ["shut down", "restart", "log out"] {

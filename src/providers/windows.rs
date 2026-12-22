@@ -113,7 +113,8 @@ impl Provider for Windows {
             let score = self
                 .fuzzy
                 .name_score(&q, &w.title)
-                .max(self.fuzzy.score(&q, &w.app));
+                .max(self.fuzzy.score(&q, &w.app))
+                .or_else(|| self.fuzzy.typo_score(&q, &w.app));
             let Some(score) = score else { continue };
             items.push(Item {
                 provider: ProviderId::Windows,
@@ -376,6 +377,13 @@ mod tests {
         );
         assert_eq!(titles(&mut p, "ghostty"), vec!["user@host: ~/Code"]);
         assert!(titles(&mut p, "zzz").is_empty());
+    }
+
+    #[test]
+    fn a_typo_finds_a_window_by_title_or_by_app() {
+        let mut p = provider(vec![window("1", "Inbox", "Thunderbird")]);
+        assert_eq!(p.query("inbix").len(), 1);
+        assert_eq!(p.query("thundrebird").len(), 1);
     }
 
     #[test]

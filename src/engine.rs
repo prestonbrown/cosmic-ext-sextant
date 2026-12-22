@@ -1,6 +1,7 @@
 //! Runs a query through every provider and ranks the merged results.
 
 use crate::frecency::Frecency;
+use crate::fuzzy::{is_typo, typo_class};
 use crate::providers::{Item, Kind, Outcome, Preview, Provider, ProviderId};
 
 /// Spotlight's browse modes, Ctrl-1 to Ctrl-4 here.
@@ -143,11 +144,18 @@ impl Engine {
     }
 
     fn rank(&self, mut items: Vec<Item>, now: u64) -> Vec<Item> {
+        // A typo match keeps its own score: a boost would lift it among the
+        // strict ones. Its picks only order it within its class.
         for item in &mut items {
-            item.score = item
-                .score
-                .saturating_add(self.frecency.boost(&item.key, now));
+            if !is_typo(item.score) {
+                item.score = item
+                    .score
+                    .saturating_add(self.frecency.boost(&item.key, now));
+            }
         }
+        let typo_order = |i: &Item| {
+            is_typo(i.score).then(|| (typo_class(i.score), self.frecency.boost(&i.key, now)))
+        };
         // A pasted path or address first, then answers, then apps and other
         // instant rows, people and events, files (which arrive later),
         // clipboard entries, and the AI and web rows; by score within each.
@@ -164,6 +172,10 @@ impl Engine {
         items.sort_by(|a, b| {
             tier(a)
                 .cmp(&tier(b))
+                .then_with(|| match (typo_order(a), typo_order(b)) {
+                    (Some(a), Some(b)) => b.cmp(&a),
+                    _ => std::cmp::Ordering::Equal,
+                })
                 .then(b.score.cmp(&a.score))
                 .then(a.title.cmp(&b.title))
         });
@@ -435,6 +447,49 @@ mod tests {
             e.activate(&fuzzy, NOW);
         }
         assert_eq!(titles(&mut e, "fire")[0], "Firefox");
+    }
+
+    /// Typo matches under a strict one, with `picked` picked many times.
+    fn order_after_picking(picked: &str) -> Vec<String> {
+        let mut e = Engine::new(
+            vec![Box::new(Fixed(
+                ProviderId::Apps,
+                vec![
+                    ("fire strict", 41, Kind::App),
+                    ("fire whole", 40, Kind::App),
+                    ("fire whole too", 40, Kind::App),
+                    ("fire start", 20, Kind::App),
+                ],
+            ))],
+            Frecency::default(),
+        );
+        let mut results = e.search("fire", Mode::All, NOW);
+        let item = results.iter().find(|i| i.title == picked).unwrap().clone();
+        for _ in 0..100 {
+            e.activate(&item, NOW);
+        }
+        // Ranking again, as a slow provider's rows arriving does.
+        e.merge_from(&mut results, ProviderId::Files, Vec::new(), NOW);
+        let again = titles(&mut e, "fire");
+        let merged: Vec<String> = results.into_iter().map(|i| i.title).collect();
+        assert_eq!(merged, again);
+        again
+    }
+
+    #[test]
+    fn frecency_never_lifts_a_typo_match_over_a_strict_one() {
+        assert_eq!(
+            order_after_picking("fire whole too"),
+            ["fire strict", "fire whole too", "fire whole", "fire start"]
+        );
+    }
+
+    #[test]
+    fn a_whole_word_typo_stays_above_a_picked_beginning() {
+        assert_eq!(
+            order_after_picking("fire start"),
+            ["fire strict", "fire whole", "fire whole too", "fire start"]
+        );
     }
 
     fn engine() -> Engine {

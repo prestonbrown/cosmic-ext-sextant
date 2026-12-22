@@ -432,6 +432,13 @@ mod tests {
     }
 
     #[test]
+    fn copied_text_is_matched_strictly() {
+        let mut c = clipboard("strict", &[text("firefox", T0)]);
+        assert_eq!(c.items("firefox", T0).len(), 1);
+        assert!(c.items("firefix", T0).is_empty());
+    }
+
+    #[test]
     fn the_pane_shows_a_text_entry_line_by_line_and_an_image_without_text() {
         let mut c = clipboard(
             "pane",

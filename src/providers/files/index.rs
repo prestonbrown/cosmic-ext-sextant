@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use memchr::memmem;
 
+use crate::fuzzy::{Typos, keep_typo_order};
+
 /// Directories never indexed: build output and package caches, which hold
 /// many files nobody searches for by name.
 const SKIP_DIRS: &[&str] = &["node_modules", "__pycache__"];
@@ -176,8 +178,58 @@ impl Index {
         d
     }
 
+    fn hit(&self, id: usize, score: u32) -> Hit {
+        let e = &self.entries[id];
+        Hit {
+            path: self.path(id),
+            name: self.name(e).to_string(),
+            dir: e.dir,
+            score,
+        }
+    }
+
+    /// The best `limit` entries whose name holds a query word with one typo and
+    /// every other word as typed: whole words first, then as
+    /// [`search`](Self::search) orders.
+    fn typo_search(&self, query: &str, limit: usize) -> Vec<Hit> {
+        let Some(typos) = Typos::new(query, fold) else {
+            return Vec::new();
+        };
+        let words: Vec<String> = typos.words().map(str::to_string).collect();
+        let finders: Vec<_> = words
+            .iter()
+            .map(|w| memmem::Finder::new(w.as_bytes()))
+            .collect();
+        // Folding keeps every character whole, so the arena is still UTF-8.
+        let Ok(folded) = std::str::from_utf8(&self.folded) else {
+            return Vec::new();
+        };
+        let mut buf = Vec::new();
+        let mut scored: Vec<(u32, u32, usize)> = Vec::new();
+        for (id, e) in self.entries.iter().enumerate() {
+            let name = &folded[e.start as usize..e.start as usize + e.len as usize];
+            let class = typos.class(
+                |_| name,
+                |i| finders[i].find(name.as_bytes()).is_some(),
+                &mut buf,
+            );
+            if let Some(class) = class {
+                let usual = score(name.as_bytes(), e.dir, self.depth(id), &words);
+                scored.push((class, usual, id));
+            }
+        }
+        scored.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)).then(a.2.cmp(&b.2)));
+        scored.truncate(limit);
+        let mut hits: Vec<Hit> = scored
+            .into_iter()
+            .map(|(class, _, id)| self.hit(id, class))
+            .collect();
+        keep_typo_order(hits.iter_mut().map(|h| &mut h.score));
+        hits
+    }
+
     /// The best `limit` entries whose name contains every word of `query`,
-    /// case-insensitively.
+    /// case-insensitively; when none does, those matching by typo.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
         let words: Vec<String> = query.split_whitespace().map(fold).collect();
         let Some(longest) = words.iter().max_by_key(|w| w.len()) else {
@@ -203,19 +255,14 @@ impl Index {
             }
             scored.push((score(name, e.dir, self.depth(id), &words), id));
         }
+        if scored.is_empty() {
+            return self.typo_search(query, limit);
+        }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         scored
             .into_iter()
             .take(limit)
-            .map(|(score, id)| {
-                let e = &self.entries[id];
-                Hit {
-                    path: self.path(id),
-                    name: self.name(e).to_string(),
-                    dir: e.dir,
-                    score,
-                }
-            })
+            .map(|(score, id)| self.hit(id, score))
             .collect()
     }
 }
@@ -361,6 +408,27 @@ mod tests {
     }
 
     #[test]
+    fn a_typo_finds_files_only_when_nothing_matches_strictly() {
+        let (root, ix) = tree(&["reprot.txt", "report.odt", "Reports 2026/", "x/Ärger.jpg"]);
+        let strict = ix.search("reprot", 10);
+        let typo = ix.search("rpeort", 10);
+        let start = ix.search("repirt", 10);
+        let two_words = ix.search("reportz 2026", 10);
+        let digits = ix.search("report 2025", 10);
+        // The strict file search keeps accents, so this is one wrong letter.
+        let accent = ix.search("ärgir", 10);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(names(&strict), ["reprot.txt"]);
+        assert_eq!(names(&typo), ["report.odt", "Reports 2026"]);
+        // Whole words first, then beginnings.
+        assert_eq!(names(&start), ["report.odt", "Reports 2026"]);
+        assert_eq!((start[0].score, start[1].score), (40, 20));
+        assert_eq!(names(&two_words), ["Reports 2026"]);
+        assert!(digits.is_empty());
+        assert_eq!(names(&accent), ["Ärger.jpg"]);
+    }
+
+    #[test]
     fn a_match_never_spans_two_names() {
         let (root, ix) = tree(&["ab", "cd"]);
         let hits = ix.search("bc", 10);
@@ -423,7 +491,7 @@ mod bench {
             bytes as f64 / 1e6
         );
         for q in [
-            "e", "re", "inv", "invoice", "readme", "main rs", "cosmic", "zzqx",
+            "invioce", "e", "re", "inv", "invoice", "readme", "main rs", "cosmic", "zzqx",
         ] {
             let t = std::time::Instant::now();
             let hits = ix.search(q, 20);
@@ -432,6 +500,59 @@ mod bench {
                 t.elapsed().as_secs_f64() * 1000.0,
                 hits.first().map(|h| &h.name)
             );
+        }
+    }
+}
+
+/// `cargo test --release -- --ignored --nocapture typo_retry`: the retry's time
+/// over half a million made-up names.
+#[cfg(test)]
+mod typo_bench {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn typo_retry() {
+        const WORDS: [&str; 16] = [
+            "report", "invoice", "photo", "notes", "budget", "readme", "config", "index", "draft",
+            "final", "meeting", "summary", "backup", "music", "project", "letter",
+        ];
+        const EXTS: [&str; 6] = ["txt", "pdf", "jpg", "rs", "odt", "png"];
+        let mut ix = Index::empty(PathBuf::from("/x"));
+        let mut folder = u32::MAX;
+        for i in 0..500_000usize {
+            let name = format!(
+                "{}-{}_{i}.{}",
+                WORDS[i % 16],
+                WORDS[(i / 16) % 16],
+                EXTS[i % 6]
+            );
+            if i % 1000 == 0 {
+                folder = ix.push(u32::MAX, &name, true);
+            } else {
+                ix.push(folder, &name, false);
+            }
+        }
+        // No hits, a whole word, a beginning, two words, a swapped start.
+        for q in [
+            "qwzxv",
+            "invioce",
+            "repr",
+            "budgte final",
+            "erport",
+            "zzzz yyyy",
+        ] {
+            let mut best = f64::MAX;
+            let mut worst = 0.0f64;
+            let mut found = 0;
+            for _ in 0..15 {
+                let t = std::time::Instant::now();
+                found = ix.search(q, 20).len();
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                best = best.min(ms);
+                worst = worst.max(ms);
+            }
+            println!("{q:>14}: {found:2} hits, best {best:.2} ms, worst {worst:.2} ms");
         }
     }
 }

@@ -11,7 +11,7 @@ use cosmic::widget::icon;
 
 use super::kit::eds::Shared;
 use super::kit::ical::Event;
-use crate::fuzzy::Fuzzy;
+use crate::fuzzy::{Fuzzy, is_typo, keep_typo_order};
 use crate::providers::answers::local_zone;
 use crate::providers::{Item, Kind, Outcome, Provider, ProviderId};
 
@@ -182,7 +182,7 @@ impl Calendar {
         let Some(q) = self.fuzzy.prepare(query) else {
             return Vec::new();
         };
-        let mut hits: Vec<(u32, &Event)> = Vec::new();
+        let mut hits: Vec<(u32, u32, &Event)> = Vec::new();
         for ev in self.snapshot.iter() {
             let mut best = self.fuzzy.name_score(&q, &ev.summary);
             if !ev.location.is_empty() {
@@ -199,15 +199,22 @@ impl Calendar {
             } else {
                 (NEAR_BONUS / 2).saturating_sub((now - end).num_days().max(0) as u32)
             };
-            hits.push((score + near, ev));
+            // A typo match stays in its own band; nearness only orders it.
+            if is_typo(score) {
+                hits.push((score, near, ev));
+            } else {
+                hits.push((score + near, 0, ev));
+            }
         }
         hits.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| a.1.start_utc().cmp(&b.1.start_utc()))
+            (b.0, b.1)
+                .cmp(&(a.0, a.1))
+                .then_with(|| a.2.start_utc().cmp(&b.2.start_utc()))
         });
         hits.truncate(MAX_ROWS);
+        keep_typo_order(hits.iter_mut().map(|h| &mut h.0));
         hits.into_iter()
-            .map(|(score, ev)| Item {
+            .map(|(score, _, ev)| Item {
                 provider: ProviderId::Calendar,
                 key: key(ev),
                 title: ev.summary.clone(),
@@ -402,6 +409,30 @@ mod tests {
         assert_eq!(titles(&mut c, "elm street"), ["Dentist"]);
         assert_eq!(titles(&mut c, "budget"), ["Quarterly review"]);
         assert!(c.query_at("a", New_York, now()).is_empty());
+    }
+
+    #[test]
+    fn a_typo_finds_a_summary_whole_words_first_then_the_nearest() {
+        let mut party = event("Dentists party", ny(2026, 12, 22, 9, 0), 60);
+        party.location = "Clinic".into();
+        let mut c = cal(vec![
+            party,
+            event("Dentist old", ny(2026, 11, 2, 9, 0), 60),
+            event("Dentist soon", ny(2026, 12, 23, 9, 0), 60),
+        ]);
+        let rows = c.query_at("dentsit", New_York, now());
+        let got: Vec<_> = rows.iter().map(|r| (r.title.as_str(), r.score)).collect();
+        // "Dentists" matches by its beginning only.
+        assert_eq!(
+            got,
+            [
+                ("Dentist soon", 40),
+                ("Dentist old", 39),
+                ("Dentists party", 20)
+            ]
+        );
+        // The location stays strict.
+        assert!(c.query_at("clibic", New_York, now()).is_empty());
     }
 
     #[test]
