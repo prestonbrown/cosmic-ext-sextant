@@ -12,11 +12,12 @@ SUDO=""
 
 # debian/control lists rust-all, which on Ubuntu 24.04 is too old for edition 2024.
 # The rustup toolchain stands in for it, so the other Build-Depends are installed by name
-# and dpkg-buildpackage runs with -d.
+# and dpkg-buildpackage runs with -d. The keyring tests start their own dbus-daemon and
+# gnome-keyring-daemon, and look at the bus with systemd's busctl.
 $SUDO apt-get update
 $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     build-essential ca-certificates debhelper dpkg-dev fakeroot git just \
-    libwayland-dev libxkbcommon-dev pkg-config
+    dbus-daemon gnome-keyring libwayland-dev libxkbcommon-dev pkg-config systemd
 
 [ "${1:-}" != deps ] || exit 0
 
