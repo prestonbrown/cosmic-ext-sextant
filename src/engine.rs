@@ -122,19 +122,28 @@ impl Engine {
         if query.trim().is_empty() && only.is_none() {
             return Vec::new();
         }
-        let items: Vec<Item> = self
+        let mut items: Vec<Item> = self
             .providers
             .iter_mut()
             .filter(|p| !self.disabled.contains(&p.id()))
             .filter(|p| only.is_none_or(|ids| ids.contains(&p.id())))
             .flat_map(|p| p.query(query))
             .collect();
+        self.boost(&mut items, now);
         self.rank(items, now)
     }
 
     /// Adds rows that arrived from a slow provider, replacing that provider's earlier ones; an empty
     /// batch removes them.
-    pub fn merge_from(&self, results: &mut Vec<Item>, from: ProviderId, more: Vec<Item>, now: u64) {
+    pub fn merge_from(
+        &self,
+        results: &mut Vec<Item>,
+        from: ProviderId,
+        mut more: Vec<Item>,
+        now: u64,
+    ) {
+        // The rows already listed carry their boost.
+        self.boost(&mut more, now);
         let mut items: Vec<Item> = std::mem::take(results)
             .into_iter()
             .filter(|i| i.provider != from)
@@ -143,19 +152,22 @@ impl Engine {
         *results = self.rank(items, now);
     }
 
-    fn rank(&self, mut items: Vec<Item>, now: u64) -> Vec<Item> {
+    /// Adds each new row's frecency to its score, once.
+    fn boost(&self, items: &mut [Item], now: u64) {
         // A typo match keeps its own score: a boost would lift it among the
         // strict ones. Its picks only order it within its class.
-        for item in &mut items {
+        for item in items {
             if !is_typo(item.score) {
                 item.score = item
                     .score
                     .saturating_add(self.frecency.boost(&item.key, now));
             }
         }
-        let typo_order = |i: &Item| {
-            is_typo(i.score).then(|| (typo_class(i.score), self.frecency.boost(&i.key, now)))
-        };
+    }
+
+    fn rank(&self, mut items: Vec<Item>, now: u64) -> Vec<Item> {
+        let typo_order =
+            |i: &Item| is_typo(i.score).then(|| (typo_class(i.score), self.frecency.boost(&i.key, now)));
         // A pasted path or address first, then answers, then apps and other
         // instant rows, people and events, files (which arrive later),
         // clipboard entries, and the AI and web rows; by score within each.
@@ -447,6 +459,26 @@ mod tests {
             e.activate(&fuzzy, NOW);
         }
         assert_eq!(titles(&mut e, "fire")[0], "Firefox");
+    }
+
+    #[test]
+    fn rows_keep_their_order_when_late_ones_join_them() {
+        let mut e = Engine::new(
+            vec![Box::new(Fixed(
+                ProviderId::Apps,
+                vec![("Firefox", 1200, Kind::App), ("Fire-ish", 150, Kind::App)],
+            ))],
+            Frecency::default(),
+        );
+        let fuzzy = e.search("fire", Mode::All, NOW).remove(1);
+        for _ in 0..100 {
+            e.activate(&fuzzy, NOW);
+        }
+        let mut results = e.search("fire", Mode::All, NOW);
+        for _ in 0..2 {
+            e.merge_from(&mut results, ProviderId::Files, Vec::new(), NOW);
+        }
+        assert_eq!(results[0].title, "Firefox");
     }
 
     /// Typo matches under a strict one, with `picked` picked many times.
