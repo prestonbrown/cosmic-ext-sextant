@@ -85,6 +85,8 @@ package:
     arch="$(dpkg-architecture -q DEB_HOST_ARCH)"
     deb="../{{name}}_${version}_${arch}.deb"
     rm -f "${deb}"
+    # The vendored sources would redirect every later cargo build in this checkout.
+    trap 'rm -rf .cargo .cargo-vendor' EXIT
     dpkg-buildpackage -us -uc -b
     ls -lh "${deb}"
     echo "built ${deb}"
