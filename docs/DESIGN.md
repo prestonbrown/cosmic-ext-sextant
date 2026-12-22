@@ -330,7 +330,7 @@ Following the approach of the author's CAD Studio app:
   default model. The CLI uses the login it already has.
 - A question must not change files or start tools. It runs in a new empty folder (mode
   0700, under `$XDG_RUNTIME_DIR`), and each tool gets the flags that its own documentation
-  says turn tools, MCP servers and saved state off (README, "Ask AI tools", lists them).
+  says turn tools, MCP servers and saved state off (`docs/ASK-AI.md` lists them).
   Where the documentation does not settle that, the tool is not in the table. Gemini gets a
   deny-everything admin policy file written into that folder for each question, and never
   `--approval-mode plan`, which headless switches to auto-approve. The question goes by

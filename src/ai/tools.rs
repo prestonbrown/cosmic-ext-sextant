@@ -103,7 +103,7 @@ pub struct Tool {
 /// Each tool is started in an empty folder made for the question, with no
 /// project to read. The flags below keep a question from changing files or
 /// starting tools, as each tool's own documentation describes them; what each
-/// tool still reads is listed in the README.
+/// tool still reads is listed in `docs/ASK-AI.md`.
 pub const TOOLS: &[Tool] = &[
     Tool {
         id: "claude",
