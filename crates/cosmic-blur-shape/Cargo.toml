@@ -1,0 +1,11 @@
+[package]
+name = "cosmic-blur-shape"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Tells cosmic-comp the shape of a layer-surface panel so its background blur stays inside it"
+publish = false
+
+[dependencies]
+# Same source as the app, so Cargo builds one libcosmic.
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["winit", "wayland"] }
