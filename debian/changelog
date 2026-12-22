@@ -1,3 +1,16 @@
+cosmic-ext-sextant (0.7.2) unstable; urgency=medium
+
+  * With nothing typed, the list shows recently used files.
+  * Copied images show as thumbnails in the clipboard list and in the
+    preview pane.
+  * Ask AI can also use an API address with a key. The key is kept in the
+    keyring.
+  * If the Super key does not open Sextant yet, a notification offers to
+    set it up.
+  * An About page in Settings.
+
+ -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Tue, 22 Dec 2026 14:50:00 -0500
+
 cosmic-ext-sextant (0.7.1) unstable; urgency=medium
 
   * With frosted interface on, the blur stops at the rounded panel instead

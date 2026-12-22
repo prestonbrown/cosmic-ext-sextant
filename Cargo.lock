@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "cosmic-ext-sextant"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "aws-lc-rs",
  "chrono",
