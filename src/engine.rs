@@ -157,7 +157,7 @@ impl Engine {
         // A typo match keeps its own score: a boost would lift it among the
         // strict ones. Its picks only order it within its class.
         for item in items {
-            if !is_typo(item.score) {
+            if !by_typo(item) {
                 item.score = item
                     .score
                     .saturating_add(self.frecency.boost(&item.key, now));
@@ -167,19 +167,24 @@ impl Engine {
 
     fn rank(&self, mut items: Vec<Item>, now: u64) -> Vec<Item> {
         let typo_order =
-            |i: &Item| is_typo(i.score).then(|| (typo_class(i.score), self.frecency.boost(&i.key, now)));
+            |i: &Item| by_typo(i).then(|| (typo_class(i.score), self.frecency.boost(&i.key, now)));
         // A pasted path or address first, then answers, then apps and other
         // instant rows, people and events, files (which arrive later),
         // clipboard entries, and the AI and web rows; by score within each.
-        let tier = |i: &Item| match i.kind {
-            Kind::Path => -1,
-            Kind::Answer => 0,
-            Kind::Contact | Kind::Event => 2,
-            Kind::File => 3,
-            Kind::Clip => 4,
-            Kind::Ask => 5,
-            Kind::Web => 6,
-            _ => 1,
+        // Typo matches of every kind sit together above the AI and web rows,
+        // so what Enter opens is a guess only when nothing matches as typed.
+        let tier = |i: &Item| {
+            let kind = match i.kind {
+                Kind::Path => -1,
+                Kind::Answer => 0,
+                Kind::Contact | Kind::Event => 2,
+                Kind::File => 3,
+                Kind::Clip => 4,
+                Kind::Ask => 6,
+                Kind::Web => 7,
+                _ => 1,
+            };
+            if by_typo(i) { (5, kind) } else { (kind, 0) }
         };
         items.sort_by(|a, b| {
             tier(a)
@@ -266,6 +271,16 @@ impl Engine {
             .find(|p| p.id() == item.provider)
             .and_then(|p| p.secondary(item))
     }
+}
+
+/// Whether `item` is listed for a name matched by typo. The scores of the other
+/// kinds don't come from matching a name.
+fn by_typo(item: &Item) -> bool {
+    is_typo(item.score)
+        && !matches!(
+            item.kind,
+            Kind::Path | Kind::Answer | Kind::Clip | Kind::Ask | Kind::Web
+        )
 }
 
 /// "Opened 3 times" for apps and files picked before; nothing for other kinds
@@ -524,6 +539,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn typo_matches_of_any_kind_come_after_every_strict_match_and_before_the_web() {
+        let mut e = Engine::new(
+            vec![Box::new(Fixed(
+                ProviderId::Apps,
+                vec![
+                    ("fire web", 0, Kind::Web),
+                    ("fire file typo", 40, Kind::File),
+                    ("fire app start", 20, Kind::App),
+                    ("fire app typo", 40, Kind::App),
+                    ("fire clip", 9999, Kind::Clip),
+                    ("fire file", 500, Kind::File),
+                    ("fire event", 41, Kind::Event),
+                    ("fire answer", 0, Kind::Answer),
+                ],
+            ))],
+            Frecency::default(),
+        );
+        let app = e
+            .search("fire", Mode::All, NOW)
+            .into_iter()
+            .find(|i| i.title == "fire app typo")
+            .unwrap();
+        e.activate(&app, NOW);
+        assert_eq!(
+            titles(&mut e, "fire"),
+            [
+                "fire answer",
+                "fire event",
+                "fire file",
+                "fire clip",
+                "fire app typo",
+                "fire app start",
+                "fire file typo",
+                "fire web"
+            ]
+        );
+    }
+
     fn engine() -> Engine {
         Engine::new(
             vec![
@@ -595,7 +649,7 @@ mod tests {
                 row(Kind::File, ProviderId::Files, 8000),
                 row(Kind::Event, ProviderId::Calendar, 7000),
                 row(Kind::Contact, ProviderId::Contacts, 6000),
-                row(Kind::App, ProviderId::Apps, 10),
+                row(Kind::App, ProviderId::Apps, 100),
             ],
             NOW,
         );

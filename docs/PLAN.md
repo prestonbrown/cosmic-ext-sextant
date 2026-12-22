@@ -203,7 +203,8 @@ Time, through `providers::time` with a fixed "now" of 2026-12-17 22:00 America/N
 Ranking:
 - `fire` puts Firefox above Fire-something apps picked never, once Firefox has been picked.
 - `firefix`, `fireffox` and `fierfox` find Firefox; `fix` for Fox, `direfox` and `firrfix` find
-  nothing. A typo match stays below a strict one however often it was picked.
+  nothing. A typo match stays below a strict one of any kind (an app by typo below a file
+  as typed) however often it was picked.
 - A math query puts the answer row first; `firefox` never produces an answer row.
 - A result arriving late never moves the selected row.
 

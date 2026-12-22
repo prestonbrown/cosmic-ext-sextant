@@ -1896,6 +1896,39 @@ mod tests {
         assert_eq!(selected, 0);
     }
 
+    #[test]
+    fn a_late_file_matching_as_typed_takes_the_selection_from_a_typo_app() {
+        let engine = Engine::new(Vec::new(), crate::frecency::Frecency::default());
+        let merged = |file_score, moved| {
+            let app = Item {
+                provider: ProviderId::Apps,
+                score: crate::fuzzy::TYPO_WHOLE,
+                ..row(Kind::App)
+            };
+            let file = Item {
+                score: file_score,
+                ..files_row("/a/paint.txt")
+            };
+            let mut results = vec![app, row(Kind::Web)];
+            let mut selected = 0;
+            let from = ProviderId::Files;
+            merge_late(
+                &engine,
+                &mut results,
+                &mut selected,
+                moved,
+                from,
+                vec![file],
+                0,
+            );
+            results[selected].kind
+        };
+        assert_eq!(merged(1500, false), Kind::File);
+        assert_eq!(merged(1500, true), Kind::App);
+        // A file that is itself a typo match stays below the app.
+        assert_eq!(merged(40, false), Kind::App);
+    }
+
     fn files_row(key: &str) -> Item {
         Item {
             key: key.to_string(),

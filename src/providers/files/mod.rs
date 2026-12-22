@@ -4,7 +4,8 @@
 //! [`Index`] of home, rescanned when the launcher opens and the index is a few
 //! minutes old. Until the first scan finishes, searches ask `plocate` instead.
 //! Searching runs on a worker thread, never on the UI thread: rows arrive after
-//! the instant ones and go below them, so the top of the list never jumps.
+//! the instant ones and go below them, so the top of the list never jumps,
+//! except over instant rows that match only by typo.
 
 pub mod index;
 pub mod recent;
