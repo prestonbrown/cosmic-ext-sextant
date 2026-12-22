@@ -23,7 +23,7 @@ use cosmic::widget::icon;
 
 use super::apps::{self, App};
 use super::{Item, Kind, Outcome, Provider, ProviderId};
-use crate::fuzzy::Fuzzy;
+use crate::fuzzy::{Fuzzy, is_typo};
 use crate::ipc::log;
 
 #[derive(Debug, Clone)]
@@ -110,11 +110,13 @@ impl Provider for Windows {
         };
         let mut items = Vec::new();
         for w in &self.snapshot {
-            let score = self
+            let mut score = self
                 .fuzzy
                 .name_score(&q, &w.title)
-                .max(self.fuzzy.score(&q, &w.app))
-                .or_else(|| self.fuzzy.typo_score(&q, &w.app));
+                .max(self.fuzzy.score(&q, &w.app));
+            if score.is_none_or(is_typo) {
+                score = score.max(self.fuzzy.typo_score(&q, &w.app));
+            }
             let Some(score) = score else { continue };
             items.push(Item {
                 provider: ProviderId::Windows,
@@ -384,6 +386,12 @@ mod tests {
         let mut p = provider(vec![window("1", "Inbox", "Thunderbird")]);
         assert_eq!(p.query("inbix").len(), 1);
         assert_eq!(p.query("thundrebird").len(), 1);
+    }
+
+    #[test]
+    fn a_windows_whole_app_name_counts_above_the_beginning_of_a_title_word() {
+        let mut p = provider(vec![window("1", "Dentists nearby", "Dentist")]);
+        assert_eq!(p.query("dentsit")[0].score, 40);
     }
 
     #[test]
