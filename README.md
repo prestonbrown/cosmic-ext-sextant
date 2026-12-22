@@ -104,7 +104,8 @@ and a free key such as Super+Space.
 Search "sextant settings" (or run `cosmic-ext-sextant settings`) to choose the AI tool and
 model, turn clipboard recording off, set how long copies are kept, clear the history,
 switch result categories off, and take or give back the Super key. Changes apply to the
-running service at once.
+running service at once. "About Sextant…" at the end of the page (also the launcher entry's
+"About Sextant" action, or `cosmic-ext-sextant about`) shows the version and project links.
 
 ## Ask AI tools
 

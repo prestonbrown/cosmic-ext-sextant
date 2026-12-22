@@ -6,6 +6,7 @@
 //!   cosmic-ext-sextant quit   stop the service
 //!   cosmic-ext-sextant preview   preview the selected file; exit 0 if Sextant is open
 //!   cosmic-ext-sextant settings   the settings window
+//!   cosmic-ext-sextant about      the settings window, showing About
 //!   cosmic-ext-sextant --version | --help
 
 mod accounts;
@@ -39,7 +40,7 @@ use std::time::{Duration, Instant};
 
 use ipc::{Command, log, now_us};
 
-const USAGE: &str = "usage: cosmic-ext-sextant serve | toggle | show | hide | quit | preview | settings | --version";
+const USAGE: &str = "usage: cosmic-ext-sextant serve | toggle | show | hide | quit | preview | settings | about | --version";
 
 fn main() {
     let arg = std::env::args().nth(1);
@@ -47,7 +48,8 @@ fn main() {
         Some("serve") => serve(),
         Some("toggle") => send(Command::Toggle { sent_us: now_us() }, true).map_err(Into::into),
         Some("show") => send(Command::Show { sent_us: now_us() }, true).map_err(Into::into),
-        Some("settings") => settings::run(),
+        Some("settings") => settings::run(false),
+        Some("about") => settings::run(true),
         Some("hide") => send(Command::Hide, false).map_err(Into::into),
         Some("quit") => quit(),
         Some("preview") => std::process::exit(if preview() { 0 } else { 1 }),

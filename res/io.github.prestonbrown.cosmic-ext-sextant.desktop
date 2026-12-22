@@ -10,3 +10,8 @@ Terminal=false
 Categories=Utility;
 StartupNotify=false
 X-COSMIC-Launcher=true
+Actions=about;
+
+[Desktop Action about]
+Name=About Sextant
+Exec=cosmic-ext-sextant about

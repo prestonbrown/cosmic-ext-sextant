@@ -5,10 +5,11 @@
 use std::io::Write;
 use std::time::Duration;
 
+use cosmic::app::context_drawer::{self, ContextDrawer};
 use cosmic::app::{Core, Task};
 use cosmic::cosmic_config;
 use cosmic::iced::{Length, Size, Subscription};
-use cosmic::widget::{self, settings};
+use cosmic::widget::{self, about::About, settings};
 use cosmic::{Application, ApplicationExt, Element, executor};
 
 use crate::ai::api::Kind;
@@ -19,6 +20,10 @@ use crate::ipc::{self, Command, log};
 use crate::superkey;
 
 const TITLE: &str = "Sextant Settings";
+const NAME: &str = "Sextant";
+/// The app's id: the desktop file, the icon and the metainfo component.
+const ICON: &str = "io.github.prestonbrown.cosmic-ext-sextant";
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// How long Check waits for `<tool> --version`.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long Check waits for a written command to answer its test question.
@@ -58,6 +63,10 @@ pub enum Message {
     ClearHistory,
     Provider(crate::providers::ProviderId, bool),
     SuperKey(bool),
+    ToggleAbout,
+    OpenUrl(String),
+    /// The link was handed to the browser.
+    Opened,
 }
 
 pub struct Settings {
@@ -78,6 +87,22 @@ pub struct Settings {
     key_line: Option<(String, String)>,
     super_state: superkey::State,
     super_error: Option<String>,
+    about: About,
+}
+
+fn about() -> About {
+    About::default()
+        .name(NAME)
+        .icon(widget::icon::from_name(ICON))
+        .version(env!("CARGO_PKG_VERSION"))
+        .author("Preston Brown")
+        .comments("Keyboard launcher for the COSMIC™ desktop")
+        .license("GPL-3.0-or-later")
+        .license_url("https://spdx.org/licenses/GPL-3.0-or-later")
+        .links([
+            ("Repository", REPOSITORY.to_owned()),
+            ("Support", format!("{REPOSITORY}/issues")),
+        ])
 }
 
 /// The grayed text in the empty Model box: worded so it cannot be mistaken for a saved value.
@@ -88,9 +113,10 @@ fn model_hint(default: Option<&str>) -> String {
     }
 }
 
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+/// Opens the settings window, with the About drawer showing when `open_about`.
+pub fn run(open_about: bool) -> Result<(), Box<dyn std::error::Error>> {
     let settings = cosmic::app::Settings::default().size(Size::new(560.0, 760.0));
-    cosmic::app::run::<Settings>(settings, ())?;
+    cosmic::app::run::<Settings>(settings, open_about)?;
     Ok(())
 }
 
@@ -337,7 +363,7 @@ impl Settings {
 
 impl Application for Settings {
     type Executor = executor::Default;
-    type Flags = ();
+    type Flags = bool;
     type Message = Message;
     const APP_ID: &'static str = "io.github.prestonbrown.cosmic-ext-sextant.settings";
 
@@ -348,7 +374,7 @@ impl Application for Settings {
         &mut self.core
     }
 
-    fn init(mut core: Core, _: ()) -> (Self, Task<Message>) {
+    fn init(mut core: Core, open_about: bool) -> (Self, Task<Message>) {
         core.set_header_title(TITLE.to_string());
         let mut app = Settings {
             core,
@@ -365,7 +391,9 @@ impl Application for Settings {
             key_line: None,
             super_state: superkey::state(&superkey::config_home()),
             super_error: None,
+            about: about(),
         };
+        app.core.set_show_context(open_about);
         app.refresh_labels();
         let title = match app.core.main_window_id() {
             Some(id) => app.set_window_title(TITLE.to_string(), id),
@@ -378,6 +406,21 @@ impl Application for Settings {
             Task::none()
         };
         (app, Task::batch([title, probe, key]))
+    }
+
+    fn context_drawer(&self) -> Option<ContextDrawer<'_, Message>> {
+        self.core.window.show_context.then(|| {
+            context_drawer::about(
+                &self.about,
+                |url| Message::OpenUrl(url.to_owned()),
+                Message::ToggleAbout,
+            )
+        })
+    }
+
+    fn on_escape(&mut self) -> Task<Message> {
+        self.core.set_show_context(false);
+        Task::none()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -494,6 +537,21 @@ impl Application for Settings {
                 self.super_error = done.err();
                 self.super_state = superkey::state(&config);
             }
+            Message::ToggleAbout => {
+                let show = !self.core.window.show_context;
+                self.core.set_show_context(show);
+            }
+            Message::OpenUrl(url) => {
+                return cosmic::task::future(async move {
+                    let mut cmd = std::process::Command::new("xdg-open");
+                    cmd.arg(&url);
+                    if cosmic::process::spawn(cmd).await.is_none() {
+                        log("settings: could not start xdg-open");
+                    }
+                    Message::Opened
+                });
+            }
+            Message::Opened => {}
         }
         Task::none()
     }
@@ -622,6 +680,7 @@ impl Application for Settings {
             clipboard.into(),
             results.into(),
             key.into(),
+            about_entry(),
         ]);
         widget::container(widget::scrollable(
             widget::container(page).padding([0, 16, 16, 16]),
@@ -630,6 +689,16 @@ impl Application for Settings {
         .height(Length::Fill)
         .into()
     }
+}
+
+/// The last row of the page: opens and closes the About drawer.
+fn about_entry<'a>() -> Element<'a, Message> {
+    settings::section()
+        .add(
+            widget::list::button(widget::text::body(format!("About {NAME}…")))
+                .on_press(Message::ToggleAbout),
+        )
+        .into()
 }
 
 #[cfg(test)]
@@ -756,6 +825,54 @@ mod tests {
         assert_eq!(
             block(check(c, f)),
             "Set the API address and the model first."
+        );
+    }
+
+    fn window() -> Settings {
+        Settings {
+            core: Core::default(),
+            config: Config::default(),
+            handle: None,
+            found: found(&[], &[]),
+            tools: Vec::new(),
+            tool_labels: Vec::new(),
+            keep_labels: Vec::new(),
+            check: None,
+            cleared: None,
+            key_text: String::new(),
+            key_shown: false,
+            key_line: None,
+            super_state: superkey::State::Unreadable,
+            super_error: None,
+            about: about(),
+        }
+    }
+
+    #[test]
+    fn the_about_entry_opens_and_closes_the_drawer() {
+        let mut w = window();
+        assert!(!w.core.window.show_context);
+        let _ = w.update(Message::ToggleAbout);
+        assert!(w.core.window.show_context);
+        let _ = w.update(Message::ToggleAbout);
+        assert!(!w.core.window.show_context);
+        let _ = w.update(Message::ToggleAbout);
+        let _ = w.on_escape();
+        assert!(!w.core.window.show_context);
+    }
+
+    #[test]
+    fn about_shows_the_version_in_cargo_toml() {
+        let manifest = include_str!("../Cargo.toml");
+        let package = manifest.split("[package]").nth(1).unwrap();
+        let version = package
+            .lines()
+            .find_map(|l| l.strip_prefix("version = "))
+            .unwrap();
+        let shown = format!("{:?}", about());
+        assert!(
+            shown.contains(&format!("version: Some({version})")),
+            "{shown}"
         );
     }
 }
