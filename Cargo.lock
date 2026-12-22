@@ -949,6 +949,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cosmic-blur-shape"
+version = "0.1.0"
+dependencies = [
+ "libcosmic",
+]
+
+[[package]]
 name = "cosmic-client-toolkit"
 version = "0.2.0"
 source = "git+https://github.com/pop-os/cosmic-protocols?rev=32283d7#32283d76a8d0342da74c4cc022a533c52dcf378f"
@@ -998,6 +1005,7 @@ dependencies = [
  "aws-lc-rs",
  "chrono",
  "chrono-tz",
+ "cosmic-blur-shape",
  "ignore",
  "libc",
  "libcosmic",
