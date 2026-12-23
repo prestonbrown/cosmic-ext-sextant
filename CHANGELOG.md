@@ -1,0 +1,31 @@
+# Sextant changelog
+
+## 0.7.3 (2026-12-22)
+
+- Search forgives one wrong, extra, missing or swapped letter in a word of four or more letters.
+- Results no longer change places while late ones come in.
+
+## 0.7.2 (2026-12-22)
+
+- Recently used files show before you type.
+- Copied images show as thumbnails in the clipboard history and in the preview pane.
+- Ask AI can use an API address with a key, which is kept in your keyring.
+- With frosted interface on, the blur stops at the rounded panel.
+- A change to the Super key setting is picked up sooner.
+- An About page in Settings.
+
+## 0.7.0 (2026-12-20)
+
+- Ctrl+O opens a file in its default app.
+- The mouse works in the list.
+- Files show thumbnails.
+- Ask AI works with more tools and with local models.
+
+## 0.6.0 (2026-12-19)
+
+- Ctrl+O on a file or folder lists the apps that can open it.
+- The preview pane has room for all of a file's details.
+
+## 0.5.0 (2026-12-19)
+
+- First release: apps, windows, files, system actions, Settings pages, answers to math, unit, currency and time questions, clipboard history, contacts, calendar, and questions to an AI tool you have installed.
