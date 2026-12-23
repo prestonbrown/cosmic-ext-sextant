@@ -40,9 +40,10 @@ for f in /usr/bin/cosmic-ext-sextant \
 done
 # Container images drop man pages and most docs from what dpkg unpacks, so these two
 # are checked in the package itself.
+dpkg-deb -c /pkg.deb > /tmp/contents
 for f in ./usr/share/man/man1/cosmic-ext-sextant.1.gz \
     ./usr/share/doc/cosmic-ext-sextant/THIRD-PARTY-LICENSES.md.gz; do
-    dpkg-deb -c /pkg.deb | grep -q " $f\$" || { echo "not in the package: $f"; exit 1; }
+    grep -q " $f\$" /tmp/contents || { echo "not in the package: $f"; exit 1; }
 done
 
 echo "--- dependencies"
