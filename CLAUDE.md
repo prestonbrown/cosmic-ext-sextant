@@ -5,11 +5,7 @@ A keyboard launcher for the COSMIC desktop, in Rust on libcosmic: one resident s
 talks to over a Unix socket. Speed is the product: the launcher must be on screen and
 answering keys within a few milliseconds.
 
-- `docs/DESIGN.md`: what Sextant does and why. `docs/PLAN.md`: milestones, what is done
-  and left, the speed-gate record and hand-written expected values for tests. Planned and
-  in-flight work is tracked there; update it when a milestone item lands.
-- `docs/COSMIC-CHECKLIST.md`: checks only a real COSMIC desktop can run. Add an
-  item when a feature depends on COSMIC protocols that vdesk lacks.
+- `docs/DESIGN.md`: what Sextant does and why.
 
 ## Layout
 
@@ -73,7 +69,7 @@ libcosmic here uses the tiny-skia software renderer, so each redraw costs pixels
 
 - Sizes go in `layout.rs` as named constants, with pure functions and unit tests where
   there is logic. Colors come from the `Palette`, never literals.
-- Tests use hand-written expected values (see `docs/PLAN.md` → Test cases), never values
+- Tests use hand-written expected values, never values
   computed by the code under test.
 - Results that arrive late never move the selected row.
 

@@ -2,7 +2,7 @@
 # Speed gate: runs the release build in a headless vdesk instance, shows the
 # launcher 20 times and types 52 keys (app names that fill the list with icons,
 # a sum, and a power tower that is expensive to evaluate, each erased with
-# Backspace), then checks p95 latencies against the budgets in docs/PLAN.md.
+# Backspace), then checks p95 latencies against the budgets in docs/DESIGN.md.
 # Every show and key must be measured. Never touches the live desktop.
 #
 #   tools/speed-gate.sh [BINARY]

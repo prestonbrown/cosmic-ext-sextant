@@ -221,9 +221,8 @@ those folders.
 - `tools/check-deb-local.sh`: builds the .deb in an Ubuntu 24.04 container and installs and removes it on Ubuntu 24.04 and Debian 13 (needs Docker).
 - `scripts/gen-third-party.py`: rewrites `THIRD-PARTY-LICENSES.md`.
 - `tools/speed-gate.sh`: measures show and keystroke latency in a headless desktop
-  against the budgets in `docs/PLAN.md`.
-- `docs/DESIGN.md` covers the design. `docs/COSMIC-CHECKLIST.md` lists the checks that
-  need a real COSMIC session.
+  and fails above 50 ms for a show or 25 ms for a key (95th percentile).
+- `docs/DESIGN.md` covers the design.
 
 Licenses of the Rust crates Sextant is built from are in `THIRD-PARTY-LICENSES.md`.
 
