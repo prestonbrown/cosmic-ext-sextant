@@ -1,5 +1,9 @@
 # Sextant changelog
 
+## 0.7.4 (not released yet)
+
+- The package now includes the licenses of the fonts built into it.
+
 ## 0.7.3 (2026-12-22)
 
 - Search forgives one wrong, extra, missing or swapped letter in a word of four or more letters.
