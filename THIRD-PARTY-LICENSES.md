@@ -229,7 +229,7 @@ Fonts built into the program: Open Sans and Noto Sans Mono (license texts under 
 | kurbo | 0.11.3 | Apache-2.0 OR MIT | [283ea6cc2997](#text-283ea6cc2997), [0e297345cbd9](#text-0e297345cbd9) |
 | lazy_static | 1.5.1 | MIT OR Apache-2.0 | [954f335b8baf](#text-954f335b8baf), [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | libc | 0.2.189 | MIT OR Apache-2.0 | [85ad950cce87](#text-85ad950cce87), [c96302294382](#text-c96302294382) |
-| libcosmic | 1.0.0 | MPL-2.0 (from license text) | [7e635dc350ac](#text-7e635dc350ac), [9f6ffa4d4ceb](#text-9f6ffa4d4ceb), [4b89d4518bd1](#text-4b89d4518bd1) |
+| libcosmic | 1.0.0 | MPL-2.0 (from license text) | [9f6ffa4d4ceb](#text-9f6ffa4d4ceb), [7e635dc350ac](#text-7e635dc350ac), [4b89d4518bd1](#text-4b89d4518bd1) |
 | libloading | 0.8.9 | ISC | [bbf1ea3140c4](#text-bbf1ea3140c4) |
 | libm | 0.2.16 | MIT | [5f5535fee8ec](#text-5f5535fee8ec) |
 | libsqlite3-sys | 0.35.0 | MIT | [6061b8ea5b16](#text-6061b8ea5b16) |
