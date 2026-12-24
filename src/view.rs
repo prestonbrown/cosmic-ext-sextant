@@ -976,6 +976,7 @@ fn pane_rest<'a>(
                 RowKey::Preview => Message::Preview,
                 RowKey::Pin => Message::ClipPin,
                 RowKey::Delete => Message::ClipDelete,
+                RowKey::Quiet => Message::RunQuiet,
             },
         ));
     }

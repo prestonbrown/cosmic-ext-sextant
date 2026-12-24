@@ -102,12 +102,16 @@ and a free key such as Super+Space.
   seconds, a notification offers to force it.
 - **Force quit**: `kill firefox` ends it at once; unsaved work is lost. `quit` or `kill` alone
   lists the running apps. The desktop's own programs are never listed.
+- **Commands**: `> df -h` runs in your terminal, which stays open until you press Enter there.
+  Shift+Enter runs it without a terminal and only reports a failure. `:`, `t:` and `run ` work
+  like `>`. Earlier commands are listed as you type; two spaces after `>` keep one out.
 - **History**: Up on an empty field brings back earlier searches.
 
 ## Settings
 
 Search "sextant settings" (or run `cosmic-ext-sextant settings`) to choose the AI tool and
-model, turn clipboard recording off, set how long copies are kept, clear the history,
+model, turn clipboard recording off, set how long copies are kept, clear the clipboard and
+command history,
 switch result categories off, and take or give back the Super key. Changes apply to the
 running service at once. "About Sextant…" at the end of the page (also the launcher entry's
 "About Sextant" action, or `cosmic-ext-sextant about`) shows the version and project links.
@@ -134,13 +138,14 @@ limits set for each tool and what each can still do.
 | Key | Does |
 |-----|------|
 | Enter | Open the selected row |
+| Shift + Enter | Run a command without a terminal |
 | Ctrl + Enter | Show a file in its folder |
 | Ctrl + O | Open the selected row with its default app, like Enter |
 | Ctrl + Shift + O | Choose an app to open a file with. Lists the apps for its type, the default first; type to find any other app. Escape goes back |
 | Alt + Space | Preview the selected file and close Sextant (needs cosmic-ext-previewer) |
 | Ctrl + 1 … 4 | Apps, Files, Actions, Clipboard only (again for everything) |
 | Ctrl + N / Ctrl + P, ↓ / ↑ | Move |
-| Ctrl + D | Forget the selected clipboard entry |
+| Ctrl + D | Forget the selected clipboard entry or earlier command |
 | Ctrl + Shift + P | Pin or unpin the selected clipboard entry |
 | Escape | Close |
 | Click, double-click | Select a row, open it. The actions in the preview pane can be clicked too |
@@ -177,7 +182,7 @@ Other programs that run only when you ask:
 |---|---|
 | `~/.config/cosmic/io.github.prestonbrown.cosmic-ext-sextant/` | Settings |
 | `~/.local/share/cosmic-ext-sextant/clipboard/` | Clipboard history |
-| `~/.local/state/cosmic-ext-sextant/` | Search history, how often you picked results, whether the Super key question was asked |
+| `~/.local/state/cosmic-ext-sextant/` | Search history, commands run with `>`, how often you picked results, whether the Super key question was asked |
 | `~/.cache/cosmic-ext-sextant/` | The last exchange rates |
 | `~/.cache/thumbnails/` | File preview pictures, in the shared thumbnail cache |
 | `$XDG_RUNTIME_DIR/cosmic-ext-sextant.sock` and `.log` | The service's socket and log |

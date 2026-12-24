@@ -641,10 +641,11 @@ impl Application for Settings {
                 "Keep for",
                 widget::dropdown(self.keep_labels.clone(), keep_at, Message::Keep),
             ))
-            .add(settings::item(
-                "Clear history",
-                widget::button::destructive("Clear").on_press(Message::ClearHistory),
-            ));
+            .add(
+                settings::item::builder("Clear history")
+                    .description("Copies and commands run with >.")
+                    .control(widget::button::destructive("Clear").on_press(Message::ClearHistory)),
+            );
         if let Some(line) = &self.cleared {
             clipboard = clipboard.add(widget::text::caption(line.clone()));
         }

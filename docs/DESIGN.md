@@ -234,7 +234,7 @@ Plus, beyond Spotlight:
 - **Windows**: every open window by title and app, activated across workspaces.
 - **Web search fallback**: "Search the web for …" as the last row, with the default browser
   and a configurable engine. Shortcut keywords (`g`, `ddg`, `gh`…) as quick keys.
-- **Commands**: `>` runs a shell command in the user's terminal.
+- **Commands**: `>` runs a shell command in the user's terminal; see Commands.
 
 ### Quit and force quit
 
@@ -255,6 +255,15 @@ Plus, beyond Spotlight:
   `cosmic-panel` and `greetd`) and by a short list of names; Sextant; shells.
 - The process list is read off the UI thread, and only once the words are typed. Each process is
   held by a pidfd and compared by start time before it is signaled.
+
+### Commands
+
+- `> command` (also `:`, `t:` and `run `) lists the command and earlier ones, nothing else. Enter
+  runs it in a terminal through `$SHELL -ic`, which stays open afterwards; Shift + Enter runs it
+  without a terminal and reports only a failure, with its exit code, in a notification.
+- Terminal: the one set in COSMIC, then `xdg-terminal-exec`, then `$TERMINAL`, then `cosmic-term`.
+- Earlier commands are kept in `$XDG_STATE_HOME/cosmic-ext-sextant/commands.txt`, this user only.
+  Ctrl + D removes one and Clear history removes all. Two spaces after `>` keep a command out.
 
 ### Files
 

@@ -18,6 +18,11 @@ Close a program as its close button would; a program without a window is sent SI
 .TP
 .BI "kill " name
 Force a program to quit. Unsaved work is lost.
+.TP
+.BI "> " command
+Run a command in the terminal. Shift+Enter runs it without one. Two spaces after
+.B >
+keep it out of the command history.
 .SH COMMANDS
 .TP
 .B serve
@@ -59,7 +64,7 @@ Settings, kept by cosmic-config.
 Clipboard history.
 .TP
 .I ~/.local/state/cosmic-ext-sextant/
-Search history, how often results were picked, and whether the Super key question was asked.
+Search history, commands run, how often results were picked, and whether the Super key question was asked.
 .TP
 .I ~/.cache/cosmic-ext-sextant/
 The last exchange rates fetched.

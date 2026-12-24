@@ -99,6 +99,7 @@ pub enum Section {
     Clipboard,
     People,
     Events,
+    Commands,
     Quit,
     ForceQuit,
     Web,
@@ -114,6 +115,7 @@ impl Section {
             Section::Clipboard => "Clipboard",
             Section::People => "People",
             Section::Events => "Events",
+            Section::Commands => "Commands",
             Section::Quit => "Quit",
             Section::ForceQuit => "Force quit",
             Section::Web => "Web",
@@ -132,6 +134,7 @@ pub fn section(kind: Kind) -> Option<Section> {
         Kind::Clip => Some(Section::Clipboard),
         Kind::Contact => Some(Section::People),
         Kind::Event => Some(Section::Events),
+        Kind::Command => Some(Section::Commands),
         Kind::Quit => Some(Section::Quit),
         Kind::ForceQuit => Some(Section::ForceQuit),
         Kind::Ask | Kind::Web => Some(Section::Web),
@@ -162,7 +165,7 @@ pub fn enter_hint(item: &Item) -> Option<&'static str> {
         Kind::App | Kind::File | Kind::Path | Kind::Event => "Open",
         Kind::Answer | Kind::Clip | Kind::Contact => "Copy",
         Kind::Window => "Switch",
-        Kind::Action => "Run",
+        Kind::Action | Kind::Command => "Run",
         Kind::Quit => "Quit",
         Kind::ForceQuit => "Force quit",
         Kind::Web => "Search",
@@ -350,6 +353,8 @@ pub enum RowKey {
     Reveal,
     OpenWith,
     Preview,
+    /// Shift + Enter: run a command without a terminal.
+    Quiet,
     Pin,
     Delete,
 }
@@ -391,6 +396,16 @@ pub fn pane_actions(
         Kind::Clip => {
             out.push(act("Pin or unpin", "Ctrl + Shift + P", RowKey::Pin));
             out.push(act("Delete", "Ctrl + D", RowKey::Delete));
+        }
+        Kind::Command => {
+            out.push(act(
+                "Run without a terminal",
+                "Shift + Enter",
+                RowKey::Quiet,
+            ));
+            if crate::providers::commands::is_past(item) {
+                out.push(act("Remove", "Ctrl + D", RowKey::Delete));
+            }
         }
         _ => {}
     }
@@ -989,9 +1004,9 @@ mod tests {
     }
 
     #[test]
-    fn stop_rows_say_what_enter_does() {
+    fn stop_and_command_rows_say_what_enter_does() {
         let row = |kind, key: &str| Item {
-            provider: crate::providers::ProviderId::Programs,
+            provider: crate::providers::ProviderId::Commands,
             key: key.into(),
             title: "x".into(),
             subtitle: None,
@@ -1001,9 +1016,24 @@ mod tests {
         };
         assert_eq!(enter_hint(&row(Kind::Quit, "a")), Some("Quit"));
         assert_eq!(enter_hint(&row(Kind::ForceQuit, "a")), Some("Force quit"));
+        assert_eq!(enter_hint(&row(Kind::Command, "a")), Some("Run"));
         assert_eq!(
             section(Kind::ForceQuit).map(Section::label),
             Some("Force quit")
+        );
+        let keys = |item: &Item| {
+            pane_actions(item, None, None)
+                .iter()
+                .map(|a| a.label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            keys(&row(Kind::Command, "run:ls")),
+            ["Run", "Run without a terminal"]
+        );
+        assert_eq!(
+            keys(&row(Kind::Command, "ran:ls")),
+            ["Run", "Run without a terminal", "Remove"]
         );
     }
 }

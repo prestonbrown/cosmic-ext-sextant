@@ -42,8 +42,23 @@ impl History {
         if self.entries.len() > MAX {
             self.entries.drain(..self.entries.len() - MAX);
         }
+        self.save();
+    }
+
+    pub fn remove(&mut self, entry: &str) {
+        self.entries.retain(|e| e != entry);
+        self.save();
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.save();
+    }
+
+    fn save(&self) {
         if let Some(path) = &self.path {
-            crate::store::save(path.clone(), self.entries.join("\n") + "\n");
+            let lines: String = self.entries.iter().map(|e| format!("{e}\n")).collect();
+            crate::store::save(path.clone(), lines);
         }
     }
 

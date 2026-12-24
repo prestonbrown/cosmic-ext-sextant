@@ -6,6 +6,7 @@
 pub mod actions;
 pub mod answers;
 pub mod apps;
+pub mod commands;
 pub mod files;
 pub mod paths;
 pub mod programs;
@@ -27,6 +28,7 @@ pub enum ProviderId {
     Clipboard,
     Contacts,
     Calendar,
+    Commands,
     Programs,
 }
 
@@ -44,6 +46,8 @@ pub enum Kind {
     Clip,
     Contact,
     Event,
+    /// A shell command.
+    Command,
     /// A running program to close.
     Quit,
     /// A running program to force.
@@ -73,6 +77,8 @@ pub enum Outcome {
     Copy(String),
     /// Starts a program (argv), detached.
     Spawn(Vec<String>),
+    /// Runs a shell command.
+    Command(String),
     /// Closes a running program, or forces it.
     Stop {
         force: bool,

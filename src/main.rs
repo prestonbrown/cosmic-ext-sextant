@@ -13,6 +13,7 @@ mod accounts;
 mod ai;
 mod app;
 mod clipboard;
+mod command_run;
 mod config;
 mod engine;
 mod frecency;

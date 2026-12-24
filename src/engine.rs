@@ -42,6 +42,9 @@ impl Mode {
 
 /// The providers a query searches, and the query without its `kind:` filter.
 pub fn scope(query: &str, mode: Mode) -> (Option<&'static [ProviderId]>, &str) {
+    if crate::providers::commands::parse(query).is_some() {
+        return (Some(&[ProviderId::Commands]), query);
+    }
     match parse_kind(query) {
         Some((kinds, rest)) => (Some(kinds), rest),
         None => (mode.providers(), query),
@@ -231,6 +234,7 @@ impl Engine {
                 | Kind::Web
                 | Kind::Ask
                 | Kind::Window
+                | Kind::Command
                 | Kind::Quit
                 | Kind::ForceQuit
         );
@@ -304,6 +308,7 @@ fn by_typo(item: &Item) -> bool {
                 | Kind::Clip
                 | Kind::Ask
                 | Kind::Web
+                | Kind::Command
                 | Kind::Quit
                 | Kind::ForceQuit
         )
@@ -811,6 +816,15 @@ mod tests {
         assert_eq!(opened_fact(Kind::Path, 3).unwrap().1, "3 times");
         assert_eq!(opened_fact(Kind::App, 0), None);
         assert_eq!(opened_fact(Kind::Contact, 5), None);
+    }
+
+    #[test]
+    fn a_command_query_searches_commands_alone() {
+        for q in ["> ls", ": ls", "t: ls", "run ls"] {
+            assert_eq!(scope(q, Mode::Apps), (Some(&[ProviderId::Commands][..]), q));
+            assert!(!searches(q, Mode::All, ProviderId::Files), "{q}");
+        }
+        assert_eq!(scope("running", Mode::All), (None, "running"));
     }
 
     #[test]

@@ -21,6 +21,7 @@ use crate::history::History;
 use crate::ipc::{self, Command, log, now_us};
 use crate::layout::{self, Entry};
 use crate::open_with::{OpenWith, Search};
+use crate::providers::commands::{self, Commands};
 use crate::providers::files::Files;
 use crate::providers::programs::{self, Programs};
 use crate::providers::{Item, Kind, Outcome, Provider, ProviderId, apps::Apps};
@@ -42,6 +43,8 @@ pub enum Message {
     /// A page up (-1) or down (1): as many rows as are in view.
     Page(i32),
     Activate,
+    /// Shift-Enter: a command runs without a terminal; any other row as with Enter.
+    RunQuiet,
     /// The running programs were read for search number `.0`.
     ProgramsRead(u64),
     /// Ctrl-Enter: a file's folder, a contact's address copied; any other row
@@ -138,6 +141,8 @@ pub struct Sextant {
     recall: Option<usize>,
     files: Files,
     slow_answers: crate::providers::answers::SlowAnswers,
+    /// The commands run before.
+    commands: commands::Store,
     /// Reads the running programs for "quit" and "kill".
     programs: programs::Reader,
     clip: crate::clipboard::Controls,
@@ -573,6 +578,7 @@ impl Application for Sextant {
         let windows = crate::providers::windows::Windows::start();
         let running = Programs::new(windows.handle());
         let programs = running.reader();
+        let commands = commands::Store::load(commands::Store::default_path());
         crate::superkey::ask_once_in_background();
         let accounts = crate::accounts::Accounts::start();
         let accounts_refresh = accounts.handle();
@@ -595,6 +601,7 @@ impl Application for Sextant {
                 Box::new(clipboard),
                 Box::new(accounts.contacts),
                 Box::new(accounts.calendar),
+                Box::new(Commands::new(commands.clone())),
                 Box::new(running),
             ],
             Frecency::load(Frecency::default_path()),
@@ -617,6 +624,7 @@ impl Application for Sextant {
             recall: None,
             files,
             slow_answers,
+            commands,
             programs,
             clip,
             accounts: accounts_refresh,
@@ -706,6 +714,7 @@ impl Sextant {
             Message::Control(Command::ClearClipboard) => {
                 log("clearing the clipboard history, pinned entries kept");
                 self.clip.clear(true);
+                self.commands.clear();
                 self.pictures.clear();
                 self.found_thumbs.retain(|k, _| !k.starts_with("clip:"));
                 self.clip_thumb_keys = Default::default();
@@ -732,12 +741,39 @@ impl Sextant {
             }
             Message::Control(Command::Hide) | Message::Escape => self.hide(),
             Message::Control(Command::Preview) => Task::none(),
+            Message::ClipDelete
+                if self
+                    .results
+                    .get(self.selected)
+                    .is_some_and(commands::is_past) =>
+            {
+                if let Some(command) = commands::command_of(&self.results[self.selected]) {
+                    self.commands.remove(command);
+                }
+                self.results.remove(self.selected);
+                self.selected = self.selected.min(self.results.len().saturating_sub(1));
+                Task::none()
+            }
             Message::ProgramsRead(n) => {
                 if n == self.file_search && self.surface.is_some() && self.ai.is_none() {
                     let rows = self.engine.query_one(ProviderId::Programs, &self.query);
                     self.merge_late_rows(ProviderId::Programs, rows);
                 }
                 Task::none()
+            }
+            Message::RunQuiet => {
+                let command = self
+                    .results
+                    .get(self.selected)
+                    .filter(|_| self.ai.is_none() && self.open_with.is_none())
+                    .and_then(commands::command_of)
+                    .map(str::to_string);
+                let Some(command) = command else {
+                    return self.handle(Message::Activate);
+                };
+                let private = self.record_command(&command);
+                crate::command_run::run_quiet(command, private);
+                self.hide()
             }
             Message::ClipDelete | Message::ClipPin => {
                 let Some(item) = self
@@ -921,6 +957,10 @@ impl Sextant {
                     return Task::none();
                 }
                 let act = match outcome {
+                    Outcome::Command(command) => {
+                        self.record_command(&command);
+                        run(Outcome::Command(command))
+                    }
                     Outcome::Stop { force, program } => {
                         crate::providers::programs::stop::start(
                             force,
@@ -1142,6 +1182,14 @@ impl Sextant {
             }));
         }
         Task::batch(tasks)
+    }
+
+    /// Keeps `command` in the command history unless it was typed to be left out, and says
+    /// whether it was. Commands never enter the search history.
+    fn record_command(&mut self, command: &str) -> bool {
+        let private = commands::parse(&self.query).is_some_and(|w| w.private);
+        self.commands.record(&commands::Words { command, private });
+        private
     }
 
     fn move_selection(&mut self, by: i32) {
@@ -1419,6 +1467,7 @@ fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Opt
         Key::Named(Named::PageUp) => Some(Message::Page(-1)),
         Key::Character(c) if modifiers.control() && c == "n" => Some(Message::Move(1)),
         Key::Named(Named::Enter) if modifiers.control() => Some(Message::Reveal),
+        Key::Named(Named::Enter) if modifiers.shift() => Some(Message::RunQuiet),
         Key::Named(Named::Enter) => Some(Message::Activate),
         Key::Character(c) if modifiers.control() && c.eq_ignore_ascii_case("o") => {
             Some(if modifiers.shift() {
@@ -1631,6 +1680,10 @@ fn run(outcome: Outcome) -> Task<Message> {
                     log(&format!("could not start {program}"));
                 }
             }
+            Message::Done
+        }),
+        Outcome::Command(command) => cosmic::task::future(async move {
+            crate::command_run::open(command).await;
             Message::Done
         }),
         // Carried out by the app, which holds the window list.
@@ -2180,5 +2233,27 @@ mod tests {
         let web = keyed(Kind::Web, ProviderId::Web, "web:kill");
         assert_eq!(default_selection(&[stop("stop?:kill:a"), web.clone()]), 1);
         assert_eq!(default_selection(&[stop("stop:kill:a"), web]), 0);
+    }
+
+    #[test]
+    fn shift_enter_is_its_own_key() {
+        use cosmic::iced::keyboard::Modifiers;
+        let press = |modifiers| {
+            key_message(
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Named(Named::Enter),
+                    modified_key: Key::Named(Named::Enter),
+                    physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Enter),
+                    location: keyboard::Location::Standard,
+                    modifiers,
+                    text: None,
+                    repeat: false,
+                }),
+                event::Status::Ignored,
+                window::Id::unique(),
+            )
+        };
+        assert!(matches!(press(Modifiers::SHIFT), Some(Message::RunQuiet)));
+        assert!(matches!(press(Modifiers::empty()), Some(Message::Activate)));
     }
 }
