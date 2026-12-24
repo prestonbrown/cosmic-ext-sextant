@@ -1,6 +1,6 @@
 # Sextant changelog
 
-## 0.7.4 (not released yet)
+## 0.7.4 (2026-12-24)
 
 - Voice typing and input methods such as Fcitx can write in the search box.
 - The package now includes the licenses of the fonts built into it.

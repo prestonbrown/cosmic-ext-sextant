@@ -1,3 +1,11 @@
+cosmic-ext-sextant (0.7.4) unstable; urgency=medium
+
+  * Voice typing and input methods such as Fcitx can write in the search
+    box.
+  * The package includes the licenses of the fonts built into it.
+
+ -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Thu, 24 Dec 2026 15:10:00 -0500
+
 cosmic-ext-sextant (0.7.3) unstable; urgency=medium
 
   * Searching forgives one wrong, extra, missing or swapped letter in names
