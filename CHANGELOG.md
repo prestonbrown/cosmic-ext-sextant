@@ -2,6 +2,7 @@
 
 ## 0.7.4 (not released yet)
 
+- Voice typing and input methods such as Fcitx can write in the search box.
 - The package now includes the licenses of the fonts built into it.
 
 ## 0.7.3 (2026-12-22)

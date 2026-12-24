@@ -3134,6 +3134,7 @@ dependencies = [
  "palette",
  "phf 0.13.1",
  "rfd",
+ "ron",
  "rust-embed",
  "rustix 1.1.4",
  "serde",
