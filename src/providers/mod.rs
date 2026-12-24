@@ -54,6 +54,11 @@ pub enum Kind {
     ForceQuit,
 }
 
+/// A row that is never chosen for the user: Enter acts on it once they move to it.
+pub fn cautious(item: &Item) -> bool {
+    programs::cautious(item) || commands::cautious(item)
+}
+
 #[derive(Debug, Clone)]
 pub struct Item {
     pub provider: ProviderId,

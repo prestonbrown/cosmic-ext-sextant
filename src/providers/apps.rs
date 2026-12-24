@@ -19,6 +19,8 @@ pub struct App {
     pub icon: Option<String>,
     pub exec: String,
     pub terminal: bool,
+    /// The app ID its windows carry, when that is not the desktop ID.
+    pub wm_class: Option<String>,
     /// Not listed as an app (NoDisplay); it only opens files of its types.
     pub no_display: bool,
     /// Where the entry came from, for telling same-named installs apart.
@@ -77,6 +79,7 @@ impl App {
             icon: de.icon().map(str::to_string),
             exec,
             terminal: de.terminal(),
+            wm_class: de.startup_wm_class().map(str::to_string),
             no_display,
             path: de.path.clone(),
         })

@@ -19,6 +19,8 @@ cargo build --release --features check-guard || exit 2
 WORK=$(mktemp -d) && [ -d "$WORK" ] || { echo "quit-check: no temporary folder" >&2; exit 2; }
 BIN=$WORK/cosmic-ext-sextant
 cp "${CARGO_TARGET_DIR:-target}/release/cosmic-ext-sextant" "$BIN" || exit 2
+# The check build sees only this script's processes: leave the ordinary one behind.
+cargo build --release || exit 2
 SHOTS=$PWD/target/shots
 mkdir -p "$SHOTS"
 export VDESK_NAME=${VDESK_NAME:-sextant-quit-$$}
@@ -56,20 +58,25 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
 name = os.path.basename(sys.argv[0])
+# zzclassed's windows carry an ID that only its desktop entry's StartupWMClass names, and
+# zzstray's one that nothing names.
+app_id = {"zzclassed": "zz.classed.window", "zzstray": "zz.unknown.thing"}.get(name, "zz.standin." + name)
 def activate(app):
     window = Gtk.ApplicationWindow(application=app, title=name + " stand-in")
     window.set_default_size(360, 200)
-    if name == "zzkeeper":
+    if name in ("zzkeeper", "zzclassed"):
         window.connect("close-request", lambda w: True)
     window.present()
-app = Gtk.Application(application_id="zz.standin." + name)
+app = Gtk.Application(application_id=app_id)
 app.connect("activate", activate)
 sys.exit(app.run([]))
 PY
-cp "$WORK/bin/zzeditor" "$WORK/bin/zzkeeper"
+for name in zzkeeper zzclassed zzstray; do cp "$WORK/bin/zzeditor" "$WORK/bin/$name"; done
 # Programs without windows.
 printf '#!/usr/bin/python3\nimport time\ntime.sleep(600)\n' > "$WORK/bin/zzdaemon"
 cp "$WORK/bin/zzdaemon" "$WORK/bin/zzbystander"
+# An app that shows no window.
+cp "$WORK/bin/zzdaemon" "$WORK/bin/zzresident"
 # A background program that ignores being asked to quit.
 printf '#!/bin/bash\ntrap "" TERM\nwhile :; do sleep 1; done\n' > "$WORK/bin/zzclinger"
 # A terminal that records what it is given and runs it with no one at the keyboard.
@@ -81,10 +88,11 @@ shift
 TERMINAL
 chmod +x "$WORK"/bin/*
 echo "alias zzalias='echo from-the-alias'" > "$WORK/home/.bashrc"
-for name in zzeditor:Zzeditor zzkeeper:Zzkeeper; do
+for name in zzeditor:Zzeditor zzkeeper:Zzkeeper zzclassed:Zzclassed zzresident:Zzresident; do
     printf '[Desktop Entry]\nType=Application\nName=%s\nIcon=accessories-text-editor\nExec=%s\n' \
         "${name#*:}" "$WORK/bin/${name%:*}" > "$WORK/data/applications/zz.standin.${name%:*}.desktop"
 done
+echo StartupWMClass=zz.classed.window >> "$WORK/data/applications/zz.standin.zzclassed.desktop"
 terminal_setting() { # terminal_setting COMMAND
     local dir=$WORK/config/cosmic/com.system76.CosmicSettings.Shortcuts/v1
     mkdir -p "$dir"
@@ -92,7 +100,8 @@ terminal_setting() { # terminal_setting COMMAND
 }
 terminal_setting "$WORK/bin/zzterm"
 
-# Records notifications; while the file `choose` exists it picks their action.
+# Records notifications. For the newest card with buttons, it picks the button while the
+# file `choose` exists, and clicks the card's body once when the file `click` appears.
 cat > "$WORK/notifications.py" <<'PY'
 import os, sys
 from gi.repository import Gio, GLib
@@ -101,23 +110,35 @@ XML = """<node><interface name="org.freedesktop.Notifications">
 <method name="Notify"><arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/>
 <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="as" direction="in"/>
 <arg type="a{sv}" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="out"/></method>
+<method name="CloseNotification"><arg type="u" direction="in"/></method>
 <signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal>
 <signal name="NotificationClosed"><arg type="u"/><arg type="u"/></signal>
 </interface></node>"""
 count = [0]
+card = [None]
 def call(conn, sender, path, iface, method, params, invocation):
+    if method == "CloseNotification":
+        invocation.return_value(None)
+        return
     args = params.unpack()
     count[0] += 1
     nid = count[0]
     with open(work + "/notifications.log", "a") as f:
         f.write("%s|%s|%s\n" % (args[3], args[4], ",".join(args[5])))
     invocation.return_value(GLib.Variant("(u)", (nid,)))
-    def choose():
-        if os.path.exists(work + "/choose"):
-            conn.emit_signal(None, path, iface, "ActionInvoked", GLib.Variant("(us)", (nid, "do")))
-        return False
     if args[5]:
-        GLib.timeout_add(1000, choose)
+        card[0] = (conn, path, iface, nid)
+def act():
+    for name, action in (("choose", "do"), ("click", "default")):
+        if card[0] and os.path.exists(work + "/" + name):
+            conn, path, iface, nid = card[0]
+            conn.emit_signal(None, path, iface, "ActionInvoked", GLib.Variant("(us)", (nid, action)))
+            if name == "click":
+                os.remove(work + "/click")
+            else:
+                card[0] = None
+    return True
+GLib.timeout_add(200, act)
 def bus(conn, name):
     node = Gio.DBusNodeInfo.new_for_xml(XML)
     conn.register_object("/org/freedesktop/Notifications", node.interfaces[0], call, None, None)
@@ -189,8 +210,9 @@ stand_in KEEPER zzkeeper
 stand_in DAEMON zzdaemon
 stand_in CLINGER zzclinger
 stand_in BYSTANDER zzbystander
+stand_in CLASSED zzclassed
 sleep 3
-for pid in "$EDITOR_PID" "$KEEPER" "$DAEMON" "$CLINGER" "$BYSTANDER"; do
+for pid in "$EDITOR_PID" "$KEEPER" "$DAEMON" "$CLINGER" "$BYSTANDER" "$CLASSED"; do
     running "$pid" || { echo "quit-check: a stand-in did not start: $pid" >&2; tail -n 3 "$WORK"/zz*.log >&2; exit 2; }
 done
 
@@ -204,6 +226,21 @@ enter; sleep 1
 all_alive() { running "$EDITOR_PID" && running "$KEEPER" && running "$DAEMON" && running "$CLINGER" && running "$BYSTANDER"; }
 check "Enter on 'kill' alone stopped nothing" all_alive
 dismiss
+for words in "kill " "quit "; do
+    ask "$words"; enter; sleep 1
+    check "Enter on '$words' and no name stopped nothing" all_alive
+    dismiss
+done
+
+say "--- a window known by the startup class is closed, never signaled"
+: > "$WORK/notifications.log"
+ask "quit zzclassed"; enter
+sleep 2
+check "a program that keeps such a window still runs" running "$CLASSED"
+check "and is said to be open" logged "Zzclassed is still open|It may be asking to save.|default,Show,do,Force quit" "$WORK/notifications.log"
+: > "$WORK/click"
+sleep 2
+check "a click on the card forces nothing" running "$CLASSED"
 
 say "--- quit closes a window"
 ask "quit zzeditor"; enter
@@ -219,14 +256,12 @@ ask "quit zzkeeper"; enter
 sleep 3
 check "it still runs after 3 s" running "$KEEPER"
 check "nothing is said before 5 s" test ! -s "$WORK/notifications.log"
-check "then a notification offers to force it" logged "Zzkeeper is still running|Force quit loses unsaved work.|default,Force quit,do,Force quit" "$WORK/notifications.log"
+check "then a notification offers to force it" logged "Zzkeeper is still open|It may be asking to save.|default,Show,do,Force quit" "$WORK/notifications.log"
 sleep 2
 check "left alone, it still runs" running "$KEEPER"
 
-say "--- and is forced when that is chosen"
-: > "$WORK/notifications.log"
+say "--- and is forced when its button is chosen"
 : > "$WORK/choose"
-ask "quit zzkeeper"; enter
 check "choosing Force quit ended it" gone "$KEEPER"
 rm -f "$WORK/choose"
 
@@ -235,8 +270,15 @@ say "--- quit leaves a program that ignores it, kill does not"
 ask "quit zzclinger"; enter
 check "a notification says it is still running" logged "zzclinger is still running" "$WORK/notifications.log"
 check "it still runs" running "$CLINGER"
+stand_in SECOND zzclinger
+sleep 1
+: > "$WORK/choose"
+check "the card forces the run it was about" gone "$CLINGER"
+sleep 1
+check "and not one started since" running "$SECOND"
+rm -f "$WORK/choose"
 ask "kill zzclinger"; enter
-check "kill ended it" gone "$CLINGER"
+check "kill ended it" gone "$SECOND"
 check "the bystander was never touched" running "$BYSTANDER"
 
 say "--- commands"
@@ -246,13 +288,14 @@ check "the command ran in the terminal, aliases and all" logged "from-the-alias"
 check "the terminal was told to run it" grep -qxF -- "-e" "$WORK/terminal.args"
 check "the window waits for Enter at the end" logged "Press Enter to close" "$WORK/terminal.out"
 rm -f "$WORK/terminal.args"
-ask ">  zzsecret"; enter
-check "a command after two spaces still runs" logged "zzsecret" "$WORK/terminal.args"
+ask ">  echo zzsecret"; enter
+check "a command after two spaces still runs" logged "zzsecret" "$WORK/terminal.out"
+check "no command line holds it" bash -c '! grep -q zzsecret "$1"' sh "$WORK/terminal.args"
 ask "> echo kept"; enter
 sleep 1
 check "commands are kept" grep -qxF "echo kept" "$history"
 check "one typed after two spaces is not" bash -c '! grep -q zzsecret "$1"' sh "$history"
-check "nor is any command in the search history" bash -c '! grep -qsE "zz|echo" "$1"' sh "$WORK/state/cosmic-ext-sextant/history.txt"
+check "nor is any command in the search history" bash -c '! grep -qsE "^ *(>|:|t:|run )|echo|zzalias|zzsecret" "$1"' sh "$WORK/state/cosmic-ext-sextant/history.txt"
 check "the history is this user's only" test "$(stat -c %a "$history")" = 600
 
 : > "$WORK/notifications.log"
@@ -266,8 +309,39 @@ sleep 2
 check "a quiet command runs" test -e "$WORK/quiet-ran"
 check "and says nothing when it succeeds" test ! -s "$WORK/notifications.log"
 
-ask ">"; vdesk shot "$SHOTS/commands-dark.png"; dismiss
+ask ">"; vdesk shot "$SHOTS/commands-dark.png"
+rm -f "$WORK/terminal.args"
+: > "$WORK/notifications.log"
+enter; quiet_enter; sleep 1
+check "Enter with nothing typed after '>' runs nothing" test ! -e "$WORK/terminal.args" -a ! -s "$WORK/notifications.log"
+keys -k Down; enter
+check "after a move it runs the earlier command" logged "-e" "$WORK/terminal.args"
+dismiss
 # Removing is checked further down, on the outer desktop: the nested one's typist cannot hold Ctrl.
+
+say "--- with web search off, rows that wait are still not chosen"
+ctl quit; sleep 1
+setting=$WORK/config/cosmic/io.github.prestonbrown.cosmic-ext-sextant/v1
+mkdir -p "$setting"
+echo '["Web"]' > "$setting/providers_off"
+serve
+stand_in RESIDENT zzresident
+stand_in STRAY zzstray
+sleep 3
+alive() { for pid in "$@"; do running "$pid" || return 1; done; }
+for words in "kill" "kill " "quit " "quit zzresident"; do
+    ask "$words"; enter; sleep 1
+    check "Enter on '$words' stopped nothing" alive "$RESIDENT" "$STRAY" "$BYSTANDER" "$CLASSED"
+    dismiss
+done
+rm -f "$WORK/terminal.args"
+ask ">"; enter; quiet_enter
+check "Enter on '>' ran nothing" test ! -e "$WORK/terminal.args"
+dismiss
+ask "quit zzresident"; vdesk shot "$SHOTS/quit-unasked-dark.png"
+keys -k Down; enter
+check "chosen, an app that ends without asking ends" gone "$RESIDENT"
+rm -f "$setting/providers_off"
 
 say "--- a real terminal stays open"
 terminal_setting "cosmic-term"
@@ -284,7 +358,8 @@ sleep 2
 kept=$(wc -l < "$history")
 second=$(tail -n 2 "$history" | head -n 1)
 ctl show; sleep 1; vdesk type ">"; sleep 1
-vdesk key Down; vdesk sh wtype -M ctrl -k d -m ctrl; sleep 1
+# With nothing chosen, the first Down chooses the newest and the next the one before it.
+vdesk key Down; vdesk key Down; vdesk sh wtype -M ctrl -k d -m ctrl; sleep 1
 say "history before had $kept lines, now: $(tr '\n' , < "$history")"
 vdesk shot "$SHOTS/command-removed.png"
 check "Ctrl+D takes one earlier command out" test "$(wc -l < "$history")" -eq $((kept - 1))

@@ -1,21 +1,38 @@
 //! Runs a typed command: in the user's terminal, which stays open afterwards, or without one,
 //! reporting only a failure.
 
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-use crate::ipc::log;
+use crate::ipc::{log, now_us};
 use crate::notify;
+use crate::providers::programs::table::COMMAND_UNIT;
+
+/// Takes the command from the environment into the user's shell, so that no process list
+/// shows it: these shells have no `eval` for it.
+const BY_ARGUMENT: &[&str] = &["nu", "elvish", "xonsh"];
+const VARIABLE: &str = "SEXTANT_COMMAND";
 
 /// Keeps the terminal open after the command, whose exit code it shows. Arguments: the
-/// user's shell, then the command.
+/// user's shell, then the file that holds the command, which is removed.
 const HOLD: &str = r#"trap : INT
-"$1" -ic "$2"
+SEXTANT_COMMAND=$(cat "$2")
+rm -f "$2"
+export SEXTANT_COMMAND
+case ${1##*/} in
+nu | elvish | xonsh) "$1" -ic "$SEXTANT_COMMAND" ;;
+*) "$1" -ic 'eval "$SEXTANT_COMMAND"' ;;
+esac
 status=$?
 [ "$status" -eq 0 ] || printf '\nExit %s' "$status"
 printf '\nPress Enter to close '
 read -r _"#;
+/// How long a terminal has to take up its command before it counts as not opened.
+const TERMINAL_WAIT: Duration = Duration::from_secs(10);
 
 /// The words that start the terminal, without the command: the one set in COSMIC, then
 /// `xdg-terminal-exec`, then `$TERMINAL`, then `cosmic-term`.
@@ -30,8 +47,8 @@ pub fn terminal(set: Option<&str>, xdg: bool, variable: Option<&str>) -> Vec<Str
         .unwrap_or_else(|| vec!["cosmic-term".to_string()])
 }
 
-/// The whole command line that runs `command` in the terminal `term`.
-pub fn in_terminal(mut term: Vec<String>, shell: &str, command: &str) -> Vec<String> {
+/// The whole command line that runs, in the terminal `term`, the command held in `file`.
+pub fn in_terminal(mut term: Vec<String>, shell: &str, file: &str) -> Vec<String> {
     let program = term
         .first()
         .and_then(|p| Path::new(p).file_name())
@@ -45,7 +62,7 @@ pub fn in_terminal(mut term: Vec<String>, shell: &str, command: &str) -> Vec<Str
         _ => &["-e"],
     };
     term.extend(lead.iter().map(|s| s.to_string()));
-    term.extend(["sh", "-c", HOLD, "sh", shell, command].map(str::to_string));
+    term.extend(["sh", "-c", HOLD, "sh", shell, file].map(str::to_string));
     term
 }
 
@@ -73,6 +90,36 @@ fn on_path(program: &str) -> bool {
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
 }
 
+/// Writes `command` to a new file in `dir`, readable by this user only.
+fn hand_over(dir: &Path, command: &str) -> std::io::Result<PathBuf> {
+    let file = dir.join(format!("cosmic-ext-sextant-command-{}", now_us()));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)?
+        .write_all(command.as_bytes())?;
+    Ok(file)
+}
+
+/// Reports a terminal that has not taken `file` within `limit`, and removes it.
+fn watch(file: PathBuf, limit: Duration, report: fn(&str, &str)) {
+    let started = Instant::now();
+    while file.exists() {
+        if started.elapsed() >= limit {
+            let _ = std::fs::remove_file(&file);
+            log("the terminal did not run the command");
+            report("Could not open a terminal", "");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from)
+}
+
 /// Opens the terminal and runs `command` in it, in its own systemd unit.
 pub async fn open(command: String) {
     let term = terminal(
@@ -80,13 +127,27 @@ pub async fn open(command: String) {
         on_path("xdg-terminal-exec"),
         std::env::var("TERMINAL").ok().as_deref(),
     );
-    let argv = in_terminal(term, &shell(), &command);
+    let file = match hand_over(&runtime_dir(), &command) {
+        Ok(file) => file,
+        Err(e) => {
+            log(&format!("cannot hand a command to a terminal: {e}"));
+            notify::say("Could not open a terminal", "");
+            return;
+        }
+    };
+    let argv = in_terminal(term, &shell(), &file.to_string_lossy());
     let Ok(exec) = shlex::try_join(argv.iter().map(String::as_str)) else {
         log("cannot run a command holding a NUL byte");
         return;
     };
     let env: [(&str, &str); 0] = [];
-    cosmic::desktop::spawn_desktop_exec(exec, env, Some("sextant-command"), false).await;
+    cosmic::desktop::spawn_desktop_exec(exec, env, Some(COMMAND_UNIT), false).await;
+    if let Err(e) = std::thread::Builder::new()
+        .name("terminal".into())
+        .spawn(move || watch(file, TERMINAL_WAIT, notify::say))
+    {
+        log(&format!("cannot watch the terminal: {e}"));
+    }
 }
 
 /// What a failed command's notification says about how it ended.
@@ -99,12 +160,59 @@ pub fn ending(code: Option<i32>, signal: Option<i32>) -> Option<String> {
     }
 }
 
+/// The command line that runs a quiet command, which reads it from the environment; in the
+/// scope `unit` of its own when there is one.
+fn quiet_argv(shell: &str, command: &str, unit: Option<&str>) -> Vec<String> {
+    let mut argv: Vec<String> = Vec::new();
+    if let Some(unit) = unit {
+        argv.extend(
+            [
+                "systemd-run",
+                "--user",
+                "--scope",
+                "--quiet",
+                "--collect",
+                // The command's `$` belongs to the shell.
+                "--expand-environment=no",
+            ]
+            .map(str::to_string),
+        );
+        argv.push(format!("--unit={unit}"));
+        argv.push("--".to_string());
+    }
+    let name = shell.rsplit('/').next().unwrap_or(shell);
+    let script = if BY_ARGUMENT.contains(&name) {
+        command.to_string()
+    } else {
+        format!("eval \"${VARIABLE}\"")
+    };
+    argv.extend([shell.to_string(), "-ic".to_string(), script]);
+    argv
+}
+
+/// A name for a command's own scope, when the user's systemd can be reached: the command
+/// then outlives Sextant's service and can be stopped on its own.
+fn own_scope() -> Option<String> {
+    runtime_dir()
+        .join("systemd/private")
+        .exists()
+        .then(|| format!("app-{COMMAND_UNIT}-{}.scope", now_us()))
+}
+
 /// Runs `command` through the user's shell with no terminal, on a thread of its own.
 /// `shown` is what a notification may call it.
-pub fn quiet(shell: String, command: String, shown: String, report: fn(&str, &str)) {
+pub fn quiet(
+    shell: String,
+    command: String,
+    shown: String,
+    unit: Option<String>,
+    report: fn(&str, &str),
+) {
     let run = move || {
-        let status = Command::new(&shell)
-            .args(["-ic", &command])
+        let argv = quiet_argv(&shell, &command, unit.as_deref());
+        let status = Command::new(&argv[0])
+            .args(&argv[1..])
+            .env(VARIABLE, &command)
             .current_dir(std::env::var_os("HOME").unwrap_or_else(|| "/".into()))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -133,7 +241,7 @@ pub fn run_quiet(command: String, private: bool) {
     } else {
         command.clone()
     };
-    quiet(shell(), command, shown, notify::say);
+    quiet(shell(), command, shown, own_scope(), notify::say);
 }
 
 #[cfg(test)]
@@ -165,12 +273,12 @@ mod tests {
     #[test]
     fn each_terminal_is_given_the_command_its_own_way() {
         let lead = |term: &str| {
-            let argv = in_terminal(words(&[term]), "/bin/zsh", "ls | wc");
+            let argv = in_terminal(words(&[term]), "/bin/zsh", "/run/cmd");
             let sh = argv.iter().position(|a| a == "sh").unwrap();
             assert_eq!(argv[sh + 1], "-c");
             assert_eq!(
                 &argv[sh + 3..],
-                words(&["sh", "/bin/zsh", "ls | wc"]).as_slice()
+                words(&["sh", "/bin/zsh", "/run/cmd"]).as_slice()
             );
             argv[1..sh].to_vec()
         };
@@ -184,7 +292,15 @@ mod tests {
     #[test]
     fn the_terminal_stays_until_enter_and_shows_a_failure() {
         use std::io::Write;
-        let argv = in_terminal(words(&["xdg-terminal-exec"]), "/bin/sh", "echo out; exit 3");
+        let dir = tempfile::tempdir().unwrap();
+        // A command that starts with `%`, which the launcher would drop as an argument.
+        let file = hand_over(dir.path(), "%nothing 2>/dev/null; echo out; exit 3").unwrap();
+        let argv = in_terminal(
+            words(&["xdg-terminal-exec"]),
+            "/bin/sh",
+            file.to_str().unwrap(),
+        );
+        assert!(argv.iter().skip(1).all(|a| !a.contains("echo out")));
         let mut child = Command::new(&argv[1])
             .args(&argv[2..])
             .stdin(Stdio::piped())
@@ -200,6 +316,50 @@ mod tests {
             String::from_utf8_lossy(&out.stdout),
             "out\n\nExit 3\nPress Enter to close "
         );
+        assert!(!file.exists(), "the command's file stayed");
+    }
+
+    #[test]
+    fn the_command_waits_in_a_private_file_and_a_terminal_that_never_takes_it_is_reported() {
+        use std::os::unix::fs::PermissionsExt;
+        static REPORTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        fn report(a: &str, _: &str) {
+            REPORTS.lock().unwrap().push(a.into());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = hand_over(dir.path(), "secret").unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        watch(file.clone(), Duration::from_millis(200), report);
+        assert!(!file.exists());
+        assert_eq!(*REPORTS.lock().unwrap(), ["Could not open a terminal"]);
+        // Taken up: nothing to say.
+        watch(file, Duration::from_millis(200), report);
+        assert_eq!(REPORTS.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_quiet_command_runs_in_its_own_scope_and_is_not_on_the_command_line() {
+        assert_eq!(
+            quiet_argv("/bin/zsh", "firefox", Some("app-sextant-command-7.scope")),
+            words(&[
+                "systemd-run",
+                "--user",
+                "--scope",
+                "--quiet",
+                "--collect",
+                "--expand-environment=no",
+                "--unit=app-sextant-command-7.scope",
+                "--",
+                "/bin/zsh",
+                "-ic",
+                "eval \"$SEXTANT_COMMAND\"",
+            ])
+        );
+        assert_eq!(
+            quiet_argv("/usr/bin/nu", "ls", None),
+            words(&["/usr/bin/nu", "-ic", "ls"])
+        );
     }
 
     #[test]
@@ -208,8 +368,14 @@ mod tests {
         fn report(a: &str, b: &str) {
             REPORTS.lock().unwrap().push((a.into(), b.into()));
         }
-        quiet("/bin/sh".into(), "true".into(), "true".into(), report);
-        quiet("/bin/sh".into(), "exit 7".into(), "exit 7".into(), report);
+        quiet("/bin/sh".into(), "true".into(), "true".into(), None, report);
+        quiet(
+            "/bin/sh".into(),
+            "exit 7".into(),
+            "exit 7".into(),
+            None,
+            report,
+        );
         for _ in 0..200 {
             if !REPORTS.lock().unwrap().is_empty() {
                 break;

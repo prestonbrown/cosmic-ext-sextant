@@ -25,8 +25,6 @@ pub enum Verb {
 pub struct Words<'a> {
     pub verb: Verb,
     pub name: &'a str,
-    /// The word stands alone, with no space after it: it may be the start of a longer one.
-    pub bare: bool,
 }
 
 /// `quit name` or `kill name`, the word typed whole.
@@ -46,19 +44,29 @@ pub fn parse(query: &str) -> Option<Words<'_>> {
     Some(Words {
         verb,
         name: rest.unwrap_or_default().trim(),
-        bare: rest.is_none(),
     })
 }
 
 const KEY: &str = "stop:";
-const BARE_KEY: &str = "stop?:";
+const WAIT_KEY: &str = "stop?:";
 /// What puts apps above programs without windows.
 const APP_RANK: u32 = 1_000_000_000;
 
-/// A row the user has to move to before Enter acts on it: the word alone may be the start of
-/// something else.
+/// A row the user has to move to before Enter acts on it.
 pub fn cautious(item: &Item) -> bool {
-    item.key.starts_with(BARE_KEY)
+    item.key.starts_with(WAIT_KEY)
+}
+
+/// Whether `typed` is a whole name, or whole words of one.
+fn whole_word(typed: &str, name: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let name_words = words(name);
+    typed.eq_ignore_ascii_case(name) || words(typed).iter().all(|w| name_words.contains(w))
 }
 
 pub fn memory_text(bytes: u64) -> String {
@@ -72,14 +80,33 @@ pub fn memory_text(bytes: u64) -> String {
 
 /// A row's second line.
 pub fn detail(program: &Program, verb: Verb) -> String {
+    let count = |n: usize, one: &str, many: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    };
+    let processes = program.processes.len();
     let mut parts = Vec::new();
-    if !program.processes.is_empty() {
+    if processes > 0 {
         parts.push(memory_text(program.memory));
     }
-    if program.windows.len() > 1 {
-        parts.push(format!("{} windows", program.windows.len()));
-    } else if program.processes.len() > 1 {
-        parts.push(format!("{} processes", program.processes.len()));
+    if program.copies > 1 {
+        parts.push(count(program.copies, "copy", "copies"));
+    }
+    if program.ends > 0 {
+        parts.push(format!(
+            "ends {}",
+            count(program.ends, "process", "processes")
+        ));
+    } else if verb == Verb::Quit && program.windows.len() > 1 {
+        parts.push(count(program.windows.len(), "window", "windows"));
+    } else if processes > 0 && (verb == Verb::Kill || processes > 1) {
+        parts.push(count(processes, "process", "processes"));
+    }
+    if verb == Verb::Quit && program.ends_unasked {
+        parts.push("ends without asking".to_string());
     }
     if verb == Verb::Kill {
         parts.push("unsaved work is lost".to_string());
@@ -97,6 +124,8 @@ struct Listed {
 struct Cache {
     list: Vec<Listed>,
     read_at: Option<Instant>,
+    /// A worker is reading.
+    reading: bool,
 }
 
 /// How long a read list serves further keys.
@@ -110,15 +139,22 @@ pub struct Reader {
 }
 
 impl Reader {
-    pub fn stale(&self) -> bool {
-        self.cache
-            .lock()
-            .is_ok_and(|c| c.read_at.is_none_or(|at| at.elapsed() > FRESH))
+    /// Whether the list wants reading and no worker is at it; the caller then calls
+    /// [`Reader::read`] on one.
+    pub fn claim(&self) -> bool {
+        self.cache.lock().is_ok_and(|mut c| {
+            let claimed = !c.reading && c.read_at.is_none_or(|at| at.elapsed() > FRESH);
+            c.reading |= claimed;
+            claimed
+        })
     }
 
     pub fn forget(&self) {
         if let Ok(mut c) = self.cache.lock() {
-            *c = Cache::default();
+            *c = Cache {
+                reading: c.reading,
+                ..Cache::default()
+            };
         }
     }
 
@@ -146,6 +182,7 @@ impl Reader {
         if let Ok(mut c) = self.cache.lock() {
             c.list = list;
             c.read_at = Some(Instant::now());
+            c.reading = false;
         }
     }
 
@@ -186,6 +223,14 @@ fn rows(fuzzy: &mut Fuzzy, list: &[Listed], words: &Words) -> Vec<Item> {
             if words.verb == Verb::Kill && p.processes.is_empty() {
                 return None;
             }
+            // A part of a name is not enough to force a program on a plain Enter.
+            let waits = words.name.is_empty()
+                || match words.verb {
+                    Verb::Quit => p.ends_unasked,
+                    Verb::Kill => !std::iter::once(&p.name)
+                        .chain(&p.aliases)
+                        .any(|n| whole_word(words.name, n)),
+                };
             let score = match &prepared {
                 Some(q) => {
                     let mut best = fuzzy.name_score(q, &p.name);
@@ -202,10 +247,11 @@ fn rows(fuzzy: &mut Fuzzy, list: &[Listed], words: &Words) -> Vec<Item> {
                     .max(1_000),
                 None => 1_000,
             };
-            let (verb, start) = match words.verb {
-                Verb::Quit => ("quit", if words.bare { BARE_KEY } else { KEY }),
-                Verb::Kill => ("kill", if words.bare { BARE_KEY } else { KEY }),
+            let verb = match words.verb {
+                Verb::Quit => "quit",
+                Verb::Kill => "kill",
             };
+            let start = if waits { WAIT_KEY } else { KEY };
             Some(Item {
                 provider: ProviderId::Programs,
                 key: format!("{start}{verb}:{}", p.key),
@@ -301,13 +347,10 @@ mod tests {
 
     #[test]
     fn only_the_whole_word_counts() {
-        let words = |q| parse(q).map(|w| (w.verb, w.name, w.bare));
-        assert_eq!(words("kill"), Some((Verb::Kill, "", true)));
-        assert_eq!(words("Quit "), Some((Verb::Quit, "", false)));
-        assert_eq!(
-            words(" kill  big app "),
-            Some((Verb::Kill, "big app", false))
-        );
+        let words = |q| parse(q).map(|w| (w.verb, w.name));
+        assert_eq!(words("kill"), Some((Verb::Kill, "")));
+        assert_eq!(words("Quit "), Some((Verb::Quit, "")));
+        assert_eq!(words(" kill  big app "), Some((Verb::Kill, "big app")));
         for q in ["kil", "killer", "quite", "quitter x", "qui", "", "skill x"] {
             assert_eq!(words(q), None, "{q}");
         }
@@ -339,11 +382,70 @@ mod tests {
         assert_eq!(detail(&l[3].program, Verb::Quit), "900 MB");
     }
 
+    fn waits(list: &[Listed], query: &str) -> Vec<(String, bool)> {
+        let mut items = rows(&mut Fuzzy::default(), list, &parse(query).unwrap());
+        items.sort_by(|a, b| b.score.cmp(&a.score).then(a.title.cmp(&b.title)));
+        items
+            .into_iter()
+            .map(|i| {
+                let wait = cautious(&i);
+                (i.title, wait)
+            })
+            .collect()
+    }
+
     #[test]
-    fn only_a_word_with_no_space_after_it_makes_rows_wait_to_be_chosen() {
-        let first = |q| rows(&mut Fuzzy::default(), &list(), &parse(q).unwrap()).remove(0);
-        assert!(cautious(&first("kill")));
-        assert!(!cautious(&first("kill ")));
-        assert!(!cautious(&first("kill editor")));
+    fn with_nothing_typed_after_the_word_every_row_waits_to_be_chosen() {
+        for q in ["quit", "quit ", "kill", "kill  "] {
+            assert!(waits(&list(), q).iter().all(|(_, w)| *w), "{q}");
+        }
+        assert!(waits(&list(), "quit edit").iter().all(|(_, w)| !*w));
+    }
+
+    #[test]
+    fn a_force_quit_takes_the_selection_only_for_a_whole_word_of_the_name() {
+        let mut l = list();
+        l.push(listed("Switchboard", true, 1, 1, 10));
+        l.push(listed("Bill Tracker", true, 1, 1, 10));
+        let one = |q: &str| waits(&l, q).remove(0);
+        assert_eq!(one("kill switch"), ("Switchboard".to_string(), true));
+        assert_eq!(one("kill switchboard"), ("Switchboard".to_string(), false));
+        assert_eq!(one("kill bill"), ("Bill Tracker".to_string(), false));
+        assert_eq!(one("kill edit"), ("Editor".to_string(), true));
+        // Quitting asks first, so part of a name is enough.
+        assert_eq!(one("quit switch"), ("Switchboard".to_string(), false));
+    }
+
+    #[test]
+    fn a_row_that_ends_without_asking_says_so_and_waits() {
+        let mut l = list();
+        l[1].program.ends_unasked = true;
+        assert_eq!(
+            detail(&l[1].program, Verb::Quit),
+            "2.0 GB · 12 processes · ends without asking"
+        );
+        assert_eq!(waits(&l, "quit browser"), [("Browser".to_string(), true)]);
+        assert_eq!(waits(&l, "kill browser"), [("Browser".to_string(), false)]);
+    }
+
+    #[test]
+    fn a_row_says_how_much_ends() {
+        let mut l = list();
+        l[0].program.windows.clear();
+        assert_eq!(
+            detail(&l[0].program, Verb::Kill),
+            "50 MB · 1 process · unsaved work is lost"
+        );
+        let mut many = l[1].program.clone();
+        many.copies = 8;
+        assert_eq!(
+            detail(&many, Verb::Quit),
+            "2.0 GB · 8 copies · 12 processes"
+        );
+        many.ends = 30;
+        assert_eq!(
+            detail(&many, Verb::Kill),
+            "2.0 GB · 8 copies · ends 30 processes · unsaved work is lost"
+        );
     }
 }

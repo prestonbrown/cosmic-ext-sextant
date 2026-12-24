@@ -54,6 +54,11 @@ gate: build-release
 fmt:
     cargo fmt --check
 
+# Format, lints, tests, and the end-to-end check of quit, kill and commands in vdesk.
+check: fmt test
+    cargo clippy --release --all-targets
+    tools/quit-check.sh
+
 # Rewrites THIRD-PARTY-LICENSES.md and fails if a crate's license does not fit GPL-3.0-or-later.
 third-party:
     scripts/gen-third-party.py > THIRD-PARTY-LICENSES.md

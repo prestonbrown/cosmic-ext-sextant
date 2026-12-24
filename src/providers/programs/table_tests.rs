@@ -21,6 +21,7 @@ fn proc(pid: i32, ppid: i32, name: &str, cgroup: &str) -> Proc {
         comm: name.chars().take(15).collect(),
         name: name.into(),
         cgroup: cgroup.into(),
+        script: None,
         memory: 100,
     }
 }
@@ -30,6 +31,7 @@ fn desks() -> Vec<Desk> {
         id: id.into(),
         name: name.into(),
         program: Some(program.into()),
+        wm_class: None,
         icon: Some(id.into()),
     };
     vec![
@@ -295,12 +297,12 @@ fn the_users_own_services_and_programs_in_the_session_scope_are_offered() {
         proc(
             80,
             100,
-            "cosmic-ext-alerts",
-            &unit("app.slice/cosmic-ext-alerts.service"),
+            "cosmic-ext-notes",
+            &unit("app.slice/cosmic-ext-notes.service"),
         ),
         proc(81, 100, "orphan", SESSION),
     ];
-    assert_eq!(names(&procs), ["cosmic-ext-alerts", "orphan"]);
+    assert_eq!(names(&procs), ["cosmic-ext-notes", "orphan"]);
 }
 
 #[test]
@@ -352,4 +354,218 @@ fn windows_join_their_program_and_a_window_alone_still_counts() {
     assert_eq!((drawer.windows.len(), drawer.app), (1, true));
     let lonely = find(&all, "org.example.Lonely");
     assert_eq!((lonely.processes.len(), lonely.windows.len()), (0, 1));
+}
+
+fn started(mut p: Proc, at: u64) -> Proc {
+    p.start = at;
+    p
+}
+
+#[test]
+fn a_window_under_the_startup_class_is_its_entry_s() {
+    let mut apps = desks();
+    apps.push(Desk {
+        id: "org.example.Mail".into(),
+        name: "Mail".into(),
+        program: Some("mailer".into()),
+        wm_class: Some("mail-window".into()),
+        icon: None,
+    });
+    let procs = [
+        systemd(),
+        proc(
+            11,
+            100,
+            "mailer",
+            &unit("app.slice/app-org.example.Mail-11.scope"),
+        ),
+    ];
+    let all = programs(&procs, &["mail-window".to_string()], &apps, ME);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!((all[0].windows.len(), all[0].ends_unasked), (1, false));
+}
+
+#[test]
+fn an_app_without_a_window_of_its_own_ends_unasked_while_a_window_has_no_owner() {
+    let procs = [
+        systemd(),
+        proc(
+            11,
+            100,
+            "browse",
+            &unit("app.slice/app-org.example.Browser-11.scope"),
+        ),
+        proc(12, 100, "syncer", &unit("app.slice/x.scope")),
+    ];
+    let flags = |windows: &[&str]| {
+        let windows: Vec<String> = windows.iter().map(|w| w.to_string()).collect();
+        let all = programs(&procs, &windows, &desks(), ME);
+        (
+            find(&all, "Browser").ends_unasked,
+            find(&all, "syncer").ends_unasked,
+        )
+    };
+    assert_eq!(flags(&[]), (false, false));
+    assert_eq!(flags(&["stray-window"]), (true, false));
+    assert_eq!(flags(&[""]), (true, false));
+    assert_eq!(
+        flags(&["org.example.Browser", "stray-window"]),
+        (false, false)
+    );
+}
+
+/// Started from a tab that is gone: no terminal, parent systemd, still in the unit.
+#[test]
+fn what_a_terminal_leaves_behind_is_not_the_terminal() {
+    let term = unit("app.slice/app-cosmic-kitty-21.scope");
+    let mut shell = proc(22, 21, "bash", &term);
+    shell.tty = PTS;
+    let procs = [
+        systemd(),
+        proc(21, 100, "kitty", &term),
+        shell,
+        started(proc(30, 100, "gimp", &term), 300),
+        started(proc(31, 30, "gimp-plugin", &term), 310),
+        started(proc(40, 100, "tmux: server", &term), 400),
+        started(proc(41, 40, "bash", &term), 410),
+        started(proc(42, 41, "compiler", &term), 420),
+        started(proc(50, 100, "kitty_crashpad_handler", &term), 500),
+    ];
+    let all = programs(&procs, &[], &desks(), ME);
+    assert_eq!(pids(find(&all, "kitty")), [21, 50]);
+    assert_eq!(pids(find(&all, "gimp")), [30, 31]);
+    assert_eq!(pids(find(&all, "tmux: server")), [40]);
+    // The server, its shell and what runs in it.
+    assert_eq!(find(&all, "tmux: server").ends, 3);
+    assert_eq!(pids(find(&all, "compiler")), [42]);
+}
+
+#[test]
+fn a_tmux_server_the_terminal_started_is_still_its_own() {
+    let term = unit("app.slice/app-cosmic-kitty-21.scope");
+    let procs = [
+        systemd(),
+        proc(21, 100, "kitty", &term),
+        proc(40, 21, "tmux: server", &term),
+    ];
+    assert_eq!(names(&procs), ["kitty", "tmux: server"]);
+}
+
+#[test]
+fn names_on_the_never_list_match_as_the_kernel_cuts_them() {
+    let x = unit("app.slice/x.scope");
+    for name in [
+        "system76-user-d",
+        "cosmic-ext-prat",
+        "cosmic-ext-prattle",
+        "cosmic-ext-alerts",
+        "fcitx5",
+        "ibus-daemon",
+        "kwalletd6",
+        "goa-daemon",
+        "goa-identity-se",
+        "polkit-gnome-au",
+        "lxpolkit",
+        "ydotoold",
+    ] {
+        assert!(
+            names(&[systemd(), proc(5, 100, name, &x)]).is_empty(),
+            "{name}"
+        );
+    }
+    // The unit says what a program with a vague name is.
+    let agent = unit("app.slice/app-geoclue\\x2ddemo\\x2dagent@autostart.service");
+    assert!(names(&[systemd(), proc(6, 100, "agent", &agent)]).is_empty());
+}
+
+#[test]
+fn separate_runs_are_counted_and_scripts_are_told_apart_by_their_file() {
+    let x = unit("app.slice/x.scope");
+    let script = |pid, name: &str, path: &str| {
+        let mut p = proc(pid, 100, name, &x);
+        p.script = Some(path.into());
+        p
+    };
+    let procs = [
+        systemd(),
+        proc(50, 100, "claude", &x),
+        proc(51, 50, "claude-helper", &x),
+        proc(52, 100, "claude", &x),
+        script(60, "main.py", "/srv/alpha/main.py"),
+        script(61, "main.py", "/srv/beta/main.py"),
+    ];
+    let all = programs(&procs, &[], &desks(), ME);
+    let claude = find(&all, "claude");
+    assert_eq!((claude.copies, claude.processes.len()), (2, 3));
+    assert_eq!(pids(find(&all, "main.py (alpha)")), [60]);
+    assert_eq!(pids(find(&all, "main.py (beta)")), [61]);
+}
+
+#[test]
+fn what_a_shortcut_started_is_offered_when_it_is_an_app() {
+    let procs = [
+        systemd(),
+        proc(70, 1, "cosmic-session", SESSION),
+        proc(71, 70, "cosmic-comp", SESSION),
+        proc(72, 71, "browse", SESSION),
+        proc(73, 71, "input-thing", SESSION),
+        proc(74, 70, "kitty", SESSION),
+    ];
+    assert_eq!(names(&procs), ["Browser"]);
+}
+
+#[test]
+fn a_command_in_its_own_scope_is_offered_though_sextant_started_it() {
+    let own =
+        unit("app.slice/app-io.github.prestonbrown.cosmic\\x2dext\\x2dsextant@autostart.service");
+    let scope = unit("app.slice/app-cosmic-sextant\\x2dcommand-7.scope");
+    let procs = [
+        systemd(),
+        proc(900, 100, "cosmic-ext-sextant", &own),
+        proc(95, 900, "endless", &scope),
+    ];
+    assert_eq!(names(&procs), ["endless"]);
+}
+
+/// A sandbox starts several processes of its own beside the app, in one unit per run.
+#[test]
+fn an_app_s_copies_are_its_units_not_the_processes_its_sandbox_starts() {
+    let a = unit("app.slice/app-flatpak-org.example.Browser-11.scope");
+    let b = unit("app.slice/app-flatpak-org.example.Browser-21.scope");
+    let procs = [
+        systemd(),
+        proc(11, 100, "bwrap", &a),
+        proc(12, 11, "browse", &a),
+        proc(13, 100, "bwrap", &a),
+        proc(14, 13, "xdg-dbus-proxy", &a),
+        proc(21, 100, "bwrap", &b),
+        proc(22, 21, "browse", &b),
+    ];
+    let all = programs(&procs, &[], &desks(), ME);
+    assert_eq!((all[0].copies, all[0].processes.len()), (2, 6));
+}
+
+/// Some entries name an interpreter as their window class.
+#[test]
+fn a_window_class_names_a_window_and_never_a_process_or_an_interpreter() {
+    let mut apps = desks();
+    let classed = |id: &str, class: &str| Desk {
+        id: id.into(),
+        name: id.into(),
+        program: Some(format!("{id}-bin")),
+        wm_class: Some(class.into()),
+        icon: None,
+    };
+    apps.push(classed("org.example.Backup", "python3"));
+    apps.push(classed("org.example.Desk", "desk-window"));
+    let x = unit("app.slice/x.scope");
+    let procs = [
+        systemd(),
+        proc(5, 100, "python3", &x),
+        proc(6, 100, "desk-window", &x),
+    ];
+    let windows = ["python3".to_string()];
+    let all = programs(&procs, &windows, &apps, ME);
+    let names: Vec<&str> = all.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["desk-window", "python3"]);
 }

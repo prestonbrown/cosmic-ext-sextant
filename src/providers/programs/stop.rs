@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use super::proc::{self, Held};
-use super::table::{self, Desk, Me, Program};
+use super::table::{self, Desk, Me, Proc, Program};
 use crate::ipc::log;
 use crate::notify;
 use crate::providers::{apps, windows};
@@ -17,6 +17,7 @@ fn desks() -> Vec<Desk> {
         .filter(|a| !a.no_display)
         .map(|a| Desk {
             program: apps::program_name(&a.exec).map(str::to_string),
+            wm_class: a.wm_class,
             id: a.id,
             name: a.name,
             icon: a.icon,
@@ -40,11 +41,52 @@ const QUIT_WAIT: Duration = Duration::from_secs(5);
 const KILL_WAIT: Duration = Duration::from_secs(2);
 const STEP: Duration = Duration::from_millis(50);
 
-/// The listed program as it runs now, with what it started since. None when nothing of what
-/// was listed still runs: the same name then means another run of it.
-pub fn current<'a>(listed: &Program, now: &'a [Program]) -> Option<&'a Program> {
-    now.iter()
-        .find(|p| p.key == listed.key && p.processes.iter().any(|x| listed.processes.contains(x)))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plan {
+    /// Ask its windows to close.
+    Close,
+    /// SIGTERM: it has no window.
+    Terminate,
+    /// Signal nothing and ask on a card: a window may have turned up that is its.
+    Offer,
+}
+
+/// How to quit `listed`, given the same program as it is now.
+pub fn plan(listed: &Program, now: Option<&Program>) -> Plan {
+    let now = now.unwrap_or(listed);
+    if !listed.windows.is_empty() || !now.windows.is_empty() {
+        Plan::Close
+    } else if now.ends_unasked && !listed.ends_unasked {
+        Plan::Offer
+    } else {
+        Plan::Terminate
+    }
+}
+
+/// What a force quit ends: the processes that were listed, and what they started that is
+/// still counted as the same program.
+pub fn targets(listed: &Program, now: &[Program], all: &[Proc]) -> Vec<(i32, u64)> {
+    let mut out = listed.processes.clone();
+    if let Some(same) = now.iter().find(|p| p.key == listed.key) {
+        out.extend(
+            proc::descendants(&listed.processes, all)
+                .into_iter()
+                .filter(|d| same.processes.contains(d) && !listed.processes.contains(d)),
+        );
+    }
+    out
+}
+
+/// The card for a program still there after quit.
+pub fn card(name: &str, open_windows: usize) -> (String, &'static str) {
+    if open_windows > 0 {
+        (format!("{name} is still open"), "It may be asking to save.")
+    } else {
+        (
+            format!("{name} is still running"),
+            "Force quit loses unsaved work.",
+        )
+    }
 }
 
 fn hold(processes: &[(i32, u64)]) -> Vec<Held> {
@@ -84,67 +126,51 @@ pub fn start(force: bool, program: Program, windows: windows::Handle) {
 }
 
 fn quit(listed: &Program, windows: &windows::Handle) {
+    // Held first: the card later forces these, never a run started since.
+    let held = hold(&listed.processes);
     let (now, _) = list(windows);
-    let program = current(listed, &now).cloned().unwrap_or_else(|| Program {
-        // Its processes are gone; windows of it may remain.
-        processes: Vec::new(),
-        ..listed.clone()
-    });
-    let held = hold(&program.processes);
-    if program.windows.is_empty() {
-        for p in &held {
-            if let Err(e) = p.signal(libc::SIGTERM) {
-                log(&format!("cannot ask a program to quit: {e}"));
+    let same = now.iter().find(|p| p.key == listed.key);
+    let app_ids = same
+        .filter(|p| !p.windows.is_empty())
+        .map_or_else(|| listed.windows.clone(), |p| p.windows.clone());
+    match plan(listed, same) {
+        // Never a signal to a program with windows: it may have work to ask about.
+        Plan::Close => windows.close(&app_ids),
+        Plan::Terminate => {
+            for p in &held {
+                if let Err(e) = p.signal(libc::SIGTERM) {
+                    log(&format!("cannot ask a program to quit: {e}"));
+                }
             }
         }
-    } else {
-        // Never a signal to a program with windows: it may have work to ask about.
-        windows.close(&program.windows);
+        Plan::Offer => {}
     }
     let gone = wait_for(QUIT_WAIT, || {
-        held.iter().all(|p| !p.running()) && windows.open_among(&program.windows) == 0
+        held.iter().all(|p| !p.running()) && windows.open_among(&app_ids) == 0
     });
     if gone {
         return;
     }
     log("a program is still running after quit");
-    let force = notify::ask(
-        &format!("{} is still running", program.name),
-        "Force quit loses unsaved work.",
-        "Force quit",
-    );
+    let (summary, body) = card(&listed.name, windows.open_among(&app_ids));
+    let force = notify::ask(&summary, body, "Force quit", || windows.show(&app_ids));
     if force {
-        force_quit(&program, windows);
+        force_quit(listed, windows);
     }
 }
 
 fn force_quit(listed: &Program, windows: &windows::Handle) {
     let (now, _) = list(windows);
-    let Some(program) = current(listed, &now) else {
-        return;
-    };
-    // Stopped first, so none can start another while the list is read once more.
-    let mut held = hold(&program.processes);
-    for p in &held {
-        let _ = p.signal(libc::SIGSTOP);
-    }
-    let (late, _) = list(windows);
-    if let Some(late) = late.iter().find(|p| p.key == program.key) {
-        let new: Vec<(i32, u64)> = late
-            .processes
-            .iter()
-            .filter(|(pid, _)| proc::child_of(*pid, &program.processes))
-            .copied()
-            .collect();
-        held.extend(hold(&new));
-    }
+    // Held before any is signaled: a dead parent's children are no longer tied to it.
+    let held = hold(&targets(listed, &now, &proc::snapshot()));
     let mut refused = false;
+    // Listed processes come first, so none of them starts another while the rest end.
     for p in &held {
         refused |= p.signal(libc::SIGKILL).is_err() && p.running();
     }
     if refused || !wait_for(KILL_WAIT, || held.iter().all(|p| !p.running())) {
         log("force quit failed");
-        notify::say(&format!("Could not force quit {}", program.name), "");
+        notify::say(&format!("Could not force quit {}", listed.name), "");
     }
 }
 
@@ -152,24 +178,65 @@ fn force_quit(listed: &Program, windows: &windows::Handle) {
 mod tests {
     use super::*;
 
-    fn program(key: &str, processes: &[(i32, u64)]) -> Program {
+    fn program(key: &str, processes: &[(i32, u64)], windows: usize) -> Program {
         Program {
             key: key.into(),
             processes: processes.to_vec(),
+            windows: vec![key.into(); windows],
             ..Program::default()
         }
     }
 
     #[test]
-    fn the_listed_program_is_found_again_only_while_one_of_its_processes_runs() {
-        let listed = program("a", &[(10, 100), (11, 110)]);
+    fn a_program_with_a_window_is_never_sent_a_signal_to_quit() {
+        let bare = program("a", &[(10, 1)], 0);
+        let shown = program("a", &[(10, 1)], 1);
+        assert_eq!(plan(&bare, Some(&bare)), Plan::Terminate);
+        assert_eq!(plan(&bare, Some(&shown)), Plan::Close);
+        assert_eq!(plan(&shown, Some(&shown)), Plan::Close);
+        // A window nothing owns turned up after the row said nothing of it.
+        let unsure = Program {
+            ends_unasked: true,
+            ..bare.clone()
+        };
+        assert_eq!(plan(&bare, Some(&unsure)), Plan::Offer);
+        // The row said it ends without asking, and was chosen.
+        assert_eq!(plan(&unsure, Some(&unsure)), Plan::Terminate);
+    }
+
+    #[test]
+    fn a_force_quit_takes_the_listed_processes_and_their_own_descendants() {
+        let p = |pid, ppid| Proc {
+            pid,
+            ppid,
+            start: 1,
+            ..Proc::default()
+        };
+        let all = [p(10, 1), p(11, 10), p(12, 1), p(13, 10)];
+        let listed = program("a", &[(10, 1)], 0);
+        // 12 is a copy started later; 13 was started by 10 and is a program of its own.
         let now = [
-            program("b", &[(10, 100)]),
-            program("a", &[(11, 110), (12, 120)]),
+            program("a", &[(10, 1), (11, 1), (12, 1)], 0),
+            program("b", &[(13, 1)], 0),
         ];
-        assert_eq!(current(&listed, &now), Some(&now[1]));
-        // The same numbers, started later, are another run.
-        let restarted = [program("a", &[(10, 999), (11, 998)])];
-        assert_eq!(current(&listed, &restarted), None);
+        assert_eq!(targets(&listed, &now, &all), [(10, 1), (11, 1)]);
+    }
+
+    #[test]
+    fn the_card_says_a_program_with_a_window_may_be_asking() {
+        assert_eq!(
+            card("Editor", 1),
+            (
+                "Editor is still open".to_string(),
+                "It may be asking to save."
+            )
+        );
+        assert_eq!(
+            card("syncer", 0),
+            (
+                "syncer is still running".to_string(),
+                "Force quit loses unsaved work."
+            )
+        );
     }
 }

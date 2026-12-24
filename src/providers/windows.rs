@@ -73,6 +73,22 @@ impl Handle {
             .count()
     }
 
+    /// Raises the first window with one of `app_ids`.
+    pub fn show(&self, app_ids: &[String]) {
+        let Ok(shared) = self.0.lock() else {
+            return;
+        };
+        let Some(control) = &shared.control else {
+            return;
+        };
+        let window = shared.windows.iter().find(|w| app_ids.contains(&w.app_id));
+        if let (Some(handle), Some(seat)) = (window.and_then(|w| w.handle.as_ref()), &control.seat)
+        {
+            control.manager.activate(handle, seat);
+            let _ = control.conn.flush();
+        }
+    }
+
     /// Asks the compositor to close the windows with one of `app_ids`, as their close
     /// button would.
     pub fn close(&self, app_ids: &[String]) {

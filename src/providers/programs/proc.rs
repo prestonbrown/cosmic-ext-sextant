@@ -49,6 +49,48 @@ pub fn program_name(comm: &str, args: &[String]) -> String {
     comm.to_string()
 }
 
+/// The file an interpreter or a `#!` line runs, by its whole path.
+pub fn script_path(comm: &str, args: &[String], cwd: Option<&Path>) -> Option<String> {
+    let file = args.get(1).filter(|a| !a.starts_with('-'))?;
+    let base = file.rsplit('/').next()?;
+    let interpreted = ["python", "node", "ruby", "perl"]
+        .iter()
+        .any(|i| comm.starts_with(i));
+    // The kernel names a `#!` script's process after the file, cut short.
+    let shebang = !comm.is_empty() && base.starts_with(comm) && file.contains('/');
+    if !interpreted && !shebang {
+        return None;
+    }
+    let path = Path::new(file);
+    let whole = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd?.join(path)
+    };
+    Some(whole.to_string_lossy().into_owned())
+}
+
+/// What descends from `processes` in `all`, parents before children, without them.
+pub fn descendants(processes: &[(i32, u64)], all: &[Proc]) -> Vec<(i32, u64)> {
+    let mut found: Vec<i32> = all
+        .iter()
+        .filter(|p| processes.contains(&(p.pid, p.start)))
+        .map(|p| p.pid)
+        .collect();
+    let mut out = Vec::new();
+    let mut next = 0;
+    while let Some(&parent) = found.get(next) {
+        next += 1;
+        for p in all.iter().filter(|p| p.ppid == parent) {
+            if !found.contains(&p.pid) {
+                found.push(p.pid);
+                out.push((p.pid, p.start));
+            }
+        }
+    }
+    out
+}
+
 fn read(dir: &Path, file: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&std::fs::read(dir.join(file)).ok()?).into_owned())
 }
@@ -68,6 +110,7 @@ fn one(pid: i32, uid: u32) -> Option<Proc> {
         start: stat.start,
         tty: stat.tty,
         name: stat.comm.clone(),
+        script: None,
         comm: stat.comm,
         ..Proc::default()
     };
@@ -82,6 +125,8 @@ fn one(pid: i32, uid: u32) -> Option<Proc> {
         .map(str::to_string)
         .collect();
     proc.name = program_name(&proc.comm, &args);
+    let cwd = std::fs::read_link(dir.join("cwd")).ok();
+    proc.script = script_path(&proc.comm, &args, cwd.as_deref());
     proc.cgroup = read(&dir, "cgroup")
         .and_then(|c| {
             c.lines()
@@ -120,16 +165,6 @@ pub fn snapshot() -> Vec<Proc> {
             .collect()
     };
     all
-}
-
-/// Whether the parent of `pid` is one of `processes`, and `pid` itself is not.
-pub fn child_of(pid: i32, processes: &[(i32, u64)]) -> bool {
-    let listed = |p: i32| processes.iter().any(|&(x, _)| x == p);
-    !listed(pid)
-        && std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok()
-            .and_then(|s| parse_stat(&s))
-            .is_some_and(|s| listed(s.ppid))
 }
 
 /// Whether `pid` was started by `root`, at any depth.
@@ -310,5 +345,45 @@ mod tests {
         assert_eq!(found.ppid, std::process::id() as i32);
         assert_eq!(found.name, "sleep");
         assert!(found.cgroup.starts_with('/'), "{}", found.cgroup);
+    }
+
+    #[test]
+    fn a_script_is_known_by_its_whole_path() {
+        let path = |comm: &str, args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            script_path(comm, &args, Some(Path::new("/srv/app")))
+        };
+        let full = |s: &str| Some(s.to_string());
+        assert_eq!(
+            path("python3", &["python3", "main.py"]),
+            full("/srv/app/main.py")
+        );
+        assert_eq!(
+            path("python3", &["python3", "/x/tool.py", "-v"]),
+            full("/x/tool.py")
+        );
+        // A `#!` script: the kernel names the process after the file.
+        assert_eq!(
+            path("batch.sh", &["/bin/bash", "/y/batch.sh"]),
+            full("/y/batch.sh")
+        );
+        assert_eq!(path("python3", &["python3", "-c", "pass"]), None);
+        assert_eq!(path("claude", &["claude", "--resume"]), None);
+        assert_eq!(path("vim", &["vim", "notes.txt"]), None);
+    }
+
+    #[test]
+    fn descendants_are_what_was_started_under_the_listed_processes() {
+        let p = |pid, ppid| Proc {
+            pid,
+            ppid,
+            start: pid as u64 + 1,
+            ..Proc::default()
+        };
+        // 30 carries the same name as the listed one in a real list, but nothing ties it in.
+        let all = [p(13, 12), p(10, 1), p(12, 10), p(30, 1), p(31, 30)];
+        assert_eq!(descendants(&[(10, 11)], &all), [(12, 13), (13, 14)]);
+        // The same number, started at another time, is not the listed process.
+        assert!(descendants(&[(10, 999)], &all).is_empty());
     }
 }

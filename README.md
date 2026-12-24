@@ -98,13 +98,16 @@ and a free key such as Super+Space.
   On Google's sign-in page, allow every permission. If an account stops syncing, Sextant
   shows "Contacts and calendar can't sync" when it opens; Enter opens Online Accounts.
 - **Quit**: `quit firefox` closes a program as its close button would, so it can ask about
-  unsaved work. A program with no window is asked to end. If it is still running after 5
-  seconds, a notification offers to force it.
-- **Force quit**: `kill firefox` ends it at once; unsaved work is lost. `quit` or `kill` alone
-  lists the running apps. The desktop's own programs are never listed.
+  unsaved work. A program with no window is asked to end. If it is still there after 5 seconds, a
+  notification with a **Force quit** button appears.
+- **Force quit**: `kill firefox` ends it at once; unsaved work is lost. The desktop's own programs
+  are never listed.
+- `quit` or `kill` alone lists the running apps. Move to a row before Enter acts on it. The same
+  goes for `kill` with only part of a name, and for a row that says it ends without asking.
 - **Commands**: `> df -h` runs in your terminal, which stays open until you press Enter there.
   Shift+Enter runs it without a terminal and only reports a failure. `:`, `t:` and `run ` work
-  like `>`. Earlier commands are listed as you type; two spaces after `>` keep one out.
+  like `>`. Earlier commands are listed as you type; with nothing typed, move to one first. Two
+  spaces after `>` keep a command out of the history.
 - **History**: Up on an empty field brings back earlier searches.
 
 ## Settings
@@ -201,8 +204,7 @@ account status. It does not record queries unless `SEXTANT_TRACE=1` is set.
 - It searches file and folder names, not file contents.
 - A copied image or file thumbnail over 36 megapixels, or more than 16,384 pixels on a side, shows
   no picture. A very tall full-page screenshot can hit the side limit.
-- `quit` and `kill` act on every process of a program: two copies of a background program go
-  together.
+- `quit` and `kill` act on every copy of a program that was running when you chose the row.
 - It is a launcher, not a window switcher: windows are one kind of result.
 - It is made for COSMIC. Other compositors are not supported.
 

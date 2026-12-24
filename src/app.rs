@@ -45,8 +45,8 @@ pub enum Message {
     Activate,
     /// Shift-Enter: a command runs without a terminal; any other row as with Enter.
     RunQuiet,
-    /// The running programs were read for search number `.0`.
-    ProgramsRead(u64),
+    /// The running programs were read. The rows are for whatever the query is by then.
+    ProgramsRead,
     /// Ctrl-Enter: a file's folder, a contact's address copied; any other row
     /// activates as with Enter.
     Reveal,
@@ -328,7 +328,7 @@ impl Sextant {
                 })
             });
         let files = self.file_rows(n);
-        let running = self.program_rows(n);
+        let running = self.program_rows();
         Task::batch(answer.into_iter().chain(files).chain(running))
     }
 
@@ -355,15 +355,15 @@ impl Sextant {
 
     /// Reads the running programs on a worker when the query asks for them and the last
     /// reading is old; nothing else makes Sextant look.
-    fn program_rows(&mut self, n: u64) -> Option<Task<Message>> {
+    fn program_rows(&mut self) -> Option<Task<Message>> {
         programs::parse(&self.query)?;
-        if !self.programs.stale() {
+        if !self.programs.claim() {
             return None;
         }
         let reader = self.programs.clone();
         Some(cosmic::task::future(async move {
             let _ = tokio::task::spawn_blocking(move || reader.read()).await;
-            Message::ProgramsRead(n)
+            Message::ProgramsRead
         }))
     }
 
@@ -742,10 +742,8 @@ impl Sextant {
             Message::Control(Command::Hide) | Message::Escape => self.hide(),
             Message::Control(Command::Preview) => Task::none(),
             Message::ClipDelete
-                if self
-                    .results
-                    .get(self.selected)
-                    .is_some_and(commands::is_past) =>
+                if chosen(&self.results, self.selected, self.moved)
+                    .is_some_and(|i| commands::is_past(&self.results[i])) =>
             {
                 if let Some(command) = commands::command_of(&self.results[self.selected]) {
                     self.commands.remove(command);
@@ -754,8 +752,8 @@ impl Sextant {
                 self.selected = self.selected.min(self.results.len().saturating_sub(1));
                 Task::none()
             }
-            Message::ProgramsRead(n) => {
-                if n == self.file_search && self.surface.is_some() && self.ai.is_none() {
+            Message::ProgramsRead => {
+                if self.surface.is_some() && self.ai.is_none() {
                     let rows = self.engine.query_one(ProviderId::Programs, &self.query);
                     self.merge_late_rows(ProviderId::Programs, rows);
                 }
@@ -766,6 +764,7 @@ impl Sextant {
                     .results
                     .get(self.selected)
                     .filter(|_| self.ai.is_none() && self.open_with.is_none())
+                    .filter(|_| chosen(&self.results, self.selected, self.moved).is_some())
                     .and_then(commands::command_of)
                     .map(str::to_string);
                 let Some(command) = command else {
@@ -857,7 +856,8 @@ impl Sextant {
                 self.refresh()
             }
             Message::Move(by) => {
-                self.move_selection(by);
+                let to = step(&self.results, self.selected, self.moved, by);
+                self.move_selection(to as i32 - self.selected as i32);
                 Task::none()
             }
             // An answer covers the list.
@@ -866,7 +866,8 @@ impl Sextant {
                 let (by, rest) = layout::wheel_rows(self.wheel, rows);
                 self.wheel = rest;
                 if by != 0 {
-                    self.move_selection(by);
+                    let to = step(&self.results, self.selected, self.moved, by);
+                    self.move_selection(to as i32 - self.selected as i32);
                 }
                 Task::none()
             }
@@ -945,7 +946,7 @@ impl Sextant {
                     return Task::none();
                 };
                 // "kill" may be on its way to "killer": such a row waits to be chosen.
-                if programs::cautious(&item) && !self.moved {
+                if chosen(&self.results, self.selected, self.moved).is_none() {
                     return Task::none();
                 }
                 if let Some(search) = crate::providers::actions::hint_search(&item) {
@@ -1117,7 +1118,8 @@ impl Sextant {
         if self.ai.is_some() {
             return false;
         }
-        self.pane.stale(self.results.get(self.selected))
+        let row = chosen(&self.results, self.selected, self.moved);
+        self.pane.stale(row.map(|i| &self.results[i]))
     }
 
     /// Builds the pane for the selected row, once a frame has shown the list.
@@ -1127,7 +1129,8 @@ impl Sextant {
         if !self.pane_stale() {
             return Task::none();
         }
-        let Some(item) = self.results.get(self.selected) else {
+        let row = chosen(&self.results, self.selected, self.moved);
+        let Some(item) = row.map(|i| &self.results[i]) else {
             self.pane.reset();
             return Task::none();
         };
@@ -1187,9 +1190,7 @@ impl Sextant {
     /// Keeps `command` in the command history unless it was typed to be left out, and says
     /// whether it was. Commands never enter the search history.
     fn record_command(&mut self, command: &str) -> bool {
-        let private = commands::parse(&self.query).is_some_and(|w| w.private);
-        self.commands.record(&commands::Words { command, private });
-        private
+        self.commands.record_typed(&self.query, command)
     }
 
     fn move_selection(&mut self, by: i32) {
@@ -1401,7 +1402,8 @@ impl Sextant {
                 &entries,
                 self.list_top,
                 layout::area_height(list),
-                self.selected,
+                // No row is highlighted while none is chosen.
+                chosen(&self.results, self.selected, self.moved).unwrap_or(usize::MAX),
                 &self.query,
                 &self.found_thumbs,
             );
@@ -1694,10 +1696,27 @@ fn run(outcome: Outcome) -> Task<Message> {
 /// The row Enter acts on before the user moves: the first one, except that
 /// the Ask AI row is never chosen for them while anything else is listed, so a
 /// reflex Enter never sends the query to an AI service.
+/// The row that is chosen: none while the selection rests, unmoved, on a row that waits.
+pub fn chosen(results: &[Item], selected: usize, moved: bool) -> Option<usize> {
+    let waits = |i: &Item| !moved && crate::providers::cautious(i);
+    results
+        .get(selected)
+        .filter(|i| !waits(i))
+        .map(|_| selected)
+}
+
+/// The row a move of `by` lands on. With nothing chosen, the first step down chooses the
+/// row the selection rests on.
+fn step(results: &[Item], selected: usize, moved: bool, by: i32) -> usize {
+    let resting = by > 0 && !moved && chosen(results, selected, moved).is_none();
+    let last = results.len().saturating_sub(1) as i32;
+    (selected as i32 + by - i32::from(resting)).clamp(0, last) as usize
+}
+
 pub fn default_selection(results: &[Item]) -> usize {
     results
         .iter()
-        .position(|i| i.kind != Kind::Ask && !programs::cautious(i))
+        .position(|i| i.kind != Kind::Ask && !crate::providers::cautious(i))
         .unwrap_or(0)
 }
 
@@ -2219,20 +2238,33 @@ mod tests {
         assert!(!reply.awaited());
     }
 
+    /// With web search off there may be nothing but rows that wait.
     #[test]
-    fn a_row_for_the_word_alone_is_never_what_enter_opens_by_itself() {
-        let keyed = |kind, provider, key: &str| Item {
+    fn a_row_that_waits_is_never_chosen_until_the_user_moves() {
+        let item = |key: &str, provider, kind| Item {
             provider,
             key: key.into(),
             ..row(kind)
         };
-        let stop = |key: &str| Item {
-            key: key.into(),
-            ..keyed(Kind::ForceQuit, ProviderId::Programs, key)
-        };
-        let web = keyed(Kind::Web, ProviderId::Web, "web:kill");
-        assert_eq!(default_selection(&[stop("stop?:kill:a"), web.clone()]), 1);
-        assert_eq!(default_selection(&[stop("stop:kill:a"), web]), 0);
+        let stop = item("stop?:kill:a", ProviderId::Programs, Kind::ForceQuit);
+        let next = item("stop?:kill:b", ProviderId::Programs, Kind::ForceQuit);
+        let past = item("ran?:make", ProviderId::Commands, Kind::Command);
+        let web = item("web:kill", ProviderId::Web, Kind::Web);
+        for waiting in [stop.clone(), past] {
+            let rows = [waiting.clone(), web.clone()];
+            assert_eq!(default_selection(&rows), 1);
+            assert_eq!(default_selection(std::slice::from_ref(&waiting)), 0);
+            assert_eq!(chosen(std::slice::from_ref(&waiting), 0, false), None);
+            assert_eq!(chosen(&[waiting], 0, true), Some(0));
+        }
+        let rows = [stop, next];
+        assert_eq!(chosen(&rows, 0, false), None);
+        // The first Down chooses the first row; after that rows are stepped through.
+        assert_eq!(step(&rows, 0, false, 1), 0);
+        assert_eq!(step(&rows, 0, true, 1), 1);
+        assert_eq!(step(&rows, 1, true, -1), 0);
+        // A row chosen for the user is stepped past as always.
+        assert_eq!(step(&[web.clone(), web], 0, false, 1), 1);
     }
 
     #[test]

@@ -2,9 +2,10 @@
 
 ## 0.8.0 (not released yet)
 
-- Type "quit" and a name to close a program. If it is still running after 5 seconds, a notification offers to force it.
+- Type "quit" and a name to close a program. If it is still there after 5 seconds, a notification offers to force it.
 - Type "kill" and a name to force a program to quit. Unsaved work is lost.
-- Each program shows the memory it uses. "quit" or "kill" alone lists the running apps.
+- Each row shows the memory in use and how many processes or copies end.
+- "quit" or "kill" alone lists the running apps. Move to one before pressing Enter.
 - Type ">" and a command to run it in your terminal, or press Shift+Enter to run it without one.
 - Earlier commands come back after ">". Ctrl+D removes one. Two spaces after ">" keep a command out.
 - "Clear history" in Settings also removes earlier commands.

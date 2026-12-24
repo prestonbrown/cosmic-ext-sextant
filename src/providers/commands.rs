@@ -51,6 +51,14 @@ impl Store {
         }
     }
 
+    /// Keeps `command`, run from `query`, unless the query asks for no record. True when
+    /// it was left out.
+    pub fn record_typed(&self, query: &str, command: &str) -> bool {
+        let private = parse(query).is_some_and(|w| w.private);
+        self.record(&Words { command, private });
+        private
+    }
+
     pub fn remove(&self, command: &str) {
         if let Ok(mut h) = self.0.lock() {
             h.remove(command);
@@ -73,17 +81,24 @@ impl Store {
 
 const TYPED_KEY: &str = "run:";
 const PAST_KEY: &str = "ran:";
+const WAIT_KEY: &str = "ran?:";
 
 /// The command of a row.
 pub fn command_of(item: &Item) -> Option<&str> {
     item.key
         .strip_prefix(TYPED_KEY)
         .or_else(|| item.key.strip_prefix(PAST_KEY))
+        .or_else(|| item.key.strip_prefix(WAIT_KEY))
 }
 
 /// Whether the row is an earlier command, which can be removed.
 pub fn is_past(item: &Item) -> bool {
-    item.key.starts_with(PAST_KEY)
+    item.key.starts_with(PAST_KEY) || cautious(item)
+}
+
+/// Whether the row waits to be chosen: an earlier command listed with nothing typed.
+pub fn cautious(item: &Item) -> bool {
+    item.key.starts_with(WAIT_KEY)
 }
 
 pub struct Commands {
@@ -144,7 +159,13 @@ impl Provider for Commands {
                 continue;
             }
             let score = u32::MAX - 1 - age as u32;
-            items.push(self.row(PAST_KEY, command, "Run again", score));
+            // With nothing typed, a plain Enter must not run whatever ran last.
+            let start = if words.command.is_empty() {
+                WAIT_KEY
+            } else {
+                PAST_KEY
+            };
+            items.push(self.row(start, command, "Run again", score));
         }
         items
     }
@@ -246,5 +267,31 @@ mod tests {
             c.activate(&item),
             Outcome::Command("echo 'a b' | wc -c".into())
         );
+    }
+
+    #[test]
+    fn an_earlier_command_listed_with_nothing_typed_waits_to_be_chosen() {
+        let (_dir, store) = store();
+        store.record_typed("> make", "make");
+        let mut c = Commands::new(store);
+        for q in [">", "> ", ":", "t:", "run "] {
+            let rows = c.query(q);
+            assert_eq!(rows.len(), 1, "{q}");
+            assert!(cautious(&rows[0]), "{q}");
+            assert!(is_past(&rows[0]) && command_of(&rows[0]) == Some("make"));
+        }
+        assert!(c.query("> mak").iter().all(|i| !cautious(i)));
+    }
+
+    #[test]
+    fn a_command_typed_after_two_spaces_is_not_recorded() {
+        let (dir, store) = store();
+        assert!(store.record_typed(">  token abc", "token abc"));
+        // The same when an earlier row is run from such a query.
+        assert!(store.record_typed("run  tok", "token xyz"));
+        assert!(!store.record_typed("> ls", "ls"));
+        crate::store::flush();
+        let path = dir.path().join("commands.txt");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "ls\n");
     }
 }
