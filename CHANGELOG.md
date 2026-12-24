@@ -1,5 +1,11 @@
 # Sextant changelog
 
+## 0.8.0 (not released yet)
+
+- Type "quit" and a name to close a program. If it is still running after 5 seconds, a notification offers to force it.
+- Type "kill" and a name to force a program to quit. Unsaved work is lost.
+- Each program shows the memory it uses. "quit" or "kill" alone lists the running apps.
+
 ## 0.7.4 (2026-12-24)
 
 - Voice typing and input methods such as Fcitx can write in the search box.

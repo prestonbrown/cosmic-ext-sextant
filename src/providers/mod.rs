@@ -8,6 +8,7 @@ pub mod answers;
 pub mod apps;
 pub mod files;
 pub mod paths;
+pub mod programs;
 pub mod web;
 pub mod windows;
 
@@ -26,6 +27,7 @@ pub enum ProviderId {
     Clipboard,
     Contacts,
     Calendar,
+    Programs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +44,10 @@ pub enum Kind {
     Clip,
     Contact,
     Event,
+    /// A running program to close.
+    Quit,
+    /// A running program to force.
+    ForceQuit,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +73,11 @@ pub enum Outcome {
     Copy(String),
     /// Starts a program (argv), detached.
     Spawn(Vec<String>),
+    /// Closes a running program, or forces it.
+    Stop {
+        force: bool,
+        program: Box<programs::table::Program>,
+    },
     /// The provider already did it (raised a window, say).
     Done,
     Nothing,

@@ -97,6 +97,11 @@ and a free key such as Super+Space.
   Data Server, so add your account in GNOME Online Accounts (`gnome-online-accounts-gtk`).
   On Google's sign-in page, allow every permission. If an account stops syncing, Sextant
   shows "Contacts and calendar can't sync" when it opens; Enter opens Online Accounts.
+- **Quit**: `quit firefox` closes a program as its close button would, so it can ask about
+  unsaved work. A program with no window is asked to end. If it is still running after 5
+  seconds, a notification offers to force it.
+- **Force quit**: `kill firefox` ends it at once; unsaved work is lost. `quit` or `kill` alone
+  lists the running apps. The desktop's own programs are never listed.
 - **History**: Up on an empty field brings back earlier searches.
 
 ## Settings
@@ -191,6 +196,8 @@ account status. It does not record queries unless `SEXTANT_TRACE=1` is set.
 - It searches file and folder names, not file contents.
 - A copied image or file thumbnail over 36 megapixels, or more than 16,384 pixels on a side, shows
   no picture. A very tall full-page screenshot can hit the side limit.
+- `quit` and `kill` act on every process of a program: two copies of a background program go
+  together.
 - It is a launcher, not a window switcher: windows are one kind of result.
 - It is made for COSMIC. Other compositors are not supported.
 

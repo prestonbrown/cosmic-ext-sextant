@@ -236,6 +236,26 @@ Plus, beyond Spotlight:
   and a configurable engine. Shortcut keywords (`g`, `ddg`, `gh`…) as quick keys.
 - **Commands**: `>` runs a shell command in the user's terminal.
 
+### Quit and force quit
+
+- `quit NAME` closes a program the normal way: its windows are asked to close through the
+  compositor, so it can ask about unsaved work. A program with no window gets SIGTERM. If it is
+  still there 5 s later, a notification offers "Force quit".
+- `kill NAME` is SIGKILL to the program's processes. The row says "Force quit · unsaved work is lost".
+- The word must be whole and followed by a space for program rows to take the selection. `quit` or
+  `kill` alone lists the running apps below whatever Enter opened before (for `kill`, heaviest
+  first), and Enter acts on one only after the user moves to it.
+- One row per program. A process in an app's systemd unit (`app-<id>-<n>.scope`,
+  `app-<id>@<name>.service`, `snap.<name>.<app>-<id>.scope`) belongs to that app, except a program
+  running in a terminal. Other processes are grouped with the parent that started them, stopping at
+  shells. A group matches a desktop entry by ID or program name, and takes the windows whose app ID
+  names it. Memory is the sum of each process's anonymous resident memory.
+- Never offered: other users' processes; the desktop, found by where it runs (`init.scope`,
+  `session.slice`, the desktop's units, children of `cosmic-session`, `cosmic-comp`,
+  `cosmic-panel` and `greetd`) and by a short list of names; Sextant; shells.
+- The process list is read off the UI thread, and only once the words are typed. Each process is
+  held by a pidfd and compared by start time before it is signaled.
+
 ### Files
 
 A launcher that waits for an index fails "out of the box". Sextant:

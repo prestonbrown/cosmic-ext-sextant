@@ -366,7 +366,7 @@ fn watch_settings(
     })
 }
 
-fn notifications<'a>(
+pub(crate) fn notifications<'a>(
     conn: &'a zbus::blocking::Connection,
 ) -> zbus::Result<zbus::blocking::Proxy<'a>> {
     zbus::blocking::Proxy::new(

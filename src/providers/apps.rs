@@ -352,7 +352,7 @@ impl Provider for Apps {
 
 /// The name people know a program by, from an Exec line: the binary, past an
 /// `env VAR=value` prefix; for `flatpak run`, the app ID's last part.
-fn program_name(exec: &str) -> Option<&str> {
+pub fn program_name(exec: &str) -> Option<&str> {
     let mut words = exec.split_whitespace().peekable();
     let mut first = words.next()?;
     if first.rsplit('/').next() == Some("env") {

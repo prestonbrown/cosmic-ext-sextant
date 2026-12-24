@@ -22,6 +22,7 @@ use crate::ipc::{self, Command, log, now_us};
 use crate::layout::{self, Entry};
 use crate::open_with::{OpenWith, Search};
 use crate::providers::files::Files;
+use crate::providers::programs::{self, Programs};
 use crate::providers::{Item, Kind, Outcome, Provider, ProviderId, apps::Apps};
 use crate::thumb_image::Thumb;
 use crate::view;
@@ -41,6 +42,8 @@ pub enum Message {
     /// A page up (-1) or down (1): as many rows as are in view.
     Page(i32),
     Activate,
+    /// The running programs were read for search number `.0`.
+    ProgramsRead(u64),
     /// Ctrl-Enter: a file's folder, a contact's address copied; any other row
     /// activates as with Enter.
     Reveal,
@@ -135,6 +138,8 @@ pub struct Sextant {
     recall: Option<usize>,
     files: Files,
     slow_answers: crate::providers::answers::SlowAnswers,
+    /// Reads the running programs for "quit" and "kill".
+    programs: programs::Reader,
     clip: crate::clipboard::Controls,
     /// Re-reads contacts and calendars when they are stale.
     accounts: crate::accounts::Handle,
@@ -221,6 +226,7 @@ impl Sextant {
         self.mode = Mode::All;
         self.recall = None;
         self.files.opened();
+        self.programs.forget();
         self.wheel = 0.0;
         self.accounts.poke();
         if crate::superkey::offer_due(
@@ -317,7 +323,8 @@ impl Sextant {
                 })
             });
         let files = self.file_rows(n);
-        Task::batch(answer.into_iter().chain(files))
+        let running = self.program_rows(n);
+        Task::batch(answer.into_iter().chain(files).chain(running))
     }
 
     /// Merges rows that arrived late from `from`; while choosing an app they
@@ -339,6 +346,20 @@ impl Sextant {
             items,
             now_secs(),
         );
+    }
+
+    /// Reads the running programs on a worker when the query asks for them and the last
+    /// reading is old; nothing else makes Sextant look.
+    fn program_rows(&mut self, n: u64) -> Option<Task<Message>> {
+        programs::parse(&self.query)?;
+        if !self.programs.stale() {
+            return None;
+        }
+        let reader = self.programs.clone();
+        Some(cosmic::task::future(async move {
+            let _ = tokio::task::spawn_blocking(move || reader.read()).await;
+            Message::ProgramsRead(n)
+        }))
     }
 
     fn file_rows(&mut self, n: u64) -> Option<Task<Message>> {
@@ -550,6 +571,8 @@ impl Application for Sextant {
         clipboard.import_applet_once();
         let clip = clipboard.controls();
         let windows = crate::providers::windows::Windows::start();
+        let running = Programs::new(windows.handle());
+        let programs = running.reader();
         crate::superkey::ask_once_in_background();
         let accounts = crate::accounts::Accounts::start();
         let accounts_refresh = accounts.handle();
@@ -572,6 +595,7 @@ impl Application for Sextant {
                 Box::new(clipboard),
                 Box::new(accounts.contacts),
                 Box::new(accounts.calendar),
+                Box::new(running),
             ],
             Frecency::load(Frecency::default_path()),
         );
@@ -593,6 +617,7 @@ impl Application for Sextant {
             recall: None,
             files,
             slow_answers,
+            programs,
             clip,
             accounts: accounts_refresh,
             found,
@@ -707,6 +732,13 @@ impl Sextant {
             }
             Message::Control(Command::Hide) | Message::Escape => self.hide(),
             Message::Control(Command::Preview) => Task::none(),
+            Message::ProgramsRead(n) => {
+                if n == self.file_search && self.surface.is_some() && self.ai.is_none() {
+                    let rows = self.engine.query_one(ProviderId::Programs, &self.query);
+                    self.merge_late_rows(ProviderId::Programs, rows);
+                }
+                Task::none()
+            }
             Message::ClipDelete | Message::ClipPin => {
                 let Some(item) = self
                     .results
@@ -876,6 +908,10 @@ impl Sextant {
                 let Some(item) = self.results.get(self.selected).cloned() else {
                     return Task::none();
                 };
+                // "kill" may be on its way to "killer": such a row waits to be chosen.
+                if programs::cautious(&item) && !self.moved {
+                    return Task::none();
+                }
                 if let Some(search) = crate::providers::actions::hint_search(&item) {
                     return self.handle(Message::Query(search.to_string()));
                 }
@@ -884,8 +920,20 @@ impl Sextant {
                 if outcome == Outcome::Nothing {
                     return Task::none();
                 }
-                self.history.push(&self.query);
-                let act = run(outcome);
+                let act = match outcome {
+                    Outcome::Stop { force, program } => {
+                        crate::providers::programs::stop::start(
+                            force,
+                            *program,
+                            self.programs.windows(),
+                        );
+                        Task::none()
+                    }
+                    outcome => {
+                        self.history.push(&self.query);
+                        run(outcome)
+                    }
+                };
                 Task::batch([act, self.hide()])
             }
             Message::LateFiles(n, Some(items))
@@ -1585,7 +1633,8 @@ fn run(outcome: Outcome) -> Task<Message> {
             }
             Message::Done
         }),
-        Outcome::Done | Outcome::Nothing => Task::none(),
+        // Carried out by the app, which holds the window list.
+        Outcome::Stop { .. } | Outcome::Done | Outcome::Nothing => Task::none(),
     }
 }
 
@@ -1595,7 +1644,7 @@ fn run(outcome: Outcome) -> Task<Message> {
 pub fn default_selection(results: &[Item]) -> usize {
     results
         .iter()
-        .position(|i| i.kind != Kind::Ask)
+        .position(|i| i.kind != Kind::Ask && !programs::cautious(i))
         .unwrap_or(0)
 }
 
@@ -2115,5 +2164,21 @@ mod tests {
         assert!(reply.awaited());
         drop(answer);
         assert!(!reply.awaited());
+    }
+
+    #[test]
+    fn a_row_for_the_word_alone_is_never_what_enter_opens_by_itself() {
+        let keyed = |kind, provider, key: &str| Item {
+            provider,
+            key: key.into(),
+            ..row(kind)
+        };
+        let stop = |key: &str| Item {
+            key: key.into(),
+            ..keyed(Kind::ForceQuit, ProviderId::Programs, key)
+        };
+        let web = keyed(Kind::Web, ProviderId::Web, "web:kill");
+        assert_eq!(default_selection(&[stop("stop?:kill:a"), web.clone()]), 1);
+        assert_eq!(default_selection(&[stop("stop:kill:a"), web]), 0);
     }
 }

@@ -289,7 +289,7 @@ pub fn provider_name(id: ProviderId) -> Option<&'static str> {
         ProviderId::Web => "Web",
         ProviderId::Clipboard => "Clipboard",
         ProviderId::Ai => "Ai",
-        ProviderId::Apps | ProviderId::Paths => return None,
+        ProviderId::Apps | ProviderId::Paths | ProviderId::Programs => return None,
     })
 }
 

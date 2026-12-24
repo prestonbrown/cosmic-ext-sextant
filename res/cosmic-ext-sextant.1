@@ -11,6 +11,13 @@ cosmic-ext-sextant \- keyboard launcher for the COSMIC desktop
 Sextant finds apps, windows, files, system actions and settings pages, answers math,
 unit, currency and time zone questions, and keeps a clipboard history.
 One resident service draws the launcher; the other commands talk to it over a Unix socket.
+.SH SEARCH FIELD
+.TP
+.BI "quit " name
+Close a program as its close button would; a program without a window is sent SIGTERM.
+.TP
+.BI "kill " name
+Force a program to quit. Unsaved work is lost.
 .SH COMMANDS
 .TP
 .B serve
