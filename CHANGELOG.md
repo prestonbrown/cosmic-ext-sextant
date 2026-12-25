@@ -1,6 +1,6 @@
 # Sextant changelog
 
-## 0.8.0 (not released yet)
+## 0.8.0 (2026-12-25)
 
 - Type "quit" and a name to close a program. If it is still there after 5 seconds, a notification offers to force it. Clicking it shows the program's window, or a Force quit row in Sextant.
 - Type "kill" and a name to force a program to quit. Unsaved work is lost.

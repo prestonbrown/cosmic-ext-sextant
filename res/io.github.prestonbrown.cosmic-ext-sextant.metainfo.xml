@@ -69,6 +69,17 @@
   </provides>
 
   <releases>
+    <release version="0.8.0" date="2026-12-25">
+      <description>
+        <p>Close programs and run commands from the launcher.</p>
+        <ul>
+          <li>Type "quit" and a name to close a program, or "kill" to force it</li>
+          <li>Type "&gt;" and a command to run it in the terminal, or press Shift+Enter to run it without one</li>
+          <li>Ctrl+Z brings back what Ctrl+D deleted</li>
+          <li>The preview pane shows pictures, videos and PDFs large and sharp</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.7.4" date="2026-12-24">
       <description>
         <p>Voice typing and input methods such as Fcitx can write in the search box.</p>

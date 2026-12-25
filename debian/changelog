@@ -1,3 +1,19 @@
+cosmic-ext-sextant (0.8.0) unstable; urgency=medium
+
+  * Type "quit" and a name to close a program, or "kill" and a name to force
+    it. A program that is still there after 5 seconds can be forced.
+  * Type ">" and a command to run it in the terminal, or press Shift+Enter to
+    run it without one. Earlier commands come back after ">".
+  * Ctrl+Z brings back what Ctrl+D deleted. Settings has Undo too.
+  * The preview pane shows pictures, videos and other files large and sharp,
+    and PDFs show their first page.
+  * One switch for the clipboard history in Settings, and one row for the
+    API key.
+  * The panel no longer looks squeezed when its height changes, and Sextant
+    no longer stops when recent files arrive just as it opens.
+
+ -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Fri, 25 Dec 2026 11:45:00 -0500
+
 cosmic-ext-sextant (0.7.4) unstable; urgency=medium
 
   * Voice typing and input methods such as Fcitx can write in the search
