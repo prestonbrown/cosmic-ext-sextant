@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Paints the made-up photos that tools/screenshots.sh puts in its scratch home.
+"""Makes the made-up photos and PDFs that tools/screenshots.sh puts in its scratch home.
 
     tools/shot-pictures.py OUT_DIR
 
-Landscapes from layered noise, always the same for the same version of this file.
-Needs numpy and ImageMagick.
+The photos are landscapes from layered noise, always the same for the same version of this file.
+Needs numpy, cairo and ImageMagick.
 """
 import pathlib
 import subprocess
 import sys
 
+import cairo
 import numpy as np
 
 WIDTH, HEIGHT = 2400, 1500
@@ -154,6 +155,65 @@ def dunes():
     return canvas
 
 
+def page(path, title, lines):
+    """One A4 page of text as a PDF, ready for more to be drawn on it."""
+    pen = cairo.Context(cairo.PDFSurface(str(path), 595, 842))
+    pen.set_source_rgb(1, 1, 1)
+    pen.paint()
+    pen.set_source_rgb(*color("2f5d50"))
+    pen.rectangle(0, 0, 595, 14)
+    pen.fill()
+    pen.select_font_face("Open Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    pen.set_font_size(34)
+    pen.move_to(56, 92)
+    pen.show_text(title)
+    pen.set_source_rgb(*color("333333"))
+    pen.select_font_face("Open Sans")
+    pen.set_font_size(17)
+    for row, line in enumerate(lines):
+        pen.move_to(56, 138 + 28 * row)
+        pen.show_text(line)
+    return pen
+
+
+def booking(path):
+    page(path, "Lake cabin booking", [
+        "Cabin 4, by the north shore", "", "Arrive:   Friday after 15:00", "Leave:    Sunday before 11:00",
+        "Guests:   2", "", "Bring your own towels and firewood.", "The key is in the box beside the door.",
+        "", "Boats can be borrowed at the jetty."])
+
+
+def report(path):
+    pen = page(path, "Field Report 2026", [
+        "Ferns of the north ridge", "", "Fourteen sites were visited between May and", "September, and 212 ferns were catalogued.",
+        "Most of them grow on the shaded side.", "", "Ferns at each site"])
+    for bar, high in enumerate((9, 14, 11, 22, 18, 25, 16, 12, 21, 19, 15, 8, 13, 9)):
+        pen.set_source_rgb(*color("4f9a7e"))
+        pen.rectangle(56 + bar * 35, 700 - high * 12, 25, high * 12)
+        pen.fill()
+
+
+def trail_map(path):
+    rng = np.random.default_rng(6)
+    pen = page(path, "Trail map", ["North shore loop, 9 km"])
+    angle = np.linspace(0, 2 * np.pi, 160)
+    bump = 0.12 * np.sin(3 * angle + 1) + 0.07 * np.sin(5 * angle)
+    for ring in range(9, 0, -1):
+        size = ring / 9 * (1 + bump)
+        pen.set_source_rgb(*(color("e4efd9") * ring / 9 + color("9cc1a0") * (1 - ring / 9)))
+        for x, y in zip(297 + 235 * size * np.cos(angle), 500 + 285 * size * np.sin(angle)):
+            pen.line_to(x, y)
+        pen.close_path()
+        pen.fill()
+    pen.set_source_rgb(*color("c8553d"))
+    pen.set_line_width(5)
+    pen.set_dash([14, 8])
+    reach = 0.72 + rng.uniform(-0.05, 0.05, len(angle)).cumsum() * 0.12
+    for x, y in zip(297 + 235 * reach * np.cos(angle), 500 + 285 * reach * np.sin(angle)):
+        pen.line_to(x, y)
+    pen.stroke()
+
+
 def main():
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
@@ -163,6 +223,8 @@ def main():
         pixels = (np.clip(canvas, 0, 1) * 255).astype("uint8").tobytes()
         subprocess.run(["magick", "-size", f"{WIDTH}x{HEIGHT}", "-depth", "8", "rgb:-", "-quality", "92",
                         str(out / f"{name}.jpg")], input=pixels, check=True)
+    for name, draw in (("booking", booking), ("report", report), ("map", trail_map)):
+        draw(out / f"{name}.pdf")
 
 
 if __name__ == "__main__":

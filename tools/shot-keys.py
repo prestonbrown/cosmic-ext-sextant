@@ -7,7 +7,7 @@ SOCKET is the full path of the test desktop's Wayland socket; the environment is
 this cannot type into the desktop it is started from by accident. A STEP is one of:
 
     text:hello      types it, 60 ms from key to key (pace:MS changes that)
-    ctrl+4, Down    presses a key, with Ctrl or Shift held
+    ctrl+4, Down    presses a key, with ctrl, shift or super held (ctrl+shift+o)
     wait:500        waits so many milliseconds
 
 A nested compositor reads key numbers, so these are the numbers of a real keyboard.
@@ -22,7 +22,7 @@ ROWS = {2: "1234567890-=", 16: "qwertyuiop[]", 30: "asdfghjkl;'`", 43: "\\zxcvbn
 CODES = {char: first + i for first, row in ROWS.items() for i, char in enumerate(row)}
 SHIFTED = dict(zip('!@#$%^&*()_+{}:"~|<>?', "1234567890-=[];'`\\,./"))
 NAMES = {"Escape": 1, "BackSpace": 14, "Return": 28, "Up": 103, "Down": 108}
-HELD = {"ctrl": (29, 4), "shift": (42, 1)}  # key number, modifier bit
+HELD = {"ctrl": (29, 4), "shift": (42, 1), "super": (125, 64)}  # key number, modifier bit
 KEYMAP = b"""xkb_keymap {
   xkb_keycodes { include "evdev+aliases(qwerty)" };
   xkb_types { include "complete" };
@@ -80,19 +80,25 @@ class Keyboard:
         now = int(time.monotonic() * 1000) & 0xFFFFFFFF
         self.wire.sendall(message(KEYBOARD, 1, struct.pack("=III", now, code, down)))
 
-    def press(self, code, held=None):
+    def hold(self, names):
+        """Tells the desktop which of HELD are down now."""
+        bits = sum(HELD[name][1] for name in names)
+        self.wire.sendall(message(KEYBOARD, 2, struct.pack("=IIII", bits, 0, 0, 0)))
+
+    def press(self, code, held=()):
+        for name in held:
+            self.send(HELD[name][0], 1)
         if held:
-            number, bit = HELD[held]
-            self.send(number, 1)
-            self.wire.sendall(message(KEYBOARD, 2, struct.pack("=IIII", bit, 0, 0, 0)))
+            self.hold(held)
             time.sleep(0.02)
         self.send(code, 1)
         time.sleep(0.015)
         self.send(code, 0)
         if held:
             time.sleep(0.02)
-            self.send(number, 0)
-            self.wire.sendall(message(KEYBOARD, 2, struct.pack("=IIII", 0, 0, 0, 0)))
+            for name in held:
+                self.send(HELD[name][0], 0)
+            self.hold(())
 
 
 def main():
@@ -112,11 +118,11 @@ def main():
         elif kind == "text":
             for char in value:
                 plain = SHIFTED.get(char, char.lower())
-                keyboard.press(CODES[plain], "shift" if plain != char else None)
+                keyboard.press(CODES[plain], ["shift"] if plain != char else ())
                 time.sleep(max(0, pace - 0.015))
         else:
-            held, _, key = step.rpartition("+")
-            keyboard.press(NAMES.get(key) or CODES[key], held or None)
+            *held, key = step.split("+")
+            keyboard.press(NAMES.get(key) or CODES[key], held)
             time.sleep(0.1)
     keyboard.sync({})
     time.sleep(0.1)

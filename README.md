@@ -8,6 +8,8 @@ Ollama, or to a command you write yourself.
 
 A small background service keeps the launcher ready, so it opens as soon as you press the key.
 
+The user manual, with pictures, is at <https://kuiperbelt.dev/sextant/manual/>.
+
 ![Search results for "lake": an open window, an app and files, with the selected photo in the preview pane](docs/images/launcher.png)
 
 ![A unit conversion: 5 miles in km](docs/images/convert.png)
