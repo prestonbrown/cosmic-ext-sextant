@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """Holds the seat's input method, as a dictation or keyboard app does, until it is stopped.
 
+    hold-input-method.py SOCKET
+
+SOCKET is the full path of the test desktop's Wayland socket. The environment is never read, so
+this cannot take the input method of the desktop it is started from by accident.
+
 A compositor sends text input "enter" only while there is one. Used by nested-check.sh.
 """
+import argparse
 import os
 import socket
 import struct
@@ -17,7 +23,11 @@ def string(text):
     return struct.pack("=I", len(data)) + data + b"\0" * (-len(data) % 4)
 
 
-path = os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"])
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("socket", metavar="SOCKET")
+path = parser.parse_args().socket
+if not os.path.isabs(path):
+    parser.error("SOCKET must be a full path")
 wire = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 wire.connect(path)
 REGISTRY, SYNCED, SEAT, MANAGER, INPUT_METHOD = 2, 3, 4, 5, 6
