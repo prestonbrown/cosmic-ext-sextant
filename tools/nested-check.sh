@@ -91,9 +91,12 @@ serve() {
 ctl() { "${inner[@]}" SEXTANT_SOCKET="$work/$1.sock" timeout 10 "$bin" "$2"; }
 running() { [ -r "/proc/$1/stat" ] && ! grep -q ') [ZX] ' "/proc/$1/stat"; }
 
-# A compositor sends text input "enter" only while something is the input method.
+# A compositor sends text input "enter" only while something is the input method. This one
+# writes each line of $work/words into whatever has text input.
+mkfifo "$work/words"
+exec {words}<> "$work/words"
 hold_input_method() {
-    "${inner[@]}" python3 -I "$here/hold-input-method.py" "$work/run/$wl" > "$work/method.out" 2>&1 < /dev/null &
+    "${inner[@]}" python3 -I "$here/hold-input-method.py" "$work/run/$wl" > "$work/method.out" 2>&1 <&"$words" &
     method=$!
     pids+=("$method")
     for _ in $(seq 100); do grep -q holding "$work/method.out" && return; sleep 0.05; done
@@ -102,6 +105,16 @@ hold_input_method() {
     exit 2
 }
 hold_input_method
+# writes_in NAME WORD: whether WORD, sent by the input method, reaches service NAME. A word sent
+# while text input is off is lost, so it is sent again for 5 seconds.
+writes_in() {
+    for _ in $(seq 10); do
+        echo "$2" >&"$words"
+        sleep 0.5
+        ! grep -q "zwp_text_input_v3[#@][0-9]*\.commit_string(\"$2\")" "$work/$1.log" || return 0
+    done
+    return 1
+}
 
 # 1. The content grows while the compositor has not answered for the new surface yet.
 # Without the offer to take the Super key, the first show has no row until the files arrive.
@@ -138,64 +151,40 @@ else
     bad "the compositor was never told of the late rows' height"
 fi
 
-# 2. Another surface takes the keyboard and gives it back: the search box turns text input on again.
+# 2. Another surface takes the keyboard and gives it back: an input method can write again.
 ctl a show
 sleep 1
+if writes_in a before; then
+    ok "an input method writes in the search box"
+else
+    bad "an input method cannot write in the search box"
+fi
 serve b
 ctl b show
 sleep 1.5
+if writes_in b between && ! grep -q '"between"' "$work/a.log"; then
+    ok "another surface takes the keyboard and the text"
+else
+    bad "the other surface did not take the text, so the next check would prove nothing"
+fi
 ctl b hide
 sleep 1.5
-ctl a hide
-# Each time the keyboard comes to service a's surface: enable and commit before it leaves.
-# Text input "enter" is what asks for them; without any, nothing here is being tested.
-verdict=$(python3 -I - "$work/a.log" <<'PY'
-import re, sys
-returns = good = enters = 0
-state = None
-for line in open(sys.argv[1], errors="replace"):
-    m = re.search(r"(wl_keyboard|zwp_text_input_v3)[#@]\d+\.(\w+)\(", line)
-    if not m:
-        continue
-    interface, name, request = m.group(1), m.group(2), "->" in line
-    if interface == "wl_keyboard":
-        # Every keyboard object hears it; the first one counts.
-        if name == "enter" and state is None:
-            returns += 1
-            state = "entered"
-        elif name == "leave":
-            state = None
-    elif not request and name == "enter":
-        enters += 1
-    elif request and name == "enable" and state == "entered":
-        state = "enabled"
-    elif request and name == "commit" and state == "enabled":
-        good += 1
-        state = "done"
-print(returns, good, enters)
-PY
-)
-read -r returns good enters <<< "$verdict"
-say "text input: the keyboard came $returns times, $good followed by enable and commit ($enters enters)"
-if [ "$returns" -ge 3 ] && [ "$returns" = "$good" ] && [ "$enters" -ge 3 ]; then
-    ok "text input is turned on again each time the keyboard comes back"
+if writes_in a after; then
+    ok "an input method writes in the search box again when the keyboard comes back"
 else
-    bad "the keyboard came back without enable and commit, or too little happened ($verdict)"
+    bad "the keyboard came back and text input stayed off"
 fi
+ctl a hide
 
 # 3. An input method appears while the launcher has the keyboard: "enter" comes alone.
 kill "$method"
 sleep 1
 ctl a show
 sleep 1
-mark=$(wc -l < "$work/a.log")
 hold_input_method
 sleep 1.5
-if tail -n "+$((mark + 1))" "$work/a.log" | awk '
-    /zwp_text_input_v3[#@][0-9]+\.enter\(/ && !/->/ { entered = 1 }
-    entered && /-> zwp_text_input_v3[#@][0-9]+\.enable\(/ { on = 1 }
-    END { exit !on }'; then
-    ok "text input is turned on for an input method that appears under the launcher"
+if writes_in a late; then
+    ok "an input method that appears under the launcher writes in the search box"
 else
     bad "an input method appeared under the launcher and text input stayed off"
 fi
