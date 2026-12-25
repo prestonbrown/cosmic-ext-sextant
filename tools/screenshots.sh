@@ -22,6 +22,10 @@ for tool in vdesk cosmic-comp cosmic-randr swaybg wl-copy magick python3; do
 done
 [ -x "$bin" ] || { echo "screenshots: no $bin" >&2; exit 2; }
 mkdir -p "$out/site"
+# "quit" lists running programs, so it is pictured only with a build made with
+# "--features check-guard", which sees nothing but the programs this script started.
+guarded=
+! grep -q SEXTANT_CHECK_ROOT "$bin" || guarded=1
 
 export VDESK_NAME=${VDESK_NAME:-sextant-shots-$$}
 work=$(mktemp -d "${TMPDIR:-/tmp}/sx-shots.XXXXXX")
@@ -60,8 +64,12 @@ app_id() { echo "org.example.${1// /}"; }
 for entry in "${apps[@]}"; do
   IFS='|' read -r name icon mime <<< "$entry"
   file=$work/share/applications/$(app_id "$name").desktop
-  printf '[Desktop Entry]\nType=Application\nName=%s\nIcon=%s\nExec=true %%f\nCategories=Utility;\n' \
-    "$name" "$icon" > "$file"
+  # A program of its own for each app, so that Sextant can tell whose window is whose.
+  program=${name// /-}
+  program=${program,,}
+  cp "$here/shot-window.py" "$work/bin/$program"
+  printf '[Desktop Entry]\nType=Application\nName=%s\nIcon=%s\nExec=%s %%f\nCategories=Utility;\n' \
+    "$name" "$icon" "$program" > "$file"
   [ -z "$mime" ] || echo "MimeType=$mime" >> "$file"
 done
 ln -s /usr/share/icons "$work/share/icons"
@@ -83,6 +91,8 @@ echo "made-up file" > "$home/Downloads/Trail map.pdf"
 find "$home" -exec touch -d '2026-10-11 07:20' {} +
 # The launcher stops offering the Super key after five empty-box offers.
 echo 5 > "$work/state/cosmic-ext-sextant/super-key-offers"
+
+printf '%s\n' "ping -c 3 example.org" "sudo apt upgrade" "df -h" > "$work/state/cosmic-ext-sextant/commands.txt"
 
 # The ECB's own rates of one day, in its feed's format, new enough that nothing is fetched.
 cat > "$work/cache/cosmic-ext-sextant/eurofxref-daily.xml" <<'XML'
@@ -135,15 +145,17 @@ done
 [ -n "$wl" ] || { echo "screenshots: cosmic-comp did not start" >&2; tail "$work/comp.log" >&2; exit 2; }
 sleep 2
 in_desktop=("${own[@]}" WAYLAND_DISPLAY="$wl" XDG_CURRENT_DESKTOP=COSMIC XDG_DATA_DIRS="$work/share"
-  SEXTANT_SOCKET="$sock" SEXTANT_NO_START=1 SEXTANT_NO_IMPORT=1 SEXTANT_NO_ACCOUNTS=1 SEXTANT_NO_NOTIFY=1)
+  SEXTANT_SOCKET="$sock" SEXTANT_CHECK_ROOT=$$ SEXTANT_NO_START=1 SEXTANT_NO_IMPORT=1 SEXTANT_NO_ACCOUNTS=1 SEXTANT_NO_NOTIFY=1)
 output=$("${in_desktop[@]}" cosmic-randr list --kdl | sed -n 's/^output "\([^"]*\)".*/\1/p' | head -1)
 "${in_desktop[@]}" cosmic-randr mode --scale "$scale" "$output" "$((width * scale))" "$((height * scale))"
 
 start() { "${in_desktop[@]}" "$@" >> "$work/clients.log" 2>&1 < /dev/null & pids+=($!); }
 start env XDG_DATA_DIRS=/usr/share swaybg -i "$work/art/lake.jpg" -m fill
 # Open windows, minimized so that they do not show around the panel.
-start python3 -I "$here/shot-window.py" "$(app_id Notes)" "Lake weekend: what to pack"
-start python3 -I "$here/shot-window.py" "$(app_id "Web Browser")" "Cabins by the water"
+start notes "$(app_id Notes)" "Lake weekend: what to pack" 18
+start web-browser "$(app_id "Web Browser")" "Cabins by the water" 394
+start music "$(app_id Music)" "Evening playlist" 71
+start photos "$(app_id Photos)" "Summer album" 152
 sleep 2
 
 start "$bin" serve
@@ -193,6 +205,10 @@ shot ask-small "text:/ask why do cats knead" Return
 shot typo "text:calender"
 shot dark "text:dark"
 shot card "text:dawn"
+if [ -n "$guarded" ]; then
+  shot quit "text:quit " Down
+  shot command "text:> " Down
+fi
 "${in_desktop[@]}" "$bin" settings >> "$work/clients.log" 2>&1 < /dev/null &
 pids+=($!)
 sleep 3
@@ -217,6 +233,10 @@ cut find-small lake "150,104 545x580"
 cut clipboard-small clipboard "150,104 545x362"
 cut ask-small ask-small "150,104 545x272"
 cut settings dark "150,104 545x268"
+if [ -n "$guarded" ]; then
+  cut quit quit "150,104 545x368"
+  cut command command "150,104 545x314"
+fi
 cut typo typo "150,104 545x342"
 cut ask ask "150,104 980x246"
 
