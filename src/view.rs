@@ -1,6 +1,6 @@
 //! Drawing the launcher window: the floating panel, the mode chips, section
 //! headers, rows and the preview pane beside them. Sizes come from [`crate::layout`], so
-//! the surface can be sized to the content before it is drawn.
+//! the panel's height is known before it is drawn.
 
 use std::cell::Cell;
 use std::collections::HashMap;

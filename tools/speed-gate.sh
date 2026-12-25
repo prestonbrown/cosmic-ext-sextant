@@ -7,7 +7,8 @@
 #
 #   tools/speed-gate.sh [BINARY]
 #
-# The log is deleted on a pass unless SEXTANT_GATE_KEEP=1.
+# The log is deleted on a pass unless SEXTANT_GATE_KEEP=1. SEXTANT_GATE_SCALE=2 measures on
+# a screen of that scale.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -15,6 +16,7 @@ bin=${1:-$here/../target/release/cosmic-ext-sextant}
 [ -x "$bin" ] || { echo "speed-gate: no binary at $bin (cargo build --release)" >&2; exit 2; }
 command -v vdesk > /dev/null || { echo "speed-gate: vdesk not installed" >&2; exit 2; }
 
+scale=${SEXTANT_GATE_SCALE:-1}
 export VDESK_NAME=sextant-gate-$$
 work=$(mktemp -d "${TMPDIR:-/tmp}/sextant-gate.XXXXXX")
 sock=$work/sock
@@ -25,7 +27,8 @@ trap cleanup EXIT
 
 ts() { date '+%H:%M:%S'; }
 echo "$(ts) speed-gate: vdesk $VDESK_NAME, log $log"
-vdesk start 1920x1080 > /dev/null
+vdesk start "$((1920 * scale))x$((1080 * scale))" > /dev/null
+[ "$scale" = 1 ] || vdesk sh swaymsg output HEADLESS-1 scale "$scale" > /dev/null
 vdesk sh env ${SEXTANT_GATE_HOME:+HOME="$SEXTANT_GATE_HOME"} SEXTANT_SOCKET="$sock" XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" XDG_DATA_HOME="$work/data" SEXTANT_NO_IMPORT=1 SEXTANT_NO_ACCOUNTS=1 SEXTANT_NO_NOTIFY=1 SEXTANT_TRACE=1 WAYLAND_DEBUG=1 bash -c "'$bin' serve > '$log' 2>&1 &"
 for _ in $(seq 100); do [ -S "$sock" ] && break; sleep 0.05; done
 [ -S "$sock" ] || { echo "speed-gate: service did not start; see $log" >&2; exit 2; }

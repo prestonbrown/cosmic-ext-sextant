@@ -1,8 +1,8 @@
 //! What the launcher window shows, as pure functions: which section each row
 //! belongs to, the order the sections appear in, what Enter will do, how the
 //! panel splits between the list and the preview pane, and how tall it is.
-//! The view draws exactly these sizes, so the surface can be resized to the
-//! content before the content is drawn.
+//! The view draws exactly these sizes, so the compositor can be told the panel's
+//! height before the panel is drawn.
 
 use sextant_answers::connector;
 
@@ -551,9 +551,9 @@ fn spans(start: u32, end: u32, step: u32) -> impl Iterator<Item = (u32, u32)> {
         .map(move |at| (at, step.min(end - at)))
 }
 
-/// The layer surface's height: the panel and its shadow border.
-pub fn surface_height(panel: u32) -> u32 {
-    panel + 2 * SHADOW_PAD
+/// The layer surface's height, whatever is listed: the tallest panel and its shadow border.
+pub fn surface_height() -> u32 {
+    panel_height(LIST_MAX) + 2 * SHADOW_PAD
 }
 
 /// The first line to draw so that lines `first..=last` are fully inside
@@ -756,7 +756,8 @@ mod tests {
         // Many rows stop at the cap.
         assert_eq!(list_height(&[ROW_HEIGHT; 30]), 416);
         assert_eq!(panel_height(416), chrome + 416);
-        assert_eq!(surface_height(259), 339);
+        // The surface holds that tallest panel and a shadow of 40 above and below.
+        assert_eq!(surface_height(), 611);
     }
 
     /// How many pieces of the hairline ring and the fill between the corner

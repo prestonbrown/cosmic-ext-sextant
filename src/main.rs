@@ -24,13 +24,13 @@ mod layout;
 mod notify;
 mod open_with;
 mod pane;
+mod panel_area;
 mod previewer;
 mod providers;
 mod removal;
 mod settings;
 mod store;
 mod superkey;
-mod surface_size;
 #[cfg(test)]
 mod test_util;
 mod text_input_enter;

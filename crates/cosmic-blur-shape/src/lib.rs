@@ -70,15 +70,21 @@ pub fn shape<M: Send + 'static>(id: window::Id, radius: u32, padding: Padding) -
     };
     corner_radius(id, Some(corners))
         .discard()
-        .chain(layer_surface::set_padding(
-            id,
-            IcedMargin {
-                top: padding.top,
-                right: padding.right,
-                bottom: padding.bottom,
-                left: padding.left,
-            },
-        ))
+        .chain(set_padding(id, padding))
+}
+
+/// Sends a new padding for a layer surface that already went through [`shape`], for a panel
+/// that changes size inside its surface. It takes effect with the surface's next frame.
+pub fn set_padding<M: Send + 'static>(id: window::Id, padding: Padding) -> Task<M> {
+    layer_surface::set_padding(
+        id,
+        IcedMargin {
+            top: padding.top,
+            right: padding.right,
+            bottom: padding.bottom,
+            left: padding.left,
+        },
+    )
 }
 
 #[cfg(test)]

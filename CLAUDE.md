@@ -62,6 +62,11 @@ libcosmic here uses the tiny-skia software renderer, so each redraw costs pixels
   whole area for every damaged rectangle it touches. Never draw a panel-sized fill: the
   panel background is built from corner blocks, 1 px edges and 48 px bands
   (`layout::panel_pieces`) so each damaged region pays only for the bands under it.
+- The surface has one height, the tallest panel's, and the panel is drawn at its top: libcosmic
+  shows a resized layer surface squeezed or stretched for a few frames. `src/panel_area.rs`
+  tells the compositor the panel's height for clicks and blur. `tools/resize-check.sh` records
+  the panel in a nested cosmic-comp and fails on such a frame.
+- A new list is painted as one rectangle (`paint_whole`): many overlapping damaged ones cost more.
 - A wider or taller surface costs more per redraw: measure with the gate before and after.
 - Icons are decoded once and cached; the result list builds only visible rows.
 

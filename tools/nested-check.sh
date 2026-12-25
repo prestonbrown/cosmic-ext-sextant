@@ -104,6 +104,9 @@ hold_input_method() {
 hold_input_method
 
 # 1. The content grows while the compositor has not answered for the new surface yet.
+# Without the offer to take the Super key, the first show has no row until the files arrive.
+mkdir -p "$work/state/cosmic-ext-sextant"
+echo 5 > "$work/state/cosmic-ext-sextant/super-key-offers"
 serve a
 service=${pids[-1]}
 # Written once the service is up, so the first show has nothing saved of them.
@@ -127,12 +130,12 @@ else
     echo "nested-check: $fails failed"
     exit 1
 fi
-# The late height must have been applied: with the files listed the panel is taller than before them.
-heights=$(sed -n 's/.*-> zwlr_layer_surface_v1[#@][0-9]*\.set_size(980, \([0-9]*\)).*/\1/p' "$work/a.log" | sort -u | wc -l)
+# The compositor must have been told of the taller panel: less empty space under it than before.
+heights=$(sed -n 's/.*-> cosmic_corner_radius_layer_v1[#@][0-9]*\.set_padding(40, 40, \([0-9]*\), 40).*/\1/p' "$work/a.log" | sort -u | wc -l)
 if [ "$heights" -ge 2 ]; then
-    ok "the rows' height was applied after the configure"
+    ok "the late rows' height was told after the configure"
 else
-    bad "the surface was never resized for the late rows"
+    bad "the compositor was never told of the late rows' height"
 fi
 
 # 2. Another surface takes the keyboard and gives it back: the search box turns text input on again.

@@ -21,12 +21,12 @@ use crate::history::History;
 use crate::ipc::{self, Command, log, now_us};
 use crate::layout::{self, Entry};
 use crate::open_with::{OpenWith, Search};
+use crate::panel_area::PanelArea;
 use crate::providers::commands::{self, Commands};
 use crate::providers::files::Files;
 use crate::providers::programs::{self, Programs};
 use crate::providers::{Item, Kind, Outcome, Provider, ProviderId, apps::Apps};
 use crate::removal::Held;
-use crate::surface_size::SurfaceSize;
 use crate::thumb_image::Thumb;
 use crate::view;
 
@@ -209,8 +209,8 @@ pub struct Sextant {
     pending_show: Option<u128>,
     /// The first list line drawn; the list scrolls to keep the selection in view.
     list_top: usize,
-    /// The height asked for the shown surface, so it is resized only when the content changes.
-    surface_size: SurfaceSize,
+    /// The panel's height as the compositor was last told.
+    panel_area: PanelArea,
     /// Whether the compositor's text input "enter" is listened for yet.
     listening: bool,
     /// Set while the search field's text input is being turned on again (`view::search_field`).
@@ -231,6 +231,8 @@ pub struct Sextant {
     asking_pictures: std::collections::HashSet<String>,
     /// The files asked for and not answered yet, in order.
     asked_thumbs: Vec<String>,
+    /// Flips to have the next frame painted as a whole; see [`Sextant::paint_whole`].
+    paint_flip: bool,
     /// The row selected by a click, until something else selects. The list does
     /// not scroll for it, so a second click lands on the same row.
     clicked: Option<usize>,
@@ -311,13 +313,13 @@ impl Sextant {
         self.list_top = 0;
         self.clicked = None;
         self.pane.reset();
-        let height = self.wanted_surface_height();
-        self.surface_size.created(height);
+        let height = self.panel_height();
+        self.panel_area.created(height);
         let surface = layer_surface::get_layer_surface(SctkLayerSurfaceSettings {
             id,
             layer: Layer::Overlay,
             keyboard_interactivity: KeyboardInteractivity::Exclusive,
-            input_zone: None,
+            input_zone: Some(vec![input_area(height)]),
             anchor: Anchor::TOP,
             output: IcedOutput::Active,
             namespace: APP_ID.to_string(),
@@ -325,7 +327,7 @@ impl Sextant {
                 top: PANEL_TOP - layout::SHADOW_PAD as i32,
                 ..IcedMargin::default()
             },
-            size: Some((Some(surface_width()), Some(height))),
+            size: Some((Some(surface_width()), Some(layout::surface_height()))),
             exclusive_zone: 0,
             size_limits: Limits::NONE,
         });
@@ -335,7 +337,7 @@ impl Sextant {
             Task::none()
         };
         Task::batch([
-            surface.chain(panel_shape(id)),
+            surface.chain(panel_shape(id, height)),
             reload_apps,
             self.reload_preview_key(),
             probe,
@@ -367,6 +369,7 @@ impl Sextant {
 
     /// Runs the current query: instant rows now, file rows when the worker answers.
     fn refresh(&mut self) -> Task<Message> {
+        self.paint_whole();
         if let Some(choosing) = &self.open_with {
             self.results = self.engine.open_with_rows(&self.query, &choosing.openers);
             self.selected = 0;
@@ -410,9 +413,18 @@ impl Sextant {
         Task::batch(answer.into_iter().chain(files).chain(running))
     }
 
+    /// Has the next frame painted as a whole. The renderer paints each changed rectangle on its
+    /// own, and overlapping ones several times, which for a new list takes longer than one
+    /// pass over everything. It makes that pass when the background color changes, so
+    /// [`Application::style`] has two that look the same.
+    fn paint_whole(&mut self) {
+        self.paint_flip = !self.paint_flip;
+    }
+
     /// Merges rows that arrived late from `from`; while choosing an app they
     /// belong to the search behind the list.
     fn merge_late_rows(&mut self, from: ProviderId, items: Vec<Item>) {
+        self.paint_whole();
         let (results, selected, moved) = match &mut self.open_with {
             Some(choosing) => {
                 let back = &mut choosing.back;
@@ -777,7 +789,7 @@ impl Application for Sextant {
             file_search: 0,
             pending_show: None,
             list_top: 0,
-            surface_size: SurfaceSize::default(),
+            panel_area: PanelArea::default(),
             listening: false,
             reenter_text_input: Default::default(),
             pane: crate::pane::PaneSlot::default(),
@@ -789,6 +801,7 @@ impl Application for Sextant {
             asking_pictures: std::collections::HashSet::new(),
             clip_thumb_keys: crate::thumb_image::RecentKeys::default(),
             asked_thumbs: Vec::new(),
+            paint_flip: false,
             clicked: None,
             wheel: 0.0,
             applied_at: None,
@@ -806,7 +819,7 @@ impl Application for Sextant {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
-        let fit = self.fit_surface();
+        let fit = self.fit_panel();
         self.ask_thumbnails();
         let pictures = self.ask_pictures();
         Task::batch([task, fit, pictures])
@@ -818,6 +831,17 @@ impl Application for Sextant {
 
     fn view(&self) -> Element<'_, Message> {
         widget::text("").into()
+    }
+
+    /// The toolkit's own style with one of two transparent backgrounds.
+    fn style(&self) -> Option<cosmic::iced::theme::Style> {
+        let text: cosmic::iced::Color = cosmic::theme::active().cosmic().on_bg_color().into();
+        let red = if self.paint_flip { 1.0 } else { 0.0 };
+        Some(cosmic::iced::theme::Style {
+            background_color: cosmic::iced::Color::from_rgba(red, 0.0, 0.0, 0.0),
+            icon_color: text,
+            text_color: text,
+        })
     }
 
     fn view_window(&self, id: window::Id) -> Element<'_, Message> {
@@ -1286,7 +1310,7 @@ impl Sextant {
                 if Some(id) != self.surface {
                     return Task::none();
                 }
-                self.surface_size.configured();
+                self.panel_area.configured();
                 // The display is reached through a surface, so through the first one.
                 if std::mem::replace(&mut self.listening, true) {
                     return Task::none();
@@ -1536,9 +1560,9 @@ impl Sextant {
         Task::batch(tasks)
     }
 
-    /// The surface's height for what is listed now.
-    fn wanted_surface_height(&self) -> u32 {
-        layout::surface_height(layout::panel_height(self.list_area()))
+    /// The panel's height for what is listed now.
+    fn panel_height(&self) -> u32 {
+        layout::panel_height(self.list_area())
     }
 
     /// The height of what is under the chips' line. Choosing an app keeps that of the search
@@ -1562,9 +1586,9 @@ impl Sextant {
         (entries, heights)
     }
 
-    /// After a change: scroll the list to the selection and resize the
-    /// surface if the content's height changed. See [`SurfaceSize`] for when it may be asked.
-    fn fit_surface(&mut self) -> Task<Message> {
+    /// After a change: scroll the list to the selection and tell the compositor
+    /// the panel's height if it changed. See [`PanelArea`] for when that is possible.
+    fn fit_panel(&mut self) -> Task<Message> {
         let Some(id) = self.surface else {
             return Task::none();
         };
@@ -1583,10 +1607,14 @@ impl Sextant {
         } else {
             self.list_top = 0;
         }
-        let Some(wanted) = self.surface_size.resize(self.wanted_surface_height()) else {
+        let Some(height) = self.panel_area.change(self.panel_height()) else {
             return Task::none();
         };
-        layer_surface::set_size(id, Some(surface_width()), Some(wanted))
+        // Both take effect with the surface's next frame, the one with the new height.
+        Task::batch([
+            set_input_area(id, height),
+            cosmic_blur_shape::set_padding(id, blur_padding(height)),
+        ])
     }
 
     fn window_view(&self, id: window::Id) -> Element<'_, Message> {
@@ -1677,16 +1705,43 @@ fn surface_width() -> u32 {
     layout::PANEL_WIDTH + 2 * layout::SHADOW_PAD
 }
 
-/// Tells COSMIC where the rounded panel sits inside the surface: the shadow
-/// border as padding, the panel's corners as radii. With a frosted theme the
+/// The part of the surface that takes clicks: a panel `height` tall and its shadow. The rest
+/// of the surface lets them through to what is under it.
+fn input_area(height: u32) -> cosmic::iced::Rectangle {
+    cosmic::iced::Rectangle {
+        x: 0.0,
+        y: 0.0,
+        width: surface_width() as f32,
+        height: (height + 2 * layout::SHADOW_PAD) as f32,
+    }
+}
+
+fn set_input_area(id: window::Id, height: u32) -> Task<Message> {
+    use cosmic::iced::platform_specific::runtime::wayland::{Action, layer_surface};
+    cosmic::iced::runtime::task::effect(cosmic::iced::runtime::Action::PlatformSpecific(
+        cosmic::iced::platform_specific::runtime::Action::Wayland(Action::LayerSurface(
+            layer_surface::Action::InputZone {
+                id,
+                zone: Some(vec![input_area(height)]),
+            },
+        )),
+    ))
+}
+
+/// Tells COSMIC where the rounded panel, `height` tall, sits inside the surface: what is around
+/// it as padding, the panel's corners as radii. With a frosted theme the
 /// compositor blurs the background behind the surface, and these keep that
 /// blur inside the rounded panel instead of the whole surface rectangle.
-fn panel_shape(id: window::Id) -> Task<Message> {
-    cosmic_blur_shape::shape(
-        id,
-        layout::PANEL_RADIUS as u32,
-        cosmic_blur_shape::Padding::uniform(layout::SHADOW_PAD as i32),
-    )
+fn panel_shape(id: window::Id, height: u32) -> Task<Message> {
+    cosmic_blur_shape::shape(id, layout::PANEL_RADIUS as u32, blur_padding(height))
+}
+
+fn blur_padding(height: u32) -> cosmic_blur_shape::Padding {
+    let shadow = layout::SHADOW_PAD as i32;
+    cosmic_blur_shape::Padding {
+        bottom: layout::surface_height() as i32 - shadow - height as i32,
+        ..cosmic_blur_shape::Padding::uniform(shadow)
+    }
 }
 
 /// Keys and wheel movements, wherever the pointer is. A widget that scrolls by
