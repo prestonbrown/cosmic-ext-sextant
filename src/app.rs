@@ -596,7 +596,6 @@ impl Sextant {
         })
     }
 
-    /// Dismisses the AI answer and stops its tool.
     /// Shows the line with Undo, for a while.
     fn say(&mut self, notice: Notice) -> Task<Message> {
         self.notice = Some(notice);
@@ -650,6 +649,7 @@ impl Sextant {
         self.refresh()
     }
 
+    /// Dismisses the AI answer and stops its tool.
     fn stop_ai(&mut self) {
         if let Some(h) = self.ai_task.take() {
             h.abort();
