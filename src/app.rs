@@ -1515,14 +1515,17 @@ impl Sextant {
         layout::surface_height(layout::panel_height(self.list_area()))
     }
 
-    /// The height of what is under the chips' line.
+    /// The height of what is under the chips' line. Choosing an app keeps that of the search
+    /// it replaced, so the panel stays as it was however few apps match.
     fn list_area(&self) -> u32 {
         if self.ai.is_some() {
             return layout::AI_LIST_HEIGHT;
         }
-        let heights = layout::entries(&self.results)
-            .into_iter()
-            .map(layout::entry_height);
+        let rows = match &self.open_with {
+            Some(choosing) => &choosing.back.results,
+            None => &self.results,
+        };
+        let heights = layout::entries(rows).into_iter().map(layout::entry_height);
         layout::list_height(&heights.collect::<Vec<_>>())
     }
 

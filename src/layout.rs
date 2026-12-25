@@ -385,26 +385,22 @@ pub fn pane_actions(
     };
     let mut out = vec![act(primary, "↵", RowKey::Activate)];
     if crate::providers::paths::is_file_row(item) {
-        out.push(act("Open folder", "Ctrl + Enter", RowKey::Reveal));
-        out.push(act("Open with…", "Ctrl + Shift + O", RowKey::OpenWith));
+        out.push(act("Open folder", "Ctrl+Enter", RowKey::Reveal));
+        out.push(act("Open with…", "Ctrl+Shift+O", RowKey::OpenWith));
         if let Some(key) = preview_key {
             out.push(act("Preview", key, RowKey::Preview));
         }
     }
     match item.kind {
-        Kind::Contact if primary != "Copy" => out.push(act("Copy", "Ctrl + Enter", RowKey::Reveal)),
+        Kind::Contact if primary != "Copy" => out.push(act("Copy", "Ctrl+Enter", RowKey::Reveal)),
         Kind::Clip => {
-            out.push(act("Pin or unpin", "Ctrl + Shift + P", RowKey::Pin));
-            out.push(act("Delete", "Ctrl + D", RowKey::Delete));
+            out.push(act("Pin or unpin", "Ctrl+Shift+P", RowKey::Pin));
+            out.push(act("Delete", "Ctrl+D", RowKey::Delete));
         }
         Kind::Command => {
-            out.push(act(
-                "Run without a terminal",
-                "Shift + Enter",
-                RowKey::Quiet,
-            ));
+            out.push(act("Run without a terminal", "Shift+Enter", RowKey::Quiet));
             if crate::providers::commands::is_past(item) {
-                out.push(act("Remove", "Ctrl + D", RowKey::Delete));
+                out.push(act("Remove", "Ctrl+D", RowKey::Delete));
             }
         }
         _ => {}
@@ -741,9 +737,9 @@ mod tests {
 
     #[test]
     fn rows_enter_does_nothing_on_have_no_hint_but_the_sign_in_row_does() {
-        let mut super_hint = item(Kind::Action, "Super");
-        super_hint.key = "hint:super".to_string();
-        assert_eq!(enter_hint(&super_hint), None);
+        let mut hint = item(Kind::Action, "Super");
+        hint.key = "hint:example".to_string();
+        assert_eq!(enter_hint(&hint), None);
         let mut sign_in = item(Kind::Action, "Sign in");
         sign_in.key = crate::accounts::SIGN_IN_KEY.to_string();
         assert_eq!(enter_hint(&sign_in), Some("Run"));
@@ -900,7 +896,7 @@ mod tests {
 
     /// Each action as `label: keys`.
     fn actions(item: &Item, enter: Option<&'static str>) -> Vec<String> {
-        pane_actions(item, enter, Some("Alt + Space"))
+        pane_actions(item, enter, Some("Alt+Space"))
             .into_iter()
             .map(|a| format!("{}: {}", a.label, a.keys))
             .collect()
@@ -913,9 +909,9 @@ mod tests {
             actions(&item(Kind::File, "/home/p/a.pdf"), None),
             [
                 "Open: ↵",
-                "Open folder: Ctrl + Enter",
-                "Open with…: Ctrl + Shift + O",
-                "Preview: Alt + Space"
+                "Open folder: Ctrl+Enter",
+                "Open with…: Ctrl+Shift+O",
+                "Preview: Alt+Space"
             ]
         );
         // Without the previewer installed there is nothing to offer.
@@ -927,11 +923,7 @@ mod tests {
         assert_eq!(keys, ["Open", "Open folder", "Open with…"]);
         assert_eq!(
             actions(&item(Kind::Clip, "clip:1"), None),
-            [
-                "Copy: ↵",
-                "Pin or unpin: Ctrl + Shift + P",
-                "Delete: Ctrl + D"
-            ]
+            ["Copy: ↵", "Pin or unpin: Ctrl+Shift+P", "Delete: Ctrl+D"]
         );
         assert_eq!(actions(&item(Kind::Answer, "8 km"), None), ["Copy: ↵"]);
         assert_eq!(actions(&item(Kind::Window, "w"), None), ["Switch: ↵"]);
@@ -975,7 +967,7 @@ mod tests {
         let c = item(Kind::Contact, "Ada");
         assert_eq!(
             actions(&c, Some("Write email")),
-            ["Write email: ↵", "Copy: Ctrl + Enter"]
+            ["Write email: ↵", "Copy: Ctrl+Enter"]
         );
         // Without an address Enter already copies: no second line saying the same.
         assert_eq!(actions(&c, None), ["Copy: ↵"]);
@@ -984,8 +976,8 @@ mod tests {
     #[test]
     fn a_hint_row_lists_no_keys() {
         let mut hint = item(Kind::Clip, "Super");
-        hint.key = "hint:super".to_string();
-        assert!(pane_actions(&hint, None, Some("Alt + Space")).is_empty());
+        hint.key = "hint:example".to_string();
+        assert!(pane_actions(&hint, None, Some("Alt+Space")).is_empty());
     }
 
     #[test]
