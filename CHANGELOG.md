@@ -16,6 +16,7 @@
 - Choosing an app to open a file no longer shrinks the panel.
 - The preview pane shows pictures, videos and other files with a thumbnail large and sharp, like copied pictures.
 - Fixed: PDFs show their first page as the picture, where only the icon was shown.
+- Fixed: bits of the last file name no longer stay in the preview pane.
 - Fixed: the panel no longer looks squeezed or stretched for a moment when its height changes.
 - Fixed: Sextant no longer stops when recent files arrive just as the launcher opens.
 - Fixed: Characters and voice typing can write in the search box after another popup was open.

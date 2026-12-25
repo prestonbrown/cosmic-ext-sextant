@@ -876,6 +876,16 @@ fn pane_text<'a>(text: impl Into<String>, color: Color) -> widget::Text<'a, Them
     )
 }
 
+/// A pane's heading. The space at its end is for the last letter: an "f" reaches past the width
+/// the toolkit measures, and what is outside that is left on screen when the heading changes.
+fn heading<'a>(text: &str, size: impl Into<cosmic::iced::Pixels>) -> widget::Text<'a, Theme> {
+    one_line(
+        widget::text(format!("{text} "))
+            .size(size)
+            .font(cosmic::font::semibold()),
+    )
+}
+
 /// An app, file, window or any other row: icon, title, a line about it,
 /// then any body text, the keys and facts. A clipboard entry leaves out the
 /// icon, which says nothing its text doesn't, to make room for the text.
@@ -920,11 +930,7 @@ fn item_pane<'a>(
             )
             .push(widget::Space::new().height(layout::PANE_ICON_GAP));
     }
-    column = column.push(one_line(
-        widget::text(title)
-            .size(layout::PANE_TITLE_SIZE)
-            .font(cosmic::font::semibold()),
-    ));
+    column = column.push(heading(title, layout::PANE_TITLE_SIZE));
     if let Some(d) = description {
         column = column.push(pane_text(d, pal.muted));
     }
@@ -971,10 +977,9 @@ fn answer_pane<'a>(
     widget::Column::new()
         .spacing(layout::ANSWER_LINE_GAP)
         .push(pane_text(layout::question_lead(query), pal.muted))
-        .push(one_line(
-            widget::text(item.title.as_str())
-                .size(layout::answer_size(item.title.chars().count()))
-                .font(cosmic::font::semibold()),
+        .push(heading(
+            &item.title,
+            layout::answer_size(item.title.chars().count()),
         ))
         .push(pane_text(answer_note(item, query), pal.muted))
         .push(pane_rest(pal, item, preview, None))

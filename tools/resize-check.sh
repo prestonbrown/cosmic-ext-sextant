@@ -2,20 +2,21 @@
 # Records the panel while its height changes, in the real cosmic-comp nested inside a headless
 # vdesk desktop at scale 2, and fails when a frame shows it squeezed or stretched. The panel's
 # top edge is at one place on the screen however tall the panel is; in a frame scaled to another
-# height it is not. Everything started here has runtime, config, data, state and home folders of
+# height it is not. It also fails when bits of a name stay in the preview pane after another row
+# is selected. Everything started here has runtime, config, data, state and home folders of
 # its own, and is stopped by its process id. Never touches the live desktop or the real home.
 #
 #   cargo build --release && tools/resize-check.sh
 #
 # BIN=path tries another binary. KEEP=DIR keeps the frames, their report and the Wayland trace.
-# Needs vdesk, cosmic-comp, cosmic-randr, swaybg and grim.
+# Needs vdesk, cosmic-comp, cosmic-randr, swaybg, grim and ImageMagick.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 bin=$(realpath "${BIN:-$here/../target/release/cosmic-ext-sextant}")
 comp=${COMP:-/usr/bin/cosmic-comp}
 stop() { echo "resize-check: $*" >&2; exit 2; }
 for f in "$bin" "$comp"; do [ -x "$f" ] || stop "no $f"; done
-for tool in vdesk cosmic-randr swaybg grim python3; do
+for tool in vdesk cosmic-randr swaybg grim magick python3; do
     command -v "$tool" > /dev/null || stop "$tool is not installed"
 done
 
@@ -33,7 +34,7 @@ cleanup() {
         mkdir -p "$KEEP"
         # The service writes to the log beside its socket, and the Wayland trace with it.
         cp "$work/run/sextant.log" "$KEEP/trace.log" 2> /dev/null
-        cp -r "$work/frames" "$work"/*.log "$work"/*.txt "$KEEP" 2> /dev/null
+        cp -r "$work/frames" "$work"/*.log "$work"/*.txt "$work"/*.ppm "$KEEP" 2> /dev/null
     fi
     rm -rf "${work:?}"
 }
@@ -69,6 +70,13 @@ pids+=($!)
 
 # Files whose rows arrive from a worker after the first rows of a query are drawn.
 for n in $(seq 10 40); do echo "made-up file" > "$work/home/Documents/lake $n.txt"; done
+# The last letter of the second name (.pdf) reaches past the width the toolkit measures for it.
+echo "made-up file" > "$work/home/Documents/zq.txt"
+magick -size 595x842 'xc:#406080' "$work/home/Documents/Field Report 2026.pdf" || stop "no picture was made"
+echo "<xbel><bookmark href=\"file://$work/home/Documents/Field%20Report%202026.pdf\" modified=\"2026-12-10T09:00:00Z\"/></xbel>" \
+    > "$work/data/recently-used.xbel"
+mkdir -p "$work/state/cosmic-ext-sextant"
+echo 5 > "$work/state/cosmic-ext-sextant/super-key-offers"
 "${inner[@]}" WAYLAND_DEBUG=client "$bin" serve > /dev/null 2>&1 < /dev/null &
 pids+=($!)
 for _ in $(seq 200); do [ -S "$sock" ] && break; sleep 0.05; done
@@ -129,4 +137,26 @@ if seen < 100 or len(heights) < 2:
     sys.exit(2)
 sys.exit(1 if bad else 0)
 PY
-exit "${PIPESTATUS[0]}"
+result=${PIPESTATUS[0]}
+
+# The box opens on the recent file, whose name ends at the right edge of a part of the pane that
+# is empty for every row that "zq" lists. colors: how many are in that part.
+colors() {
+    WAYLAND_DISPLAY="$outer" grim -t ppm -g "$((895 * scale)),$((300 * scale)) $((80 * scale))x$((350 * scale))" "$work/$1.ppm" ||
+        stop "no picture"
+    python3 -I -c 'import sys; d = open(sys.argv[1], "rb").read().split(b"\n", 3)[3]
+print(len({d[i:i + 3] for i in range(0, len(d), 3)}))' "$work/$1.ppm"
+}
+stained=0
+for n in $(seq 12); do
+    "${inner[@]}" "$bin" show || stop "show failed"
+    sleep 0.6
+    [ "$(colors name)" -gt 1 ] || stop "the recent file's name was not in the pane"
+    python3 -I "$here/shot-keys.py" "$outer" text:zq wait:700 || stop "typing failed"
+    [ "$(colors "left-$n")" = 1 ] || stained=$((stained + 1))
+    "${inner[@]}" "$bin" hide || stop "hide failed"
+    sleep 0.3
+done
+echo "$stained of 12 times bits of the last name stayed in the pane"
+[ "$stained" = 0 ] || result=1
+exit "$result"
