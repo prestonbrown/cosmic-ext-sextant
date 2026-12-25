@@ -112,7 +112,7 @@ mod tests {
 
     #[test]
     fn a_temperature_gives_the_third_scale() {
-        let mut c = Calculator::new();
+        let c = Calculator::new();
         let query = "100 fahrenheit to celsius";
         let Eval::Answer(answer) = c.evaluate_within(query, BUDGET) else {
             panic!("{query:?} gave no answer");
