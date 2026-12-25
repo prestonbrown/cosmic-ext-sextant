@@ -289,6 +289,9 @@ Plus, beyond Spotlight:
   One that does not take up the command within 10 s is reported.
 - Earlier commands are kept in `$XDG_STATE_HOME/cosmic-ext-sextant/commands.txt`, this user only.
   Ctrl + D removes one and Clear history removes all. Two spaces after `>` keep a command out.
+- Deleting is immediate on screen and can be undone. The launcher only hides what was removed
+  until its Undo line goes or the launcher closes; a history cleared from Settings is held by
+  the service for 10 s. A service that stops first leaves the entries where they were.
 
 ### Files
 
@@ -445,7 +448,8 @@ keys, a web engine choice, API keys.
 
 - **.deb** first, built with the same `cargo-deb` setup as cosmic-previewer.
 - **Super key**: on first run Sextant offers to take over Super by setting the `Launcher`
-  system action, and says how to undo it. It never changes it silently. Settings has the
+  system action: a notification, and an action row on the first openings, undone with Ctrl+Z.
+  It never changes it silently. Settings has the
   same switch. Turning it off restores the value it replaced.
 - **COSMIC Store (cosmic-flatpak)**: a launcher needs to start host apps and list host
   desktop entries. Inside Flatpak that means `flatpak-spawn --host` through
