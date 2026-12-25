@@ -42,6 +42,9 @@ impl Mode {
 
 /// The providers a query searches, and the query without its `kind:` filter.
 pub fn scope(query: &str, mode: Mode) -> (Option<&'static [ProviderId]>, &str) {
+    if crate::providers::commands::parse(query).is_some() {
+        return (Some(&[ProviderId::Commands]), query);
+    }
     match parse_kind(query) {
         Some((kinds, rest)) => (Some(kinds), rest),
         None => (mode.providers(), query),
@@ -113,6 +116,18 @@ impl Engine {
         self.providers.push(provider);
     }
 
+    /// One provider's rows for a query, when it searches that provider.
+    pub fn query_one(&mut self, id: ProviderId, query: &str) -> Vec<Item> {
+        if self.disabled.contains(&id) || !searches(query, Mode::All, id) {
+            return Vec::new();
+        }
+        self.providers
+            .iter_mut()
+            .filter(|p| p.id() == id)
+            .flat_map(|p| p.query(query))
+            .collect()
+    }
+
     /// Ranked results: a quick answer first when the query is one, then
     /// everything else by match score plus frecency, and the web search last.
     pub fn search(&mut self, query: &str, mode: Mode, now: u64) -> Vec<Item> {
@@ -170,7 +185,8 @@ impl Engine {
             |i: &Item| by_typo(i).then(|| (typo_class(i.score), self.frecency.boost(&i.key, now)));
         // A pasted path or address first, then answers, then apps and other
         // instant rows, people and events, files (which arrive later),
-        // clipboard entries, and the AI and web rows; by score within each.
+        // running programs to stop, clipboard entries, and the AI and web rows; by
+        // score within each.
         // Typo matches of every kind sit together above the AI and web rows,
         // so what Enter opens is a guess only when nothing matches as typed.
         let tier = |i: &Item| {
@@ -179,12 +195,13 @@ impl Engine {
                 Kind::Answer => 0,
                 Kind::Contact | Kind::Event => 2,
                 Kind::File => 3,
-                Kind::Clip => 4,
-                Kind::Ask => 6,
-                Kind::Web => 7,
+                Kind::Quit | Kind::ForceQuit => 4,
+                Kind::Clip => 5,
+                Kind::Ask => 7,
+                Kind::Web => 8,
                 _ => 1,
             };
-            if by_typo(i) { (5, kind) } else { (kind, 0) }
+            if by_typo(i) { (6, kind) } else { (kind, 0) }
         };
         items.sort_by(|a, b| {
             tier(a)
@@ -212,7 +229,14 @@ impl Engine {
         // windows, whose ids are never reused.
         let remembered = !matches!(
             item.kind,
-            Kind::Answer | Kind::Clip | Kind::Web | Kind::Ask | Kind::Window
+            Kind::Answer
+                | Kind::Clip
+                | Kind::Web
+                | Kind::Ask
+                | Kind::Window
+                | Kind::Command
+                | Kind::Quit
+                | Kind::ForceQuit
         );
         if outcome != Outcome::Nothing && remembered {
             self.frecency.record(&item.key, now);
@@ -279,7 +303,14 @@ fn by_typo(item: &Item) -> bool {
     is_typo(item.score)
         && !matches!(
             item.kind,
-            Kind::Path | Kind::Answer | Kind::Clip | Kind::Ask | Kind::Web
+            Kind::Path
+                | Kind::Answer
+                | Kind::Clip
+                | Kind::Ask
+                | Kind::Web
+                | Kind::Command
+                | Kind::Quit
+                | Kind::ForceQuit
         )
 }
 
@@ -785,5 +816,51 @@ mod tests {
         assert_eq!(opened_fact(Kind::Path, 3).unwrap().1, "3 times");
         assert_eq!(opened_fact(Kind::App, 0), None);
         assert_eq!(opened_fact(Kind::Contact, 5), None);
+    }
+
+    #[test]
+    fn a_command_query_searches_commands_alone() {
+        for q in ["> ls", ": ls", "t: ls", "run ls"] {
+            assert_eq!(scope(q, Mode::Apps), (Some(&[ProviderId::Commands][..]), q));
+            assert!(!searches(q, Mode::All, ProviderId::Files), "{q}");
+        }
+        assert_eq!(scope("running", Mode::All), (None, "running"));
+    }
+
+    #[test]
+    fn a_program_to_stop_ranks_below_apps_and_files_and_above_the_clipboard() {
+        let fixed = |id, title, score, kind| -> Box<dyn Provider + Send> {
+            Box::new(Fixed(id, vec![(title, score, kind)]))
+        };
+        let mut e = Engine::new(
+            vec![
+                fixed(ProviderId::Web, "kill x web", 0, Kind::Web),
+                fixed(ProviderId::Clipboard, "kill x clip", 9000, Kind::Clip),
+                fixed(
+                    ProviderId::Programs,
+                    "kill x running",
+                    9000,
+                    Kind::ForceQuit,
+                ),
+                fixed(ProviderId::Files, "kill x file", 100, Kind::File),
+                fixed(ProviderId::Apps, "kill x app", 100, Kind::App),
+            ],
+            Frecency::default(),
+        );
+        assert_eq!(
+            titles(&mut e, "kill x"),
+            [
+                "kill x app",
+                "kill x file",
+                "kill x running",
+                "kill x clip",
+                "kill x web"
+            ]
+        );
+        // A score as low as a typo match's does not move a program row among the guesses.
+        assert_eq!(e.query_one(ProviderId::Programs, "kill x").len(), 1);
+        let row = e.search("kill x", Mode::All, NOW).remove(2);
+        e.activate(&row, NOW);
+        assert_eq!(e.frecency.picks(&row.key), 0);
     }
 }

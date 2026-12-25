@@ -11,6 +11,24 @@ cosmic-ext-sextant \- keyboard launcher for the COSMIC desktop
 Sextant finds apps, windows, files, system actions and settings pages, answers math,
 unit, currency and time zone questions, and keeps a clipboard history.
 One resident service draws the launcher; the other commands talk to it over a Unix socket.
+.SH SEARCH FIELD
+.TP
+.BI "quit " name
+Close a program as its close button would; a program without a window is sent SIGTERM.
+A program still running after 5 seconds is offered to be forced in a notification.
+Clicking the notification shows the program's window, or, when it has none, a
+.B "Force quit"
+row in Sextant.
+.TP
+.BI "kill " name
+Force a program to quit. Unsaved work is lost.
+With no name, or for kill only part of one, move to a row before pressing Enter.
+The same goes for a row that ends without asking or ends other processes.
+.TP
+.BI "> " command
+Run a command in the terminal. Shift+Enter runs it without one. Two spaces after
+.B >
+keep it out of the command history.
 .SH COMMANDS
 .TP
 .B serve
@@ -52,7 +70,7 @@ Settings, kept by cosmic-config.
 Clipboard history.
 .TP
 .I ~/.local/state/cosmic-ext-sextant/
-Search history, how often results were picked, and whether the Super key question was asked.
+Search history, commands run, how often results were picked, and whether the Super key question was asked.
 .TP
 .I ~/.cache/cosmic-ext-sextant/
 The last exchange rates fetched.

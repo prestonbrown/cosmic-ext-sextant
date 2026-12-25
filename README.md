@@ -97,12 +97,26 @@ and a free key such as Super+Space.
   Data Server, so add your account in GNOME Online Accounts (`gnome-online-accounts-gtk`).
   On Google's sign-in page, allow every permission. If an account stops syncing, Sextant
   shows "Contacts and calendar can't sync" when it opens; Enter opens Online Accounts.
+- **Quit**: `quit firefox` closes a program as its close button would, so it can ask about
+  unsaved work. A program with no window is asked to end. If it is still there after 5 seconds, a
+  notification with a **Force quit** button appears. If your desktop shows no button, click the
+  notification: it shows the program's window, or Sextant with a Force quit row when it has none.
+- **Force quit**: `kill firefox` ends it at once; unsaved work is lost. The desktop's own programs
+  are never listed.
+- `quit` or `kill` alone lists the running apps. Move to a row before Enter acts on it. The same
+  goes for `kill` with only part of a name, and for a row that says it ends without asking or ends
+  other processes.
+- **Commands**: `> df -h` runs in your terminal, which stays open until you press Enter there.
+  Shift+Enter runs it without a terminal and only reports a failure. `:`, `t:` and `run ` work
+  like `>`. Earlier commands are listed as you type; with nothing typed, move to one first. Two
+  spaces after `>` keep a command out of the history.
 - **History**: Up on an empty field brings back earlier searches.
 
 ## Settings
 
 Search "sextant settings" (or run `cosmic-ext-sextant settings`) to choose the AI tool and
-model, turn clipboard recording off, set how long copies are kept, clear the history,
+model, turn clipboard recording off, set how long copies are kept, clear the clipboard and
+command history,
 switch result categories off, and take or give back the Super key. Changes apply to the
 running service at once. "About Sextant…" at the end of the page (also the launcher entry's
 "About Sextant" action, or `cosmic-ext-sextant about`) shows the version and project links.
@@ -129,13 +143,14 @@ limits set for each tool and what each can still do.
 | Key | Does |
 |-----|------|
 | Enter | Open the selected row |
+| Shift + Enter | Run a command without a terminal |
 | Ctrl + Enter | Show a file in its folder |
 | Ctrl + O | Open the selected row with its default app, like Enter |
 | Ctrl + Shift + O | Choose an app to open a file with. Lists the apps for its type, the default first; type to find any other app. Escape goes back |
 | Alt + Space | Preview the selected file and close Sextant (needs cosmic-ext-previewer) |
 | Ctrl + 1 … 4 | Apps, Files, Actions, Clipboard only (again for everything) |
 | Ctrl + N / Ctrl + P, ↓ / ↑ | Move |
-| Ctrl + D | Forget the selected clipboard entry |
+| Ctrl + D | Forget the selected clipboard entry or earlier command |
 | Ctrl + Shift + P | Pin or unpin the selected clipboard entry |
 | Escape | Close |
 | Click, double-click | Select a row, open it. The actions in the preview pane can be clicked too |
@@ -172,7 +187,7 @@ Other programs that run only when you ask:
 |---|---|
 | `~/.config/cosmic/io.github.prestonbrown.cosmic-ext-sextant/` | Settings |
 | `~/.local/share/cosmic-ext-sextant/clipboard/` | Clipboard history |
-| `~/.local/state/cosmic-ext-sextant/` | Search history, how often you picked results, whether the Super key question was asked |
+| `~/.local/state/cosmic-ext-sextant/` | Search history, commands run with `>`, how often you picked results, whether the Super key question was asked |
 | `~/.cache/cosmic-ext-sextant/` | The last exchange rates |
 | `~/.cache/thumbnails/` | File preview pictures, in the shared thumbnail cache |
 | `$XDG_RUNTIME_DIR/cosmic-ext-sextant.sock` and `.log` | The service's socket and log |
@@ -191,6 +206,7 @@ account status. It does not record queries unless `SEXTANT_TRACE=1` is set.
 - It searches file and folder names, not file contents.
 - A copied image or file thumbnail over 36 megapixels, or more than 16,384 pixels on a side, shows
   no picture. A very tall full-page screenshot can hit the side limit.
+- `quit` and `kill` act on every copy of a program that was running when you chose the row.
 - It is a launcher, not a window switcher: windows are one kind of result.
 - It is made for COSMIC. Other compositors are not supported.
 

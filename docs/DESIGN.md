@@ -234,7 +234,61 @@ Plus, beyond Spotlight:
 - **Windows**: every open window by title and app, activated across workspaces.
 - **Web search fallback**: "Search the web for …" as the last row, with the default browser
   and a configurable engine. Shortcut keywords (`g`, `ddg`, `gh`…) as quick keys.
-- **Commands**: `>` runs a shell command in the user's terminal.
+- **Commands**: `>` runs a shell command in the user's terminal; see Commands.
+
+### Quit and force quit
+
+- `quit NAME` closes a program the normal way: its windows are asked to close through the
+  compositor, so it can ask about unsaved work. A program with no window gets SIGTERM. Windows
+  belong to a program by desktop ID, `StartupWMClass` or program name. While some window belongs to
+  no program, any program that shows none may own it: its row says it ends without asking.
+- `kill -9 NAME` (or `-KILL`, `-TERM`, any signal) is the same as `kill NAME`.
+- Still there 5 s after `quit`: a notification with a "Force quit" button. With a window left it
+  says the program may be asking to save. A program that was never signaled or asked, because a
+  window turned up that may be its, is said not to have been asked.
+- The popup may draw no button. With a window open, a click on the card raises it. With none, a
+  click opens Sextant with one row, "Force quit <name>", for the processes held at `quit`. The row
+  is not chosen (Down, then Enter) and goes when they end or after the 5 minutes.
+- The card stops being answered after 5 minutes, or when the notification service changes owner.
+- `kill NAME` is SIGKILL. The row says how many processes end and that unsaved work is lost.
+- Both act only on the processes listed when the row was chosen, and what those started that is
+  still the same program.
+- Rows that are never chosen for the user (Enter does nothing until a move): every row with no
+  name typed, a `kill` row whose name was not typed in whole words, and a `quit` row that ends
+  without asking or ends other programs with it (a tmux or screen server). While program rows are
+  listed, the web search is not chosen in their place.
+- One row per program. A process in an app's systemd unit (`app-<id>-<n>.scope`,
+  `app-<id>@<name>.service`, `snap.<name>.<app>-<id>.scope`) belongs to that app when it descends
+  from the unit's first process or carries a name of the app's (not a shell's or interpreter's),
+  and does not run in a terminal. An app started by another app, one with its own desktop entry, is
+  its own row with what is below it. The
+  rest of the unit, such as what a closed terminal tab left behind, is grouped like other processes:
+  with the parent that started it, stopping at shells and apps. A tmux or screen server is always
+  its own row, with how many processes end with it. Scripts without a desktop entry are told apart by their file.
+  Separate runs of one program are counted. Memory is the sum of anonymous resident memory.
+- Never offered: other users' processes; the desktop, found by where it runs (`init.scope`,
+  `session.slice`, the desktop's units, children of `cosmic-session`, `cosmic-comp` and
+  `cosmic-panel`, except apps a compositor shortcut started) and by a list of names, also checked
+  against the unit's app; Sextant; shells. A name is compared cut to 15 letters only when the cut
+  short name is all there is, so `cosmic-settings` is offered and `cosmic-settings-daemon` is not.
+- The process list is read off the UI thread, and only once the words are typed. Each process is
+  held by a pidfd and compared by start time before it is signaled.
+
+### Commands
+
+- `> command` (also `:`, `t:` and `run `) lists the command and earlier ones, nothing else. With
+  nothing typed after the mark, no earlier command is chosen until the user moves to it.
+- Enter runs it in a terminal through `$SHELL -ic`, which stays open afterwards. Shift + Enter runs
+  it without a terminal, in a systemd scope of its own, so it outlives Sextant's service and
+  `kill` can find it; only a failure is reported, with its exit code.
+- The command reaches the shell through the environment (a private file in `$XDG_RUNTIME_DIR` for
+  a terminal), so the process list does not show it. The shell takes it out of the environment
+  before running it. A file left behind is removed at the next start. The systemd scope has a fixed
+  description, so the journal does not get the command line.
+- Terminal: the one set in COSMIC, then `xdg-terminal-exec`, then `$TERMINAL`, then `cosmic-term`.
+  One that does not take up the command within 10 s is reported.
+- Earlier commands are kept in `$XDG_STATE_HOME/cosmic-ext-sextant/commands.txt`, this user only.
+  Ctrl + D removes one and Clear history removes all. Two spaces after `>` keep a command out.
 
 ### Files
 

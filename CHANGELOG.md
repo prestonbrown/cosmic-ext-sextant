@@ -1,5 +1,15 @@
 # Sextant changelog
 
+## 0.8.0 (not released yet)
+
+- Type "quit" and a name to close a program. If it is still there after 5 seconds, a notification offers to force it. Clicking it shows the program's window, or a Force quit row in Sextant.
+- Type "kill" and a name to force a program to quit. Unsaved work is lost.
+- Each row shows the memory in use and how many processes or copies end.
+- "quit" or "kill" alone lists the running apps. Move to one before pressing Enter.
+- Type ">" and a command to run it in your terminal, or press Shift+Enter to run it without one.
+- Earlier commands come back after ">". Ctrl+D removes one. Two spaces after ">" keep a command out.
+- "Clear history" in Settings also removes earlier commands.
+
 ## 0.7.4 (2026-12-24)
 
 - Voice typing and input methods such as Fcitx can write in the search box.

@@ -21,7 +21,9 @@ use crate::history::History;
 use crate::ipc::{self, Command, log, now_us};
 use crate::layout::{self, Entry};
 use crate::open_with::{OpenWith, Search};
+use crate::providers::commands::{self, Commands};
 use crate::providers::files::Files;
+use crate::providers::programs::{self, Programs};
 use crate::providers::{Item, Kind, Outcome, Provider, ProviderId, apps::Apps};
 use crate::thumb_image::Thumb;
 use crate::view;
@@ -41,6 +43,10 @@ pub enum Message {
     /// A page up (-1) or down (1): as many rows as are in view.
     Page(i32),
     Activate,
+    /// Shift-Enter: a command runs without a terminal; any other row as with Enter.
+    RunQuiet,
+    /// The running programs were read. The rows are for whatever the query is by then.
+    ProgramsRead,
     /// Ctrl-Enter: a file's folder, a contact's address copied; any other row
     /// activates as with Enter.
     Reveal,
@@ -67,6 +73,8 @@ pub enum Message {
     /// Rows that arrived late for search number `.0` (files, a slow answer);
     /// None when a newer search superseded it.
     LateResults(u64, Option<Vec<Item>>),
+    /// The offered force quit's time or its processes ran out.
+    OfferGone,
     /// The file provider's answer, possibly empty, which replaces its earlier rows.
     LateFiles(u64, Option<Vec<Item>>),
     /// Ctrl-D on a clipboard row: forget it. (The field consumes Delete and
@@ -135,6 +143,10 @@ pub struct Sextant {
     recall: Option<usize>,
     files: Files,
     slow_answers: crate::providers::answers::SlowAnswers,
+    /// The commands run before.
+    commands: commands::Store,
+    /// Reads the running programs for "quit" and "kill".
+    programs: programs::Reader,
     clip: crate::clipboard::Controls,
     /// Re-reads contacts and calendars when they are stale.
     accounts: crate::accounts::Handle,
@@ -201,6 +213,13 @@ fn search_id() -> widget::Id {
 
 impl Sextant {
     fn show(&mut self, sent_us: u128) -> Task<Message> {
+        self.show_with(sent_us, None)
+    }
+
+    /// Shows the launcher; with `only`, that row and nothing else. It is in place before the
+    /// surface is made: a size changed before the compositor has configured the surface ends
+    /// the connection.
+    fn show_with(&mut self, sent_us: u128, only: Option<Item>) -> Task<Message> {
         if self.surface.is_some() {
             return Task::none();
         }
@@ -221,6 +240,7 @@ impl Sextant {
         self.mode = Mode::All;
         self.recall = None;
         self.files.opened();
+        self.programs.forget();
         self.wheel = 0.0;
         self.accounts.poke();
         if crate::superkey::offer_due(
@@ -236,13 +256,19 @@ impl Sextant {
             Vec::new()
         };
         self.file_search += 1;
-        let recent = self.file_rows(self.file_search);
+        let recent = only
+            .is_none()
+            .then(|| self.file_rows(self.file_search))
+            .flatten();
         let stuck = self.accounts.stuck();
         let sign_in = (!stuck.is_empty()
             && (self.engine.enabled(ProviderId::Contacts)
                 || self.engine.enabled(ProviderId::Calendar)))
         .then(|| crate::accounts::sign_in_row(&stuck));
         self.results = first_rows(std::mem::take(&mut self.results), saved, sign_in);
+        if let Some(row) = only {
+            self.results = vec![row];
+        }
         self.list_top = 0;
         self.clicked = None;
         self.pane.reset();
@@ -275,6 +301,28 @@ impl Sextant {
             probe,
             recent.unwrap_or_else(Task::none),
         ])
+    }
+
+    /// Shows the launcher with one row: the force quit a card was clicked for.
+    fn show_offered(&mut self, sent_us: u128) -> Task<Message> {
+        let Some(row) = self.programs.offer_row() else {
+            return Task::none();
+        };
+        // Closed first when open, so nothing of what it was doing stays.
+        let hide = if self.surface.is_some() {
+            self.hide()
+        } else {
+            Task::none()
+        };
+        let show = self.show_with(sent_us, Some(row));
+        let offer = self.programs.clone();
+        let gone = cosmic::task::future(async move {
+            while offer.offer_row().is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            Message::OfferGone
+        });
+        Task::batch([hide, show, gone])
     }
 
     /// Runs the current query: instant rows now, file rows when the worker answers.
@@ -317,7 +365,8 @@ impl Sextant {
                 })
             });
         let files = self.file_rows(n);
-        Task::batch(answer.into_iter().chain(files))
+        let running = self.program_rows();
+        Task::batch(answer.into_iter().chain(files).chain(running))
     }
 
     /// Merges rows that arrived late from `from`; while choosing an app they
@@ -339,6 +388,20 @@ impl Sextant {
             items,
             now_secs(),
         );
+    }
+
+    /// Reads the running programs on a worker when the query asks for them and the last
+    /// reading is old; nothing else makes Sextant look.
+    fn program_rows(&mut self) -> Option<Task<Message>> {
+        programs::parse(&self.query)?;
+        if !self.programs.claim() {
+            return None;
+        }
+        let reader = self.programs.clone();
+        Some(cosmic::task::future(async move {
+            let _ = tokio::task::spawn_blocking(move || reader.read()).await;
+            Message::ProgramsRead
+        }))
     }
 
     fn file_rows(&mut self, n: u64) -> Option<Task<Message>> {
@@ -550,6 +613,9 @@ impl Application for Sextant {
         clipboard.import_applet_once();
         let clip = clipboard.controls();
         let windows = crate::providers::windows::Windows::start();
+        let running = Programs::new(windows.handle());
+        let programs = running.reader();
+        let commands = commands::Store::load(commands::Store::default_path());
         crate::superkey::ask_once_in_background();
         let accounts = crate::accounts::Accounts::start();
         let accounts_refresh = accounts.handle();
@@ -572,6 +638,8 @@ impl Application for Sextant {
                 Box::new(clipboard),
                 Box::new(accounts.contacts),
                 Box::new(accounts.calendar),
+                Box::new(Commands::new(commands.clone())),
+                Box::new(running),
             ],
             Frecency::load(Frecency::default_path()),
         );
@@ -593,6 +661,8 @@ impl Application for Sextant {
             recall: None,
             files,
             slow_answers,
+            commands,
+            programs,
             clip,
             accounts: accounts_refresh,
             found,
@@ -657,6 +727,15 @@ impl Sextant {
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Control(Command::Show { sent_us }) => self.show(sent_us),
+            Message::Control(Command::Offered { sent_us }) => self.show_offered(sent_us),
+            Message::OfferGone => {
+                if self.programs.offer_row().is_none() {
+                    self.results
+                        .retain(|i| !crate::providers::programs::offered(i));
+                    self.selected = 0;
+                }
+                Task::none()
+            }
             Message::Control(Command::Toggle { sent_us }) => {
                 if self.surface.is_some() {
                     self.hide()
@@ -681,6 +760,7 @@ impl Sextant {
             Message::Control(Command::ClearClipboard) => {
                 log("clearing the clipboard history, pinned entries kept");
                 self.clip.clear(true);
+                self.commands.clear();
                 self.pictures.clear();
                 self.found_thumbs.retain(|k, _| !k.starts_with("clip:"));
                 self.clip_thumb_keys = Default::default();
@@ -707,6 +787,39 @@ impl Sextant {
             }
             Message::Control(Command::Hide) | Message::Escape => self.hide(),
             Message::Control(Command::Preview) => Task::none(),
+            Message::ClipDelete
+                if chosen(&self.results, self.selected, self.moved)
+                    .is_some_and(|i| commands::is_past(&self.results[i])) =>
+            {
+                if let Some(command) = commands::command_of(&self.results[self.selected]) {
+                    self.commands.remove(command);
+                }
+                self.results.remove(self.selected);
+                self.selected = self.selected.min(self.results.len().saturating_sub(1));
+                Task::none()
+            }
+            Message::ProgramsRead => {
+                if self.surface.is_some() && self.ai.is_none() {
+                    let rows = self.engine.query_one(ProviderId::Programs, &self.query);
+                    self.merge_late_rows(ProviderId::Programs, rows);
+                }
+                Task::none()
+            }
+            Message::RunQuiet => {
+                let command = self
+                    .results
+                    .get(self.selected)
+                    .filter(|_| self.ai.is_none() && self.open_with.is_none())
+                    .filter(|_| chosen(&self.results, self.selected, self.moved).is_some())
+                    .and_then(commands::command_of)
+                    .map(str::to_string);
+                let Some(command) = command else {
+                    return self.handle(Message::Activate);
+                };
+                let private = self.record_command(&command);
+                crate::command_run::run_quiet(command, private);
+                self.hide()
+            }
             Message::ClipDelete | Message::ClipPin => {
                 let Some(item) = self
                     .results
@@ -789,7 +902,8 @@ impl Sextant {
                 self.refresh()
             }
             Message::Move(by) => {
-                self.move_selection(by);
+                let to = step(&self.results, self.selected, self.moved, by);
+                self.move_selection(to as i32 - self.selected as i32);
                 Task::none()
             }
             // An answer covers the list.
@@ -798,7 +912,8 @@ impl Sextant {
                 let (by, rest) = layout::wheel_rows(self.wheel, rows);
                 self.wheel = rest;
                 if by != 0 {
-                    self.move_selection(by);
+                    let to = step(&self.results, self.selected, self.moved, by);
+                    self.move_selection(to as i32 - self.selected as i32);
                 }
                 Task::none()
             }
@@ -876,6 +991,10 @@ impl Sextant {
                 let Some(item) = self.results.get(self.selected).cloned() else {
                     return Task::none();
                 };
+                // "kill" may be on its way to "killer": such a row waits to be chosen.
+                if chosen(&self.results, self.selected, self.moved).is_none() {
+                    return Task::none();
+                }
                 if let Some(search) = crate::providers::actions::hint_search(&item) {
                     return self.handle(Message::Query(search.to_string()));
                 }
@@ -884,8 +1003,24 @@ impl Sextant {
                 if outcome == Outcome::Nothing {
                     return Task::none();
                 }
-                self.history.push(&self.query);
-                let act = run(outcome);
+                let act = match outcome {
+                    Outcome::Command(command) => {
+                        self.record_command(&command);
+                        run(Outcome::Command(command))
+                    }
+                    Outcome::Stop { force, program } => {
+                        crate::providers::programs::stop::start(
+                            force,
+                            *program,
+                            self.programs.clone(),
+                        );
+                        Task::none()
+                    }
+                    outcome => {
+                        self.history.push(&self.query);
+                        run(outcome)
+                    }
+                };
                 Task::batch([act, self.hide()])
             }
             Message::LateFiles(n, Some(items))
@@ -1029,7 +1164,8 @@ impl Sextant {
         if self.ai.is_some() {
             return false;
         }
-        self.pane.stale(self.results.get(self.selected))
+        let row = chosen(&self.results, self.selected, self.moved);
+        self.pane.stale(row.map(|i| &self.results[i]))
     }
 
     /// Builds the pane for the selected row, once a frame has shown the list.
@@ -1039,7 +1175,8 @@ impl Sextant {
         if !self.pane_stale() {
             return Task::none();
         }
-        let Some(item) = self.results.get(self.selected) else {
+        let row = chosen(&self.results, self.selected, self.moved);
+        let Some(item) = row.map(|i| &self.results[i]) else {
             self.pane.reset();
             return Task::none();
         };
@@ -1094,6 +1231,12 @@ impl Sextant {
             }));
         }
         Task::batch(tasks)
+    }
+
+    /// Keeps `command` in the command history unless it was typed to be left out, and says
+    /// whether it was. Commands never enter the search history.
+    fn record_command(&mut self, command: &str) -> bool {
+        self.commands.record_typed(&self.query, command)
     }
 
     fn move_selection(&mut self, by: i32) {
@@ -1305,7 +1448,8 @@ impl Sextant {
                 &entries,
                 self.list_top,
                 layout::area_height(list),
-                self.selected,
+                // No row is highlighted while none is chosen.
+                chosen(&self.results, self.selected, self.moved).unwrap_or(usize::MAX),
                 &self.query,
                 &self.found_thumbs,
             );
@@ -1371,6 +1515,7 @@ fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Opt
         Key::Named(Named::PageUp) => Some(Message::Page(-1)),
         Key::Character(c) if modifiers.control() && c == "n" => Some(Message::Move(1)),
         Key::Named(Named::Enter) if modifiers.control() => Some(Message::Reveal),
+        Key::Named(Named::Enter) if modifiers.shift() => Some(Message::RunQuiet),
         Key::Named(Named::Enter) => Some(Message::Activate),
         Key::Character(c) if modifiers.control() && c.eq_ignore_ascii_case("o") => {
             Some(if modifiers.shift() {
@@ -1585,17 +1730,46 @@ fn run(outcome: Outcome) -> Task<Message> {
             }
             Message::Done
         }),
-        Outcome::Done | Outcome::Nothing => Task::none(),
+        Outcome::Command(command) => cosmic::task::future(async move {
+            crate::command_run::open(command).await;
+            Message::Done
+        }),
+        // Carried out by the app, which holds the window list.
+        Outcome::Stop { .. } | Outcome::Done | Outcome::Nothing => Task::none(),
     }
 }
 
 /// The row Enter acts on before the user moves: the first one, except that
 /// the Ask AI row is never chosen for them while anything else is listed, so a
 /// reflex Enter never sends the query to an AI service.
+/// The row that is chosen: none while the selection rests, unmoved, on a row that waits.
+pub fn chosen(results: &[Item], selected: usize, moved: bool) -> Option<usize> {
+    let waits = |i: &Item| !moved && crate::providers::cautious(i);
+    results
+        .get(selected)
+        .filter(|i| !waits(i))
+        .map(|_| selected)
+}
+
+/// The row a move of `by` lands on. With nothing chosen, the first step down chooses the
+/// row the selection rests on.
+fn step(results: &[Item], selected: usize, moved: bool, by: i32) -> usize {
+    let resting = by > 0 && !moved && chosen(results, selected, moved).is_none();
+    let last = results.len().saturating_sub(1) as i32;
+    (selected as i32 + by - i32::from(resting)).clamp(0, last) as usize
+}
+
 pub fn default_selection(results: &[Item]) -> usize {
+    // Under "quit" and "kill" the web search is no stand-in for a program row.
+    let stopping = results.iter().any(|i| i.provider == ProviderId::Programs);
     results
         .iter()
-        .position(|i| i.kind != Kind::Ask)
+        .position(|i| {
+            i.kind != Kind::Ask
+                && !crate::providers::cautious(i)
+                && !(stopping && i.provider == ProviderId::Web)
+        })
+        .or_else(|| results.iter().position(crate::providers::cautious))
         .unwrap_or(0)
 }
 
@@ -2115,5 +2289,59 @@ mod tests {
         assert!(reply.awaited());
         drop(answer);
         assert!(!reply.awaited());
+    }
+
+    /// With web search off there may be nothing but rows that wait.
+    #[test]
+    fn a_row_that_waits_is_never_chosen_until_the_user_moves() {
+        let item = |key: &str, provider, kind| Item {
+            provider,
+            key: key.into(),
+            ..row(kind)
+        };
+        let stop = item("stop?:kill:a", ProviderId::Programs, Kind::ForceQuit);
+        let next = item("stop?:kill:b", ProviderId::Programs, Kind::ForceQuit);
+        let past = item("ran?:make", ProviderId::Commands, Kind::Command);
+        let web = item("web:kill", ProviderId::Web, Kind::Web);
+        // Under "quit" and "kill", nothing is chosen rather than the web search.
+        assert_eq!(default_selection(&[stop.clone(), web.clone()]), 0);
+        let app = item("app:killer", ProviderId::Apps, Kind::App);
+        assert_eq!(default_selection(&[stop.clone(), app, web.clone()]), 1);
+        assert_eq!(default_selection(&[past.clone(), web.clone()]), 1);
+        for waiting in [stop.clone(), past] {
+            assert_eq!(default_selection(std::slice::from_ref(&waiting)), 0);
+            assert_eq!(chosen(std::slice::from_ref(&waiting), 0, false), None);
+            assert_eq!(chosen(&[waiting], 0, true), Some(0));
+        }
+        let rows = [stop, next];
+        assert_eq!(chosen(&rows, 0, false), None);
+        // The first Down chooses the first row; after that rows are stepped through.
+        assert_eq!(step(&rows, 0, false, 1), 0);
+        assert_eq!(step(&rows, 0, true, 1), 1);
+        assert_eq!(step(&rows, 1, true, -1), 0);
+        // A row chosen for the user is stepped past as always.
+        assert_eq!(step(&[web.clone(), web], 0, false, 1), 1);
+    }
+
+    #[test]
+    fn shift_enter_is_its_own_key() {
+        use cosmic::iced::keyboard::Modifiers;
+        let press = |modifiers| {
+            key_message(
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Named(Named::Enter),
+                    modified_key: Key::Named(Named::Enter),
+                    physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Enter),
+                    location: keyboard::Location::Standard,
+                    modifiers,
+                    text: None,
+                    repeat: false,
+                }),
+                event::Status::Ignored,
+                window::Id::unique(),
+            )
+        };
+        assert!(matches!(press(Modifiers::SHIFT), Some(Message::RunQuiet)));
+        assert!(matches!(press(Modifiers::empty()), Some(Message::Activate)));
     }
 }

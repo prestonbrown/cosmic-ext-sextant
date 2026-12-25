@@ -6,8 +6,10 @@
 pub mod actions;
 pub mod answers;
 pub mod apps;
+pub mod commands;
 pub mod files;
 pub mod paths;
+pub mod programs;
 pub mod web;
 pub mod windows;
 
@@ -26,6 +28,8 @@ pub enum ProviderId {
     Clipboard,
     Contacts,
     Calendar,
+    Commands,
+    Programs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +46,17 @@ pub enum Kind {
     Clip,
     Contact,
     Event,
+    /// A shell command.
+    Command,
+    /// A running program to close.
+    Quit,
+    /// A running program to force.
+    ForceQuit,
+}
+
+/// A row that is never chosen for the user: Enter acts on it once they move to it.
+pub fn cautious(item: &Item) -> bool {
+    programs::cautious(item) || commands::cautious(item)
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +82,13 @@ pub enum Outcome {
     Copy(String),
     /// Starts a program (argv), detached.
     Spawn(Vec<String>),
+    /// Runs a shell command.
+    Command(String),
+    /// Closes a running program, or forces it.
+    Stop {
+        force: bool,
+        program: Box<programs::table::Program>,
+    },
     /// The provider already did it (raised a window, say).
     Done,
     Nothing,

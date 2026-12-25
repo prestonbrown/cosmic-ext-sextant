@@ -13,6 +13,7 @@ mod accounts;
 mod ai;
 mod app;
 mod clipboard;
+mod command_run;
 mod config;
 mod engine;
 mod frecency;
@@ -20,6 +21,7 @@ mod fuzzy;
 mod history;
 mod ipc;
 mod layout;
+mod notify;
 mod open_with;
 mod pane;
 mod previewer;
@@ -93,6 +95,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     log_to_file_unless_terminal();
+    command_run::sweep(&command_run::runtime_dir());
     ipc::set_listener(listener);
     let settings = cosmic::app::Settings::default()
         .no_main_window(true)

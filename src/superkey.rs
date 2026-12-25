@@ -221,7 +221,7 @@ pub fn ask_on(
     answer
 }
 
-enum Event {
+pub(crate) enum Event {
     Action(u32, String),
     Closed(u32, u32),
     /// The notification daemon that holds the card is gone or replaced.
@@ -229,7 +229,7 @@ enum Event {
 }
 
 /// The unique bus name that currently owns the notification service.
-fn name_owner(conn: &zbus::blocking::Connection) -> zbus::Result<String> {
+pub(crate) fn name_owner(conn: &zbus::blocking::Connection) -> zbus::Result<String> {
     let bus = zbus::blocking::fdo::DBusProxy::new(conn)?;
     let name = zbus::names::BusName::try_from("org.freedesktop.Notifications")?;
     Ok(bus.get_name_owner(name)?.to_string())
@@ -237,7 +237,7 @@ fn name_owner(conn: &zbus::blocking::Connection) -> zbus::Result<String> {
 
 /// Passes the owner's card signals on as events. The thread ends at the
 /// next signal after the receiver is dropped.
-fn forward_signals(
+pub(crate) fn forward_signals(
     signals: zbus::blocking::proxy::SignalIterator<'static>,
     owner: String,
     tx: std::sync::mpsc::Sender<Event>,
@@ -318,7 +318,7 @@ fn wait_for_answer(
 
 /// Reports `Gone` when the owner of the notification service changes. The thread ends at the next change
 /// after the receiver is gone.
-fn watch_owner(
+pub(crate) fn watch_owner(
     changes: zbus::blocking::fdo::NameOwnerChangedIterator,
     tx: std::sync::mpsc::Sender<Event>,
 ) {
@@ -366,7 +366,7 @@ fn watch_settings(
     })
 }
 
-fn notifications<'a>(
+pub(crate) fn notifications<'a>(
     conn: &'a zbus::blocking::Connection,
 ) -> zbus::Result<zbus::blocking::Proxy<'a>> {
     zbus::blocking::Proxy::new(

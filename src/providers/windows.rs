@@ -33,6 +33,7 @@ pub struct Window {
     pub title: String,
     /// The app's display name when a desktop entry matches, else its app ID.
     pub app: String,
+    pub app_id: String,
     pub icon: Option<icon::Handle>,
     handle: Option<ZcosmicToplevelHandleV1>,
 }
@@ -49,6 +50,66 @@ struct Control {
     conn: Connection,
     manager: zcosmic_toplevel_manager_v1::ZcosmicToplevelManagerV1,
     seat: Option<wl_seat::WlSeat>,
+}
+
+/// The tracked windows, for closing a program's from a worker.
+#[derive(Clone)]
+pub struct Handle(Arc<Mutex<Shared>>);
+
+impl Handle {
+    /// One app ID per open window.
+    pub fn app_ids(&self) -> Vec<String> {
+        self.0.lock().map_or_else(
+            |_| Vec::new(),
+            |s| s.windows.iter().map(|w| w.app_id.clone()).collect(),
+        )
+    }
+
+    /// How many open windows carry one of `app_ids`.
+    pub fn open_among(&self, app_ids: &[String]) -> usize {
+        self.app_ids()
+            .iter()
+            .filter(|id| app_ids.contains(id))
+            .count()
+    }
+
+    /// Raises the first window with one of `app_ids`.
+    pub fn show(&self, app_ids: &[String]) {
+        let Ok(shared) = self.0.lock() else {
+            return;
+        };
+        let Some(control) = &shared.control else {
+            return;
+        };
+        let window = shared.windows.iter().find(|w| app_ids.contains(&w.app_id));
+        if let (Some(handle), Some(seat)) = (window.and_then(|w| w.handle.as_ref()), &control.seat)
+        {
+            control.manager.activate(handle, seat);
+            let _ = control.conn.flush();
+        }
+    }
+
+    /// Asks the compositor to close the windows with one of `app_ids`, as their close
+    /// button would.
+    pub fn close(&self, app_ids: &[String]) {
+        let Ok(shared) = self.0.lock() else {
+            return;
+        };
+        let Some(control) = &shared.control else {
+            log("cannot close windows: the compositor offers no way");
+            return;
+        };
+        for w in shared
+            .windows
+            .iter()
+            .filter(|w| app_ids.contains(&w.app_id))
+        {
+            if let Some(handle) = &w.handle {
+                control.manager.close(handle);
+            }
+        }
+        let _ = control.conn.flush();
+    }
 }
 
 pub struct Windows {
@@ -75,6 +136,16 @@ impl Windows {
             log(&format!("cannot start window tracking: {e}"));
         }
         Windows::with_shared(shared)
+    }
+
+    pub fn handle(&self) -> Handle {
+        Handle(self.shared.clone())
+    }
+
+    /// A list nothing fills.
+    #[cfg(test)]
+    pub fn empty() -> Windows {
+        Windows::with_shared(Arc::default())
     }
 
     fn with_shared(shared: Arc<Mutex<Shared>>) -> Windows {
@@ -217,6 +288,7 @@ impl Tracker {
                 id: t.identifier.clone(),
                 title: t.title.clone(),
                 app,
+                app_id: t.app_id.clone(),
                 icon,
                 handle: t.cosmic_toplevel.clone(),
             });
@@ -351,6 +423,7 @@ mod tests {
             id: id.into(),
             title: title.into(),
             app: app.into(),
+            app_id: app.to_lowercase(),
             icon: None,
             handle: None,
         }
@@ -437,5 +510,18 @@ mod tests {
         assert_eq!(resolve_app(&apps, "ghostty").0, "Ghostty");
         assert_eq!(resolve_app(&apps, "unknown.app").0, "unknown.app");
         assert_eq!(resolve_app(&apps, "").0, "Window");
+    }
+
+    #[test]
+    fn open_windows_are_counted_by_app_id() {
+        let p = provider(vec![
+            window("1", "a", "Editor"),
+            window("2", "b", "Editor"),
+            window("3", "c", "Terminal"),
+        ]);
+        let handle = p.handle();
+        assert_eq!(handle.app_ids(), ["editor", "editor", "terminal"]);
+        assert_eq!(handle.open_among(&["editor".into()]), 2);
+        assert_eq!(handle.open_among(&["gone".into()]), 0);
     }
 }

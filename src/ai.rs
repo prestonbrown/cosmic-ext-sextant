@@ -23,7 +23,7 @@ mod fake_api;
 #[cfg(test)]
 mod fake_secrets;
 #[cfg(test)]
-mod private_bus;
+pub(crate) mod private_bus;
 
 use std::path::PathBuf;
 

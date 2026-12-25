@@ -41,6 +41,10 @@ png = "0.18"
 # Reads the previewer's quick preview key from COSMIC's custom shortcuts (RON); the version libcosmic uses.
 ron = "0.12"
 
+[features]
+# For tools/quit-check.sh only: sees and signals nothing but that script's own children.
+check-guard = []
+
 [profile.release]
 debug = 1
 
