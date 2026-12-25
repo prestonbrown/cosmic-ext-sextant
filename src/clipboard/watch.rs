@@ -50,9 +50,6 @@ pub enum Cmd {
     Restore(u64),
     Pin(u64, bool),
     Delete(u64),
-    Clear {
-        keep_pinned: bool,
-    },
     /// Keep unpinned entries this long (None: forever) and drop older ones now.
     Retention {
         max_age_ms: Option<i64>,
@@ -611,7 +608,6 @@ impl State {
             }
             Cmd::Pin(id, pinned) => self.store.set_pinned(id, pinned),
             Cmd::Delete(id) => self.store.remove(id),
-            Cmd::Clear { keep_pinned } => self.store.clear(keep_pinned),
             Cmd::Retention { max_age_ms } => self.store.set_max_age(max_age_ms, now_ms()),
             Cmd::Recording(on) => {
                 self.recording = on;

@@ -50,11 +50,6 @@ impl History {
         self.save();
     }
 
-    pub fn clear(&mut self) {
-        self.entries.clear();
-        self.save();
-    }
-
     fn save(&self) {
         if let Some(path) = &self.path {
             let lines: String = self.entries.iter().map(|e| format!("{e}\n")).collect();

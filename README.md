@@ -64,8 +64,9 @@ C library (glibc); the release package is built on Ubuntu 24.04 for that reason.
 ## The Super key
 
 When the service first starts, a notification asks whether Super should open Sextant. Click it
-to open Sextant Settings, where the switch is. You can do this any time later: search "super"
-and press Enter on **Use Sextant for the Super Key**.
+to open Sextant Settings, where the switch is. The first few times the launcher opens, its
+first row is **Use Sextant for the Super Key**: press Enter, and Ctrl+Z takes it back. You can
+do this any time later: search "super" and press Enter on the same row.
 
 Super and Super+/ run COSMIC's Launcher action. Sextant changes what that action runs: it
 writes the `Launcher` line in
@@ -115,8 +116,8 @@ and a free key such as Super+Space.
 ## Settings
 
 Search "sextant settings" (or run `cosmic-ext-sextant settings`) to choose the AI tool and
-model, turn clipboard recording off, set how long copies are kept, clear the clipboard and
-command history,
+model, turn the clipboard history on or off, set how long copies are kept, clear the clipboard
+and command history (Undo is offered),
 switch result categories off, and take or give back the Super key. Changes apply to the
 running service at once. "About Sextant…" at the end of the page (also the launcher entry's
 "About Sextant" action, or `cosmic-ext-sextant about`) shows the version and project links.
@@ -143,15 +144,16 @@ limits set for each tool and what each can still do.
 | Key | Does |
 |-----|------|
 | Enter | Open the selected row |
-| Shift + Enter | Run a command without a terminal |
-| Ctrl + Enter | Show a file in its folder |
-| Ctrl + O | Open the selected row with its default app, like Enter |
-| Ctrl + Shift + O | Choose an app to open a file with. Lists the apps for its type, the default first; type to find any other app. Escape goes back |
-| Alt + Space | Preview the selected file and close Sextant (needs cosmic-ext-previewer) |
-| Ctrl + 1 … 4 | Apps, Files, Actions, Clipboard only (again for everything) |
-| Ctrl + N / Ctrl + P, ↓ / ↑ | Move |
-| Ctrl + D | Forget the selected clipboard entry or earlier command |
-| Ctrl + Shift + P | Pin or unpin the selected clipboard entry |
+| Shift+Enter | Run a command without a terminal |
+| Ctrl+Enter | Show a file in its folder |
+| Ctrl+O | Open the selected row with its default app, like Enter |
+| Ctrl+Shift+O | Choose an app to open a file with. Lists the apps for its type, the default first; type to find any other app. Escape goes back |
+| Alt+Space | Preview the selected file and close Sextant (needs cosmic-ext-previewer) |
+| Ctrl+1 … 4 | Apps, Files, Actions, Clipboard only (again for everything) |
+| Ctrl+N / Ctrl+P, ↓ / ↑ | Move |
+| Ctrl+D | Forget the selected clipboard entry or earlier command |
+| Ctrl+Z | Undo a delete, a cleared history or taking the Super key, while the line says Undo |
+| Ctrl+Shift+P | Pin or unpin the selected clipboard entry |
 | Escape | Close |
 | Click, double-click | Select a row, open it. The actions in the preview pane can be clicked too |
 | Wheel | Move |

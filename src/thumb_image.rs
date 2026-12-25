@@ -94,13 +94,6 @@ impl PictureCache {
         true
     }
 
-    /// Forgets every picture, and orphans decodes still running.
-    pub fn clear(&mut self) {
-        self.entries.clear();
-        self.gone.clear();
-        self.epoch += 1;
-    }
-
     /// Keeps only the rows `keep` says still exist (the store pruned the others).
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         self.entries.retain(|(k, _)| keep(k));
@@ -283,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn a_decode_finishing_after_a_delete_or_a_clear_is_dropped() {
+    fn a_decode_finishing_after_a_delete_is_dropped() {
         let mut cache = PictureCache::default();
         let started = cache.epoch();
         assert!(cache.accept("clip:1".into(), started, Some(pic())));
@@ -291,11 +284,6 @@ mod tests {
         cache.remove("clip:2");
         assert!(!cache.accept("clip:2".into(), started, Some(pic())));
         assert!(cache.get("clip:2").is_none());
-        // Cleared while a decode runs: the history is gone, whatever the row.
-        cache.clear();
-        assert!(cache.get("clip:1").is_none());
-        assert!(!cache.accept("clip:3".into(), started, Some(pic())));
-        assert!(cache.accept("clip:3".into(), cache.epoch(), None));
     }
 
     #[test]

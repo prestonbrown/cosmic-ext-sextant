@@ -9,6 +9,13 @@
 - Type ">" and a command to run it in your terminal, or press Shift+Enter to run it without one.
 - Earlier commands come back after ">". Ctrl+D removes one. Two spaces after ">" keep a command out.
 - "Clear history" in Settings also removes earlier commands.
+- Deleting with Ctrl+D or clearing the history can be undone: Ctrl+Z in the launcher, Undo in Settings.
+- On the first openings, Enter on "Use Sextant for the Super Key" sets it up. Ctrl+Z takes it back.
+- Settings: the API key is one row, and removing it can be undone.
+- Settings: one switch for the clipboard history. To turn Ask AI off, choose Off as the tool.
+- Choosing an app to open a file no longer shrinks the panel.
+- Fixed: Sextant no longer stops when recent files arrive just as the launcher opens.
+- Fixed: Characters and voice typing can write in the search box after another popup was open.
 
 ## 0.7.4 (2026-12-24)
 

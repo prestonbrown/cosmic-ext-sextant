@@ -59,8 +59,9 @@ list; "Another command" can still run it.
   Anthropic, and fill in the address, the model and the key. OpenAI-compatible means
   `{address}/chat/completions` with a bearer key (OpenAI, OpenRouter, LM Studio, vLLM and
   others); an address with no path gets `/v1`. Anthropic uses `{address}/v1/messages`. The
-  key is typed into the Key box (Enter or **Save key**) and kept in the Secret Service
-  keyring (GNOME Keyring, KeePassXC), never in a settings file or a log. It is saved for
+  key is typed after **Add…** on the API key row (Enter or **Save**) and kept in the Secret
+  Service keyring (GNOME Keyring, KeePassXC), never in a settings file or a log. **Remove**
+  takes it out, with Undo. It is saved for
   one address: change the address and Sextant asks for that address's key instead of
   sending the old one. The answer streams in. Addresses must start with `https://`;
   `http://` works only for this computer (`localhost`, `127.0.0.1`, `[::1]`). Redirects are

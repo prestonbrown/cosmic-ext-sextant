@@ -65,13 +65,7 @@ impl Store {
         }
     }
 
-    pub fn clear(&self) {
-        if let Ok(mut h) = self.0.lock() {
-            h.clear();
-        }
-    }
-
-    fn newest_first(&self) -> Vec<String> {
+    pub fn newest_first(&self) -> Vec<String> {
         self.0.lock().map_or_else(
             |_| Vec::new(),
             |h| (0..).map_while(|i| h.get(i).map(str::to_string)).collect(),
@@ -252,7 +246,7 @@ mod tests {
         );
         store.remove("make test");
         assert_eq!(rows(&mut c, ">"), [pair("ls -l", "Run again")]);
-        store.clear();
+        store.remove("ls -l");
         assert!(rows(&mut c, ">").is_empty());
         crate::store::flush();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "");

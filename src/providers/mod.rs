@@ -89,6 +89,10 @@ pub enum Outcome {
         force: bool,
         program: Box<programs::table::Program>,
     },
+    /// Empties the clipboard history, keeping pinned entries; the app does it, with Undo.
+    ClearClipboard,
+    /// Points Super at Sextant (true) or back; the app does it, with Undo.
+    SuperKey(bool),
     /// The provider already did it (raised a window, say).
     Done,
     Nothing,

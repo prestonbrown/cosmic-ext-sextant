@@ -2,6 +2,7 @@
 //! headers, rows and the preview pane beside them. Sizes come from [`crate::layout`], so
 //! the surface can be sized to the content before it is drawn.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -233,24 +234,30 @@ impl<'a> From<PanelBackground> for Element<'a, Message> {
     }
 }
 
-/// Wraps the search field so the preview key reaches the app before the field can type it.
-/// Every other event goes to the field untouched, and no message is made for it.
-pub fn capture_preview_key<'a>(
+/// Around the search field: takes the preview key before the field sees it, when there is one,
+/// and turns text input on again after the compositor's "enter".
+///
+/// The toolkit sends "enable" only when a field starts asking for input. So for one frame the
+/// field is not asked (`reenter` is set until then), and the next frame asks again.
+pub fn search_field<'a>(
     field: impl Into<Element<'a, Message>>,
-    key: crate::previewer::PreviewKey,
+    key: Option<crate::previewer::PreviewKey>,
+    reenter: &'a Cell<bool>,
 ) -> Element<'a, Message> {
-    Element::new(PreviewKeyCapture {
+    Element::new(SearchField {
         content: field.into(),
         key,
+        reenter,
     })
 }
 
-struct PreviewKeyCapture<'a> {
+struct SearchField<'a> {
     content: Element<'a, Message>,
-    key: crate::previewer::PreviewKey,
+    key: Option<crate::previewer::PreviewKey>,
+    reenter: &'a Cell<bool>,
 }
 
-impl Widget<Message, Theme, cosmic::Renderer> for PreviewKeyCapture<'_> {
+impl Widget<Message, Theme, cosmic::Renderer> for SearchField<'_> {
     fn tag(&self) -> advanced::widget::tree::Tag {
         self.content.as_widget().tag()
     }
@@ -322,7 +329,16 @@ impl Widget<Message, Theme, cosmic::Renderer> for PreviewKeyCapture<'_> {
         shell: &mut advanced::Shell<'_, Message>,
         viewport: &cosmic::iced::Rectangle,
     ) {
-        match self.key.press(event) {
+        use cosmic::iced::Event;
+        use cosmic::iced::window;
+        // The frame that asks for nothing.
+        if matches!(event, Event::Window(window::Event::RedrawRequested(_)))
+            && self.reenter.replace(false)
+        {
+            shell.request_redraw();
+            return;
+        }
+        match self.key.as_ref().and_then(|key| key.press(event)) {
             Some(crate::previewer::Press::Fresh) => {
                 shell.publish(Message::Preview);
                 shell.capture_event();
@@ -522,7 +538,7 @@ pub fn chips<'a>(pal: Palette, active: Mode) -> Element<'a, Message> {
             .push(widget::text::caption(mode.label()).class(text_color(label)));
         if n > 0 {
             content = content
-                .push(widget::text::caption(format!("Ctrl + {n}")).class(text_color(pal.faint)));
+                .push(widget::text::caption(format!("Ctrl+{n}")).class(text_color(pal.faint)));
         }
         let chip = widget::container(content)
             .padding([layout::CHIP_PAD_Y, layout::CHIP_PAD_X])
@@ -534,6 +550,34 @@ pub fn chips<'a>(pal: Palette, active: Mode) -> Element<'a, Message> {
     }
     widget::container(row)
         .padding([0, layout::CHIPS_PAD_X])
+        .width(Length::Fill)
+        .height(Length::Fixed(layout::CHIPS_HEIGHT as f32))
+        .align_y(Alignment::Start)
+        .into()
+}
+
+/// The line in the chips' place after something was done that can be taken back: what it
+/// was, and Undo. Nothing else in the panel moves for it.
+pub fn notice_line<'a>(pal: Palette, text: String, undo: bool) -> Element<'a, Message> {
+    let mut line = widget::Row::new()
+        .spacing(layout::CHIP_GAP)
+        .push(one_line(
+            widget::text::caption(text).class(text_color(pal.muted)),
+        ))
+        .push(widget::Space::new().width(Length::Fill));
+    if undo {
+        line = line
+            .push(widget::text::caption("Ctrl+Z").class(text_color(pal.faint)))
+            .push(text_button(
+                pal.accent,
+                pal.accent,
+                widget::text::caption("Undo").into(),
+                Length::Shrink,
+                Message::Undo,
+            ));
+    }
+    widget::container(line)
+        .padding([layout::CHIP_PAD_Y, layout::CHIPS_PAD_X])
         .width(Length::Fill)
         .height(Length::Fixed(layout::CHIPS_HEIGHT as f32))
         .align_y(Alignment::Start)
@@ -557,7 +601,7 @@ pub fn open_with_line<'a>(pal: Palette, file: &str, found: bool) -> Element<'a, 
         .push(text_button(
             pal.faint,
             pal.accent,
-            widget::text::caption("Escape goes back").into(),
+            widget::text::caption("Esc goes back").into(),
             Length::Shrink,
             Message::Escape,
         ));

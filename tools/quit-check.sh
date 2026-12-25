@@ -482,11 +482,13 @@ second=$(tail -n 2 "$history" | head -n 1)
 ctl show; sleep 1; vdesk type ">"; sleep 1
 # With nothing chosen, the first Down chooses the newest and the next the one before it.
 vdesk key Down; vdesk key Down; vdesk sh wtype -M ctrl -k d -m ctrl; sleep 1
-say "history before had $kept lines, now: $(tr '\n' , < "$history")"
 vdesk shot "$SHOTS/command-removed.png"
+check "a removed command is kept while Undo is offered" test "$(wc -l < "$history")" -eq "$kept"
+# Closing the launcher ends the Undo and finishes the delete.
+dismiss; sleep 1
+say "history before had $kept lines, now: $(tr '\n' , < "$history")"
 check "Ctrl+D takes one earlier command out" test "$(wc -l < "$history")" -eq $((kept - 1))
 check "the selected one" bash -c '! grep -qxF -- "$2" "$1"' sh "$history" "$second"
-dismiss
 
 say "--- pictures, light"
 ctl quit; sleep 1

@@ -1021,6 +1021,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "ureq",
+ "wayland-backend",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",

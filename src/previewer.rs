@@ -71,7 +71,7 @@ impl PreviewKey {
         ] {
             if on {
                 out.push_str(word);
-                out.push_str(" + ");
+                out.push('+');
             }
         }
         match &self.base {
@@ -400,7 +400,7 @@ mod tests {
     #[test]
     fn without_a_binding_the_key_is_alt_space() {
         for text in [None, Some(""), Some("not ron {{"), Some("{}")] {
-            assert_eq!(preview_key_in(text).label(), "Alt + Space", "{text:?}");
+            assert_eq!(preview_key_in(text).label(), "Alt+Space", "{text:?}");
         }
     }
 
@@ -412,7 +412,7 @@ mod tests {
             (modifiers: [Super, Shift], key: "space", description: Some("Quick preview (cosmic-ext-previewer)")): Spawn("/usr/bin/cosmic-ext-previewer --quick-preview"),
         }"#;
         let key = preview_key_in(Some(text));
-        assert_eq!(key.label(), "Super + Shift + Space");
+        assert_eq!(key.label(), "Super+Shift+Space");
         let space = code(Code::Space);
         assert!(key.matches(&ch(" "), space, Modifiers::SHIFT | Modifiers::LOGO));
         assert!(!key.matches(&ch(" "), space, Modifiers::ALT));
@@ -423,7 +423,7 @@ mod tests {
         let text = r#"{(modifiers: [Shift, Alt, Ctrl, Super], key: "space"): Spawn("cosmic-ext-previewer --quick-preview")}"#;
         assert_eq!(
             preview_key_in(Some(text)).label(),
-            "Super + Ctrl + Alt + Shift + Space"
+            "Super+Ctrl+Alt+Shift+Space"
         );
     }
 
@@ -453,7 +453,7 @@ mod tests {
     fn a_quoted_program_path_and_a_letter_key_are_read() {
         let text = r#"{(modifiers: [Ctrl, Alt], key: "P"): Spawn("'/home/u/My Code/cosmic-ext-previewer' --quick-preview")}"#;
         let key = preview_key_in(Some(text));
-        assert_eq!(key.label(), "Ctrl + Alt + P");
+        assert_eq!(key.label(), "Ctrl+Alt+P");
         let both = Modifiers::CTRL | Modifiers::ALT;
         assert!(key.matches(&ch("p"), code(Code::KeyP), both));
         assert!(!key.matches(&ch("p"), code(Code::KeyP), Modifiers::CTRL));
@@ -472,7 +472,7 @@ mod tests {
     fn a_shifted_digit_is_matched_by_the_digit_key() {
         let text = r#"{(modifiers: [Alt, Shift], key: "4"): Spawn("cosmic-ext-previewer --quick-preview")}"#;
         let key = preview_key_in(Some(text));
-        assert_eq!(key.label(), "Alt + Shift + 4");
+        assert_eq!(key.label(), "Alt+Shift+4");
         let both = Modifiers::ALT | Modifiers::SHIFT;
         assert!(key.matches(&ch("$"), code(Code::Digit4), both));
         assert!(!key.matches(&ch("%"), code(Code::Digit5), both));
@@ -487,10 +487,10 @@ mod tests {
             )
         };
         let enter = preview_key_in(Some(&run("Return")));
-        assert_eq!(enter.label(), "Alt + Enter");
+        assert_eq!(enter.label(), "Alt+Enter");
         assert!(enter.matches(&Key::Named(Named::Enter), code(Code::Enter), Modifiers::ALT));
         let tab = preview_key_in(Some(&run("Tab")));
-        assert_eq!(tab.label(), "Alt + Tab");
+        assert_eq!(tab.label(), "Alt+Tab");
         assert!(tab.matches(&Key::Named(Named::Tab), code(Code::Tab), Modifiers::ALT));
     }
 
@@ -498,23 +498,23 @@ mod tests {
     fn the_previewer_run_for_something_else_or_a_key_that_cannot_be_matched_means_alt_space() {
         let other_flag =
             r#"{(modifiers: [Ctrl], key: "j"): Spawn("cosmic-ext-previewer --thumbnail")}"#;
-        assert_eq!(preview_key_in(Some(other_flag)).label(), "Alt + Space");
+        assert_eq!(preview_key_in(Some(other_flag)).label(), "Alt+Space");
         let other_program = r#"{(modifiers: [Ctrl], key: "j"): Spawn("vlc --quick-preview")}"#;
-        assert_eq!(preview_key_in(Some(other_program)).label(), "Alt + Space");
+        assert_eq!(preview_key_in(Some(other_program)).label(), "Alt+Space");
         let odd_key = r#"{(modifiers: [Ctrl], key: "Page_Up"): Spawn("cosmic-ext-previewer --quick-preview")}"#;
-        assert_eq!(preview_key_in(Some(odd_key)).label(), "Alt + Space");
+        assert_eq!(preview_key_in(Some(odd_key)).label(), "Alt+Space");
     }
 
     #[test]
     fn a_binding_stored_as_a_keycode_means_alt_space() {
         let by_code = r#"{(modifiers: [Ctrl], keycode: Some(33)): Spawn("cosmic-ext-previewer --quick-preview")}"#;
-        assert_eq!(preview_key_in(Some(by_code)).label(), "Alt + Space");
+        assert_eq!(preview_key_in(Some(by_code)).label(), "Alt+Space");
     }
 
     #[test]
     fn a_command_with_an_escaped_space_in_its_program_path_is_read() {
         let text = r#"{(modifiers: [Ctrl], key: "j"): Spawn("/home/u/My\\ Code/cosmic-ext-previewer --quick-preview")}"#;
-        assert_eq!(preview_key_in(Some(text)).label(), "Ctrl + J");
+        assert_eq!(preview_key_in(Some(text)).label(), "Ctrl+J");
         assert_eq!(
             shell_words(r"/a/My\ Code/p --quick-preview"),
             ["/a/My Code/p", "--quick-preview"]
