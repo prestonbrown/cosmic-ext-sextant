@@ -177,6 +177,8 @@ pub struct Sextant {
     list_top: usize,
     /// The height asked for the shown surface, so it is resized only when the content changes.
     surface_size: SurfaceSize,
+    /// Set while the search field's text input is being turned on again (`view::search_field`).
+    reenter_text_input: std::cell::Cell<bool>,
     /// The pane as last filled. It is filled after the frame that drew the list,
     /// so it may be for the previous selection for one frame.
     pane: crate::pane::PaneSlot,
@@ -680,6 +682,7 @@ impl Application for Sextant {
             pending_show: None,
             list_top: 0,
             surface_size: SurfaceSize::default(),
+            reenter_text_input: Default::default(),
             pane: crate::pane::PaneSlot::default(),
             preview_label: preview_key.as_ref().map(|k| k.label()),
             preview_key,
@@ -1425,10 +1428,7 @@ impl Sextant {
             // Enter as well as the list.
             .on_tab(Message::Done)
             .on_unfocus(Message::Unfocused);
-        let field: Element<'_, Message> = match &self.preview_key {
-            Some(key) => view::capture_preview_key(input, key.clone()),
-            None => input.into(),
-        };
+        let field = view::search_field(input, self.preview_key.clone(), &self.reenter_text_input);
         let mut body = widget::Column::new()
             .height(Length::Fill)
             .push(view::field(field));

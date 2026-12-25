@@ -2,6 +2,7 @@
 //! headers, rows and the preview pane beside them. Sizes come from [`crate::layout`], so
 //! the surface can be sized to the content before it is drawn.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -233,24 +234,31 @@ impl<'a> From<PanelBackground> for Element<'a, Message> {
     }
 }
 
-/// Wraps the search field so the preview key reaches the app before the field can type it.
-/// Every other event goes to the field untouched, and no message is made for it.
-pub fn capture_preview_key<'a>(
+/// Around the search field: takes the preview key before the field sees it, when there is one,
+/// and turns text input on again when the keyboard comes back from another surface.
+///
+/// The compositor sends text input "enter" then and waits for a new "enable", which the toolkit
+/// sends only when a field starts asking for input. So for one frame the field is not asked
+/// (`reenter` is set until then), and the next frame asks again.
+pub fn search_field<'a>(
     field: impl Into<Element<'a, Message>>,
-    key: crate::previewer::PreviewKey,
+    key: Option<crate::previewer::PreviewKey>,
+    reenter: &'a Cell<bool>,
 ) -> Element<'a, Message> {
-    Element::new(PreviewKeyCapture {
+    Element::new(SearchField {
         content: field.into(),
         key,
+        reenter,
     })
 }
 
-struct PreviewKeyCapture<'a> {
+struct SearchField<'a> {
     content: Element<'a, Message>,
-    key: crate::previewer::PreviewKey,
+    key: Option<crate::previewer::PreviewKey>,
+    reenter: &'a Cell<bool>,
 }
 
-impl Widget<Message, Theme, cosmic::Renderer> for PreviewKeyCapture<'_> {
+impl Widget<Message, Theme, cosmic::Renderer> for SearchField<'_> {
     fn tag(&self) -> advanced::widget::tree::Tag {
         self.content.as_widget().tag()
     }
@@ -322,7 +330,26 @@ impl Widget<Message, Theme, cosmic::Renderer> for PreviewKeyCapture<'_> {
         shell: &mut advanced::Shell<'_, Message>,
         viewport: &cosmic::iced::Rectangle,
     ) {
-        match self.key.press(event) {
+        use cosmic::iced::Event;
+        use cosmic::iced::event::PlatformSpecific;
+        use cosmic::iced::event::wayland::{Event as Wayland, LayerEvent};
+        use cosmic::iced::window;
+        match event {
+            Event::PlatformSpecific(PlatformSpecific::Wayland(Wayland::Layer(
+                LayerEvent::Focused,
+                ..,
+            ))) => {
+                self.reenter.set(true);
+                shell.request_redraw();
+            }
+            // The frame that asks for nothing.
+            Event::Window(window::Event::RedrawRequested(_)) if self.reenter.replace(false) => {
+                shell.request_redraw();
+                return;
+            }
+            _ => {}
+        }
+        match self.key.as_ref().and_then(|key| key.press(event)) {
             Some(crate::previewer::Press::Fresh) => {
                 shell.publish(Message::Preview);
                 shell.capture_event();
