@@ -1,5 +1,7 @@
 //! Built-in actions (lock, sleep, log out, dark mode…) and COSMIC Settings pages.
 
+use std::path::Path;
+
 use cosmic::widget::icon;
 
 use super::{Item, Kind, Outcome, Provider, ProviderId};
@@ -214,26 +216,17 @@ const SETTINGS_PAGES: &[(&str, &str, &[&str])] = &[
 ];
 
 pub struct Actions {
-    clipboard: Option<crate::clipboard::Controls>,
-    /// Where the Super key's shortcut file and saved state live.
+    /// Where the Super key's shortcut file lives.
     config_home: std::path::PathBuf,
-    state_home: std::path::PathBuf,
     fuzzy: Fuzzy,
     action_icons: Vec<icon::Handle>,
     settings_icon: icon::Handle,
 }
 
 impl Actions {
-    pub fn with_clipboard(mut self, c: crate::clipboard::Controls) -> Actions {
-        self.clipboard = Some(c);
-        self
-    }
-
     pub fn new() -> Actions {
         Actions {
-            clipboard: None,
             config_home: crate::superkey::config_home(),
-            state_home: crate::superkey::state_home(),
             fuzzy: Fuzzy::default(),
             action_icons: SYSTEM
                 .iter()
@@ -331,56 +324,34 @@ impl Provider for Actions {
                     .map_or_else(|_| "cosmic-ext-sextant".into(), |p| p.display().to_string());
                 Outcome::Spawn(vec![exe, "settings".into()])
             }
-            Some(Run::ClearClipboard) => match &self.clipboard {
-                Some(c) => {
-                    c.clear(true);
-                    Outcome::Done
-                }
-                None => Outcome::Nothing,
-            },
-            Some(Run::SuperKey(take)) => {
-                let (config, state) = (&self.config_home, &self.state_home);
-                let done = if take {
-                    crate::superkey::take(config, state)
-                } else {
-                    crate::superkey::give_back(config, state)
-                };
-                if done.is_ok() {
-                    crate::superkey::settled(state);
-                }
-                match done {
-                    Ok(()) => crate::ipc::log(if take {
-                        "Super now opens Sextant"
-                    } else {
-                        "Super given back"
-                    }),
-                    Err(e) => crate::ipc::log(&format!("cannot change the Super key: {e}")),
-                }
-                Outcome::Done
-            }
+            Some(Run::ClearClipboard) => Outcome::ClearClipboard,
+            Some(Run::SuperKey(take)) => Outcome::SuperKey(take),
             None => Outcome::Nothing,
         }
     }
 }
 
-/// The search Enter on a hint row types into the field, if the row is a hint.
-/// The hint never changes anything itself: it fills in "super", and the row that
-/// then comes up needs a second Enter, so a reflex Enter cannot rewrite the user's
-/// shortcuts.
-pub fn hint_search(item: &Item) -> Option<&'static str> {
-    (item.key == SUPER_HINT_KEY).then_some("super")
+/// Points Super at Sextant (`take`) or back at what it ran before.
+pub fn set_super_key(take: bool, config_home: &Path, state_home: &Path) -> Result<(), String> {
+    if take {
+        crate::superkey::take(config_home, state_home)?;
+    } else {
+        crate::superkey::give_back(config_home, state_home)?;
+    }
+    crate::superkey::settled(state_home);
+    Ok(())
 }
 
-const SUPER_HINT_KEY: &str = "hint:super";
-
-/// The Super-key hint shown on an empty query for the first few opens.
+/// The first row on an empty query for the first few opens while Super opens something else.
 pub fn super_offer() -> Item {
+    let action = SYSTEM.iter().find(|a| a.id == "super-take");
+    let action = action.expect("the Super key action is in the table");
     Item {
         provider: ProviderId::Actions,
-        key: SUPER_HINT_KEY.to_string(),
-        title: "Super still opens COSMIC Launcher".to_string(),
-        subtitle: Some("To open Sextant with Super, search “super” and press Enter".to_string()),
-        icon: Some(icon::from_name("input-keyboard").size(32).handle()),
+        key: format!("action:{}", action.id),
+        title: action.title.to_string(),
+        subtitle: Some(action.subtitle.to_string()),
+        icon: Some(icon::from_name(action.icon).size(32).handle()),
         score: 0,
         kind: Kind::Action,
     }
@@ -412,7 +383,6 @@ mod tests {
         let root = std::env::temp_dir().join(format!("sextant-actions-{}-{n}", std::process::id()));
         let mut a = Actions::new();
         a.config_home = root.join("config");
-        a.state_home = root.join("state");
         a
     }
 
@@ -440,26 +410,22 @@ mod tests {
     }
 
     #[test]
-    fn the_super_hint_changes_nothing_itself_and_points_at_the_super_search() {
-        let hint = super_offer();
-        assert_eq!(actions().activate(&hint), Outcome::Nothing);
-        assert_eq!(hint_search(&hint), Some("super"));
-        let mut p = actions();
-        let other = p.query("dark").into_iter().next().unwrap();
-        assert_eq!(hint_search(&other), None);
+    fn the_offer_row_is_the_take_action() {
+        let offer = super_offer();
+        assert_eq!(offer.title, "Use Sextant for the Super Key");
+        assert_eq!(actions().activate(&offer), Outcome::SuperKey(true));
     }
 
     #[test]
-    fn the_search_a_hint_points_at_finds_the_take_row() {
-        let mut p = actions();
-        let titles: Vec<String> = p
-            .query(hint_search(&super_offer()).unwrap())
-            .into_iter()
-            .map(|i| i.title)
-            .collect();
-        assert!(
-            titles.iter().any(|t| t == "Use Sextant for the Super Key"),
-            "{titles:?}"
+    fn taking_super_can_be_taken_back() {
+        let a = actions();
+        let (config, state) = (&a.config_home, &a.config_home.with_file_name("state"));
+        set_super_key(true, config, state).unwrap();
+        assert_eq!(crate::superkey::state(config), crate::superkey::State::Ours);
+        set_super_key(false, config, state).unwrap();
+        assert_eq!(
+            crate::superkey::state(config),
+            crate::superkey::State::Theirs
         );
     }
 

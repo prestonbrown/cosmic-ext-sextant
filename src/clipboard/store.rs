@@ -398,19 +398,6 @@ impl Store {
         self.save_index()
     }
 
-    /// Deletes every entry, pinned ones too unless `keep_pinned`.
-    pub fn clear(&mut self, keep_pinned: bool) -> io::Result<()> {
-        let dir = self.dir.clone();
-        self.entries.retain(|e| {
-            let keep = keep_pinned && e.pinned;
-            if !keep {
-                let _ = fs::remove_file(dir.join(blob_name(e.id)));
-            }
-            keep
-        });
-        self.save_index()
-    }
-
     /// Changes how long unpinned entries are kept and applies it now.
     pub fn set_max_age(&mut self, max_age_ms: Option<i64>, now: i64) -> io::Result<()> {
         self.max_age_ms = max_age_ms;
@@ -695,26 +682,6 @@ mod tests {
         }
         assert_eq!(s.len(), 501);
         assert!(s.get(1).is_some());
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn clear_keeps_pinned_only_when_asked() {
-        let dir = scratch("clear");
-        let mut s = Store::open(&dir).unwrap();
-        s.add(Content::Text, "text/plain", b"a", T0).unwrap();
-        s.add(Content::Text, "text/plain", b"b", T0 + 1).unwrap();
-        s.set_pinned(1, true).unwrap();
-        s.clear(true).unwrap();
-        assert_eq!(s.newest_first().len(), 1);
-        s.clear(false).unwrap();
-        assert_eq!(s.len(), 0);
-        let blobs = fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .filter(|f| f.file_name().to_string_lossy().ends_with(".blob"))
-            .count();
-        assert_eq!(blobs, 0);
         fs::remove_dir_all(&dir).unwrap();
     }
 

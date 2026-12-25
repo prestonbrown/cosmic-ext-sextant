@@ -117,6 +117,24 @@ impl Controls {
             .map_or(true, |s| s.entries.iter().any(|e| e.id == id))
     }
 
+    /// When the entry `key` was last copied; none when it is gone.
+    pub fn time_of(&self, key: &str) -> Option<i64> {
+        let id = id_of(key)?;
+        let shared = self.handle.as_ref()?.shared.lock().ok()?;
+        shared.entries.iter().find(|e| e.id == id).map(|e| e.time)
+    }
+
+    /// The entries "clear" removes, as (key, time): all that are not pinned.
+    pub fn unpinned(&self) -> Vec<(String, i64)> {
+        let Some(Ok(shared)) = self.handle.as_ref().map(|h| h.shared.lock()) else {
+            return Vec::new();
+        };
+        let unpinned = shared.entries.iter().filter(|e| !e.pinned);
+        unpinned
+            .map(|e| (format!("clip:{}", e.id), e.time))
+            .collect()
+    }
+
     pub fn delete(&self, key: &str) {
         if let (Some(h), Some(id)) = (&self.handle, id_of(key)) {
             h.send(Cmd::Delete(id));
@@ -134,12 +152,6 @@ impl Controls {
     pub fn set_recording(&self, on: bool) {
         if let Some(h) = &self.handle {
             h.send(Cmd::Recording(on));
-        }
-    }
-
-    pub fn clear(&self, keep_pinned: bool) {
-        if let Some(h) = &self.handle {
-            h.send(Cmd::Clear { keep_pinned });
         }
     }
 }

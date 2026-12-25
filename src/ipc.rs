@@ -1,6 +1,6 @@
 //! The control socket between `cosmic-ext-sextant toggle` and the resident service.
 //!
-//! One line per command: `toggle <µs>`, `show <µs>`, `hide`, `preview`, `clear-clipboard` or `quit`. The number is the
+//! One line per command: `toggle <µs>`, `show <µs>`, `hide`, `preview`, `clear-clipboard`, `undo-clear` or `quit`. The number is the
 //! client's CLOCK_REALTIME send time in microseconds, so the service can log how
 //! long a show took from the key press that caused it. `preview` is the one command the
 //! service answers: `ok` when Sextant is showing, so the key was its to handle, `no` when not.
@@ -22,8 +22,10 @@ pub enum Command {
     /// The preview key, sent on by the previewer. Previews the selected row if it is a
     /// file; the reply says whether Sextant is showing.
     Preview,
-    /// Empties the clipboard history, keeping pinned entries.
+    /// Empties the clipboard history, keeping pinned entries, once the time to undo it is over.
     ClearClipboard,
+    /// Takes that back.
+    UndoClear,
     /// Stops the service.
     Quit,
     /// The service's own word to itself: shows the launcher with the force quit a card
@@ -50,6 +52,7 @@ impl Command {
             "hide" => Command::Hide,
             "preview" => Command::Preview,
             "clear-clipboard" => Command::ClearClipboard,
+            "undo-clear" => Command::UndoClear,
             "quit" => Command::Quit,
             "offered" => Command::Offered { sent_us: sent_us() },
             _ => return None,
@@ -64,6 +67,7 @@ impl Command {
             Command::Hide => "hide\n".to_string(),
             Command::Preview => "preview\n".to_string(),
             Command::ClearClipboard => "clear-clipboard\n".to_string(),
+            Command::UndoClear => "undo-clear\n".to_string(),
             Command::Quit => "quit\n".to_string(),
             Command::Offered { sent_us } => format!("offered {sent_us}\n"),
         }
@@ -212,6 +216,7 @@ mod tests {
             Command::Hide,
             Command::Preview,
             Command::ClearClipboard,
+            Command::UndoClear,
             Command::Quit,
         ] {
             assert_eq!(Command::parse(&c.to_line()), Some(c));

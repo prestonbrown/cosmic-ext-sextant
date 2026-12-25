@@ -25,6 +25,7 @@ use crate::providers::commands::{self, Commands};
 use crate::providers::files::Files;
 use crate::providers::programs::{self, Programs};
 use crate::providers::{Item, Kind, Outcome, Provider, ProviderId, apps::Apps};
+use crate::removal::Held;
 use crate::surface_size::SurfaceSize;
 use crate::thumb_image::Thumb;
 use crate::view;
@@ -90,6 +91,12 @@ pub enum Message {
     /// Ctrl-1..4: show only one kind of result; the same key again shows all.
     SetMode(Mode),
     Escape,
+    /// Takes back what the line with Undo is about.
+    Undo,
+    /// The time to undo what line number `.0` says is over.
+    NoticeExpired(u64),
+    /// The time to undo the history cleared from Settings, clearing number `.0`, is over.
+    ClearExpired(u64),
     /// The compositor configured a new surface.
     Configured(window::Id),
     /// A surface drew a frame.
@@ -114,6 +121,21 @@ impl std::fmt::Debug for Loaded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Loaded")
     }
+}
+
+/// How long the launcher's line with Undo stays.
+const UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(8);
+/// How long a history cleared from Settings is held; longer than the toast there.
+const CLEAR_HELD_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What the line with Undo is about.
+enum Notice {
+    /// What `Sextant::deleted` holds.
+    Removed,
+    /// Super was pointed at Sextant (true) or back.
+    SuperKey(bool),
+    /// Super could not be changed.
+    SuperKeyFailed,
 }
 
 pub struct AiAnswer {
@@ -167,6 +189,14 @@ pub struct Sextant {
     ai: Option<AiAnswer>,
     /// Stops the running question when the answer is dismissed.
     ai_task: Option<cosmic::iced::task::Handle>,
+    /// The line under the search field that says what was just done, and its number.
+    notice: Option<Notice>,
+    notice_n: u64,
+    /// Removed in the launcher: deleted when its line goes.
+    deleted: Held,
+    /// A history cleared from Settings, which shows its own Undo, and the clearing's number.
+    clearing: Held,
+    clearing_n: u64,
     /// Numbers searches, so late rows for an old query are dropped.
     file_search: u64,
     /// Numbers the lookups of a file's apps; a new search makes one under way stale.
@@ -340,7 +370,8 @@ impl Sextant {
             return Task::none();
         }
         self.openers_asked += 1;
-        let ranked = self.engine.search(&self.query, self.mode, now_secs());
+        let mut ranked = self.engine.search(&self.query, self.mode, now_secs());
+        ranked.retain(|i| !self.deleted.hides(i) && !self.clearing.hides(i));
         // The row Enter acts on is chosen from the ranking, then found again
         // among the grouped rows.
         let default = ranked
@@ -560,6 +591,59 @@ impl Sextant {
     }
 
     /// Dismisses the AI answer and stops its tool.
+    /// Shows the line with Undo, for a while.
+    fn say(&mut self, notice: Notice) -> Task<Message> {
+        self.notice = Some(notice);
+        self.notice_n += 1;
+        let n = self.notice_n;
+        cosmic::task::future(async move {
+            tokio::time::sleep(UNDO_FOR).await;
+            Message::NoticeExpired(n)
+        })
+    }
+
+    /// Takes the line away: what it could undo is final.
+    fn end_notice(&mut self) {
+        self.notice = None;
+        let held = std::mem::take(&mut self.deleted);
+        self.delete_held(held);
+    }
+
+    fn delete_held(&mut self, held: Held) {
+        if held.is_empty() {
+            return;
+        }
+        held.delete(
+            |key| self.clip.time_of(key),
+            |key| {
+                self.clip.delete(key);
+                self.pictures.remove(key);
+                self.found_thumbs.remove(key);
+                self.clip_thumb_keys.forget(key);
+            },
+            |command| self.commands.remove(command),
+        );
+    }
+
+    /// Takes the selected row off the list, to be deleted when the line with Undo goes.
+    fn remove_selected(&mut self, hold: impl FnOnce(&mut Held)) -> Task<Message> {
+        if !matches!(self.notice, Some(Notice::Removed)) {
+            self.end_notice();
+        }
+        hold(&mut self.deleted);
+        self.results.remove(self.selected);
+        self.selected = self.selected.min(self.results.len().saturating_sub(1));
+        self.say(Notice::Removed)
+    }
+
+    /// Lists the query's rows again, when there is a list to show them in.
+    fn relist(&mut self) -> Task<Message> {
+        if self.surface.is_none() || self.ai.is_some() || self.open_with.is_some() {
+            return Task::none();
+        }
+        self.refresh()
+    }
+
     fn stop_ai(&mut self) {
         if let Some(h) = self.ai_task.take() {
             h.abort();
@@ -568,6 +652,7 @@ impl Sextant {
     }
 
     fn hide(&mut self) -> Task<Message> {
+        self.end_notice();
         self.stop_ai();
         self.open_with = None;
         self.pending_show = None;
@@ -634,7 +719,7 @@ impl Application for Sextant {
             vec![
                 Box::new(answers),
                 Box::new(windows),
-                Box::new(crate::providers::actions::Actions::new().with_clipboard(clip.clone())),
+                Box::new(crate::providers::actions::Actions::new()),
                 Box::new(crate::providers::web::Web::new()),
                 Box::new(crate::providers::paths::Paths::new()),
                 Box::new(files.clone()),
@@ -678,6 +763,11 @@ impl Application for Sextant {
             openers_asked: 0,
             ai: None,
             ai_task: None,
+            notice: None,
+            notice_n: 0,
+            deleted: Held::default(),
+            clearing: Held::default(),
+            clearing_n: 0,
             file_search: 0,
             pending_show: None,
             list_top: 0,
@@ -764,13 +854,57 @@ impl Sextant {
             }
             Message::Control(Command::ClearClipboard) => {
                 log("clearing the clipboard history, pinned entries kept");
-                self.clip.clear(true);
-                self.commands.clear();
-                self.pictures.clear();
-                self.found_thumbs.retain(|k, _| !k.starts_with("clip:"));
-                self.clip_thumb_keys = Default::default();
+                // One cleared before and not yet deleted goes now.
+                let held = std::mem::take(&mut self.clearing);
+                self.delete_held(held);
+                self.clearing = Held::cleared(self.clip.unpinned(), self.commands.newest_first());
+                self.clearing_n += 1;
+                let n = self.clearing_n;
+                let listed = self.relist();
+                let later = cosmic::task::future(async move {
+                    tokio::time::sleep(CLEAR_HELD_FOR).await;
+                    Message::ClearExpired(n)
+                });
+                Task::batch([listed, later])
+            }
+            Message::Control(Command::UndoClear) => {
+                self.clearing = Held::default();
+                self.relist()
+            }
+            Message::ClearExpired(n) => {
+                if n == self.clearing_n {
+                    let held = std::mem::take(&mut self.clearing);
+                    self.delete_held(held);
+                }
                 Task::none()
             }
+            Message::NoticeExpired(n) => {
+                if n == self.notice_n {
+                    self.end_notice();
+                }
+                Task::none()
+            }
+            Message::Undo => match self.notice.take() {
+                Some(Notice::Removed) => {
+                    self.deleted = Held::default();
+                    self.relist()
+                }
+                Some(Notice::SuperKey(take)) => {
+                    let done = set_super_key(!take);
+                    let listed = self.relist();
+                    match done {
+                        Ok(()) => listed,
+                        Err(e) => {
+                            log(&format!("cannot change the Super key: {e}"));
+                            Task::batch([listed, self.say(Notice::SuperKeyFailed)])
+                        }
+                    }
+                }
+                other => {
+                    self.notice = other;
+                    Task::none()
+                }
+            },
             Message::Settings(config) => {
                 if config != self.config {
                     log("settings changed");
@@ -796,12 +930,11 @@ impl Sextant {
                 if chosen(&self.results, self.selected, self.moved)
                     .is_some_and(|i| commands::is_past(&self.results[i])) =>
             {
-                if let Some(command) = commands::command_of(&self.results[self.selected]) {
-                    self.commands.remove(command);
-                }
-                self.results.remove(self.selected);
-                self.selected = self.selected.min(self.results.len().saturating_sub(1));
-                Task::none()
+                let Some(command) = commands::command_of(&self.results[self.selected]) else {
+                    return Task::none();
+                };
+                let command = command.to_string();
+                self.remove_selected(|held| held.command(&command))
             }
             Message::ProgramsRead => {
                 if self.surface.is_some() && self.ai.is_none() {
@@ -835,12 +968,10 @@ impl Sextant {
                     return Task::none();
                 };
                 if matches!(message, Message::ClipDelete) {
-                    self.clip.delete(&item.key);
-                    self.pictures.remove(&item.key);
-                    self.found_thumbs.remove(&item.key);
-                    self.clip_thumb_keys.forget(&item.key);
-                    self.results.remove(self.selected);
-                    self.selected = self.selected.min(self.results.len().saturating_sub(1));
+                    let Some(time) = self.clip.time_of(&item.key) else {
+                        return Task::none();
+                    };
+                    return self.remove_selected(|held| held.clip(&item.key, time));
                 } else {
                     let pinned = !crate::clipboard::is_pinned(&item);
                     self.clip.pin(&item.key, pinned);
@@ -931,7 +1062,7 @@ impl Sextant {
             Message::Unfocused => Task::none(),
             Message::Page(dir) => {
                 let (entries, heights) = self.lines();
-                let avail = layout::list_height(&heights);
+                let avail = layout::area_height(self.list_area());
                 let rows = layout::rows_in_view(&entries, &heights, self.list_top, avail);
                 self.handle(Message::Move(dir * rows as i32))
             }
@@ -1000,13 +1131,32 @@ impl Sextant {
                 if chosen(&self.results, self.selected, self.moved).is_none() {
                     return Task::none();
                 }
-                if let Some(search) = crate::providers::actions::hint_search(&item) {
-                    return self.handle(Message::Query(search.to_string()));
-                }
                 let outcome = self.engine.activate(&item, now_secs());
                 // Nothing to do (a hint row, a window that just closed): stay open.
                 if outcome == Outcome::Nothing {
                     return Task::none();
+                }
+                // These two stay open: the line with Undo is where they are taken back.
+                match outcome {
+                    Outcome::ClearClipboard => {
+                        self.end_notice();
+                        self.deleted = Held::cleared(self.clip.unpinned(), Vec::new());
+                        let said = self.say(Notice::Removed);
+                        return Task::batch([said, self.relist()]);
+                    }
+                    Outcome::SuperKey(take) => {
+                        let notice = match set_super_key(take) {
+                            Ok(()) => Notice::SuperKey(take),
+                            Err(e) => {
+                                log(&format!("cannot change the Super key: {e}"));
+                                Notice::SuperKeyFailed
+                            }
+                        };
+                        self.end_notice();
+                        let said = self.say(notice);
+                        return Task::batch([said, self.relist()]);
+                    }
+                    _ => {}
                 }
                 let act = match outcome {
                     Outcome::Command(command) => {
@@ -1362,13 +1512,18 @@ impl Sextant {
 
     /// The surface's height for what is listed now.
     fn wanted_surface_height(&self) -> u32 {
-        let list = if self.ai.is_some() {
-            layout::AI_LIST_HEIGHT
-        } else {
-            let (_, heights) = self.lines();
-            layout::list_height(&heights)
-        };
-        layout::surface_height(layout::panel_height(list))
+        layout::surface_height(layout::panel_height(self.list_area()))
+    }
+
+    /// The height of what is under the chips' line.
+    fn list_area(&self) -> u32 {
+        if self.ai.is_some() {
+            return layout::AI_LIST_HEIGHT;
+        }
+        let heights = layout::entries(&self.results)
+            .into_iter()
+            .map(layout::entry_height);
+        layout::list_height(&heights.collect::<Vec<_>>())
     }
 
     /// The list's lines and their heights.
@@ -1393,7 +1548,7 @@ impl Sextant {
                     Some(Entry::Header(_)) if self.clicked != Some(selected) => row - 1,
                     _ => row,
                 };
-                let avail = layout::list_height(&heights);
+                let avail = layout::area_height(self.list_area());
                 self.list_top = layout::keep_visible(&heights, self.list_top, first, row, avail);
             }
         } else {
@@ -1441,9 +1596,19 @@ impl Sextant {
             );
             return view::panel(pal, height, body);
         }
-        let (entries, heights) = self.lines();
-        let list = layout::list_height(&heights);
+        let (entries, _) = self.lines();
+        let list = self.list_area();
+        let notice = self.notice.as_ref().map(|n| match n {
+            Notice::Removed => (self.deleted.label(), true),
+            Notice::SuperKey(true) => ("Super opens Sextant".to_string(), true),
+            Notice::SuperKey(false) => ("Super opens COSMIC Launcher".to_string(), true),
+            Notice::SuperKeyFailed => ("Could not change the Super key".to_string(), false),
+        });
         body = body.push(match &self.open_with {
+            _ if notice.is_some() => {
+                let (text, undo) = notice.unwrap_or_default();
+                view::notice_line(pal, text, undo)
+            }
             Some(choosing) => {
                 view::open_with_line(pal, choosing.file_name(), !self.results.is_empty())
             }
@@ -1545,6 +1710,9 @@ fn key_message(event: Event, _status: event::Status, _window: window::Id) -> Opt
             Some(Message::SetMode(Mode::BROWSE[n - 1]))
         }
         Key::Character(c) if modifiers.control() && c == "p" => Some(Message::Move(-1)),
+        Key::Character(c) if modifiers.control() && c.eq_ignore_ascii_case("z") => {
+            Some(Message::Undo)
+        }
         _ => None,
     }
 }
@@ -1743,8 +1911,26 @@ fn run(outcome: Outcome) -> Task<Message> {
             Message::Done
         }),
         // Carried out by the app, which holds the window list.
-        Outcome::Stop { .. } | Outcome::Done | Outcome::Nothing => Task::none(),
+        Outcome::Stop { .. }
+        | Outcome::ClearClipboard
+        | Outcome::SuperKey(_)
+        | Outcome::Done
+        | Outcome::Nothing => Task::none(),
     }
+}
+
+fn set_super_key(take: bool) -> Result<(), String> {
+    let (config, state) = (
+        crate::superkey::config_home(),
+        crate::superkey::state_home(),
+    );
+    crate::providers::actions::set_super_key(take, &config, &state)?;
+    log(if take {
+        "Super now opens Sextant"
+    } else {
+        "Super given back"
+    });
+    Ok(())
 }
 
 /// The row Enter acts on before the user moves: the first one, except that

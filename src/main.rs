@@ -26,6 +26,7 @@ mod open_with;
 mod pane;
 mod previewer;
 mod providers;
+mod removal;
 mod settings;
 mod store;
 mod superkey;

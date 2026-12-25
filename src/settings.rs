@@ -30,6 +30,8 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const CUSTOM_CHECK_WAIT: Duration = Duration::from_secs(30);
 /// How long Settings waits for the keyring.
 const KEYRING_WAIT: Duration = Duration::from_secs(15);
+/// How long a toast with Undo stays. A cleared history is held a while longer by the service.
+const TOAST_FOR: Duration = Duration::from_secs(5);
 /// Offered clipboard retentions, in days; 0 is forever.
 const KEEP_DAYS: [u32; 5] = [1, 7, 30, 90, 0];
 
@@ -61,6 +63,8 @@ pub enum Message {
     Recording(bool),
     Keep(usize),
     ClearHistory,
+    UndoClear(widget::ToastId),
+    CloseToast(widget::ToastId),
     Provider(crate::providers::ProviderId, bool),
     SuperKey(bool),
     ToggleAbout,
@@ -80,6 +84,7 @@ pub struct Settings {
     /// The result line under Check, or under Clear history.
     check: Option<String>,
     cleared: Option<String>,
+    toasts: widget::Toasts<Message>,
     /// The API key being typed. Never saved anywhere but the keyring.
     key_text: String,
     key_shown: bool,
@@ -235,10 +240,10 @@ pub async fn check(config: Config, found: Found) -> String {
     }
 }
 
-/// Asks the running service to empty the clipboard history (pinned stay).
-pub fn send_clear() -> std::io::Result<()> {
+/// Sends the running service a command.
+fn send(command: Command) -> std::io::Result<()> {
     let mut s = std::os::unix::net::UnixStream::connect(ipc::socket_path())?;
-    s.write_all(Command::ClearClipboard.to_line().as_bytes())
+    s.write_all(command.to_line().as_bytes())
 }
 
 impl Settings {
@@ -351,6 +356,14 @@ impl Settings {
         })
     }
 
+    /// A toast with Undo, which `undo` makes the message of.
+    fn say_undoable(&mut self, text: &str, undo: fn(widget::ToastId) -> Message) -> Task<Message> {
+        let toast = widget::Toast::new(text)
+            .action("Undo".to_string(), undo)
+            .duration(TOAST_FOR);
+        self.toasts.push(toast).map(cosmic::Action::App)
+    }
+
     fn refresh_labels(&mut self) {
         self.tools = tool_options(&self.found, &self.config.ai_tool);
         self.tool_labels = self.tools.iter().map(|(_, l)| l.clone()).collect();
@@ -386,6 +399,7 @@ impl Application for Settings {
             keep_labels: Vec::new(),
             check: None,
             cleared: None,
+            toasts: widget::Toasts::new(Message::CloseToast),
             key_text: String::new(),
             key_shown: false,
             key_line: None,
@@ -512,12 +526,20 @@ impl Application for Settings {
                     self.refresh_labels();
                 }
             }
-            Message::ClearHistory => {
-                self.cleared = Some(match send_clear() {
-                    Ok(()) => "History cleared. Pinned entries stay.".into(),
-                    Err(e) => format!("Sextant is not running: {e}"),
-                });
+            Message::ClearHistory => match send(Command::ClearClipboard) {
+                Ok(()) => {
+                    self.cleared = None;
+                    return self.say_undoable("History cleared", Message::UndoClear);
+                }
+                Err(e) => self.cleared = Some(format!("Sextant is not running: {e}")),
+            },
+            Message::UndoClear(id) => {
+                self.toasts.remove(id);
+                if let Err(e) = send(Command::UndoClear) {
+                    self.cleared = Some(format!("Sextant is not running: {e}"));
+                }
             }
+            Message::CloseToast(id) => self.toasts.remove(id),
             Message::Provider(id, on) => {
                 let mut off = self.config.clone();
                 off.set_provider(id, on);
@@ -644,7 +666,7 @@ impl Application for Settings {
             .add(
                 settings::item::builder("Clear history")
                     .description("Copies and commands run with >.")
-                    .control(widget::button::destructive("Clear").on_press(Message::ClearHistory)),
+                    .control(widget::button::standard("Clear").on_press(Message::ClearHistory)),
             );
         if let Some(line) = &self.cleared {
             clipboard = clipboard.add(widget::text::caption(line.clone()));
@@ -683,12 +705,13 @@ impl Application for Settings {
             key.into(),
             about_entry(),
         ]);
-        widget::container(widget::scrollable(
+        let page: Element<'_, Message> = widget::container(widget::scrollable(
             widget::container(page).padding([0, 16, 16, 16]),
         ))
         .width(Length::Fill)
         .height(Length::Fill)
-        .into()
+        .into();
+        widget::toaster(&self.toasts, page)
     }
 }
 
@@ -840,6 +863,7 @@ mod tests {
             keep_labels: Vec::new(),
             check: None,
             cleared: None,
+            toasts: widget::Toasts::new(Message::CloseToast),
             key_text: String::new(),
             key_shown: false,
             key_line: None,

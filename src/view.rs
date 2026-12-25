@@ -549,7 +549,7 @@ pub fn chips<'a>(pal: Palette, active: Mode) -> Element<'a, Message> {
             .push(widget::text::caption(mode.label()).class(text_color(label)));
         if n > 0 {
             content = content
-                .push(widget::text::caption(format!("Ctrl + {n}")).class(text_color(pal.faint)));
+                .push(widget::text::caption(format!("Ctrl+{n}")).class(text_color(pal.faint)));
         }
         let chip = widget::container(content)
             .padding([layout::CHIP_PAD_Y, layout::CHIP_PAD_X])
@@ -561,6 +561,34 @@ pub fn chips<'a>(pal: Palette, active: Mode) -> Element<'a, Message> {
     }
     widget::container(row)
         .padding([0, layout::CHIPS_PAD_X])
+        .width(Length::Fill)
+        .height(Length::Fixed(layout::CHIPS_HEIGHT as f32))
+        .align_y(Alignment::Start)
+        .into()
+}
+
+/// The line in the chips' place after something was done that can be taken back: what it
+/// was, and Undo. Nothing else in the panel moves for it.
+pub fn notice_line<'a>(pal: Palette, text: String, undo: bool) -> Element<'a, Message> {
+    let mut line = widget::Row::new()
+        .spacing(layout::CHIP_GAP)
+        .push(one_line(
+            widget::text::caption(text).class(text_color(pal.muted)),
+        ))
+        .push(widget::Space::new().width(Length::Fill));
+    if undo {
+        line = line
+            .push(widget::text::caption("Ctrl+Z").class(text_color(pal.faint)))
+            .push(text_button(
+                pal.accent,
+                pal.accent,
+                widget::text::caption("Undo").into(),
+                Length::Shrink,
+                Message::Undo,
+            ));
+    }
+    widget::container(line)
+        .padding([layout::CHIP_PAD_Y, layout::CHIPS_PAD_X])
         .width(Length::Fill)
         .height(Length::Fixed(layout::CHIPS_HEIGHT as f32))
         .align_y(Alignment::Start)
@@ -584,7 +612,7 @@ pub fn open_with_line<'a>(pal: Palette, file: &str, found: bool) -> Element<'a, 
         .push(text_button(
             pal.faint,
             pal.accent,
-            widget::text::caption("Escape goes back").into(),
+            widget::text::caption("Esc goes back").into(),
             Length::Shrink,
             Message::Escape,
         ));
