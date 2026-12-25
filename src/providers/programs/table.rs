@@ -15,6 +15,8 @@ pub struct Proc {
     pub tty: u32,
     /// The kernel's short name, at most 15 bytes.
     pub comm: String,
+    /// `name` is the short name, which may have lost its end.
+    pub cut: bool,
     /// The program's name as people know it.
     pub name: String,
     /// The unified cgroup path.
@@ -71,8 +73,10 @@ pub const SEXTANT: &str = "io.github.prestonbrown.cosmic-ext-sextant";
 /// which are known by their own process names.
 pub const COMMAND_UNIT: &str = "sextant-command";
 /// The kernel cuts a process's short name to this many bytes.
-const SHORT_NAME: usize = 15;
+pub const SHORT_NAME: usize = 15;
 const TMUX_SERVER: &str = "tmux: server";
+/// What a screen server is called here; its own name is the client\'s.
+const SCREEN_SERVER: &str = "screen server";
 /// What apps start beside themselves under names of their own.
 const HELPERS: &[&str] = &[
     "crashpad",
@@ -221,8 +225,12 @@ fn cut(name: &str) -> &[u8] {
     &name.as_bytes()[..name.len().min(SHORT_NAME)]
 }
 
-fn desktop_name(name: &str) -> bool {
-    DESKTOP.iter().any(|d| cut(d) == cut(name))
+/// Whether `name` is on the never list; a `short` name also stands for the longer ones it
+/// may have been cut from.
+fn desktop_name(name: &str, short: bool) -> bool {
+    DESKTOP
+        .iter()
+        .any(|d| *d == name || (short && cut(d) == name.as_bytes()))
         || DESKTOP_PREFIXES.iter().any(|p| name.starts_with(p))
         || name.contains("polkit")
 }
@@ -263,8 +271,8 @@ fn protected(procs: &[Proc], by_pid: &HashMap<i32, &Proc>, apps: &[Desk], me: Me
                 || p.uid != me.uid
                 || p.pid == me.pid
                 || p.name == "cosmic-ext-sextant"
-                || desktop_name(&p.name)
-                || unit_app(&p.cgroup).is_some_and(|id| desktop_name(&id))
+                || desktop_name(&p.name, p.cut)
+                || unit_app(&p.cgroup).is_some_and(|id| desktop_name(&id, false))
                 || desktop_place(&p.cgroup, me.uid)
         })
         .map(|p| p.pid)
@@ -310,6 +318,28 @@ fn on_pty(p: &Proc) -> bool {
     (136..=143).contains(&(p.tty >> 8 & 0xfff))
 }
 
+/// A terminal multiplexer's server: everything in its sessions ends with it.
+fn server(p: &Proc) -> bool {
+    p.name == TMUX_SERVER || p.name == SCREEN_SERVER
+}
+
+/// Screen's server and the client that shows it are both `screen`: the server is the one
+/// that started something else.
+fn name_screen_servers(procs: &[Proc]) -> Vec<Proc> {
+    let servers: HashSet<i32> = procs
+        .iter()
+        .filter(|p| p.name != "screen")
+        .map(|p| p.ppid)
+        .collect();
+    let mut out = procs.to_vec();
+    for p in &mut out {
+        if p.name.eq_ignore_ascii_case("screen") && servers.contains(&p.pid) {
+            p.name = SCREEN_SERVER.to_string();
+        }
+    }
+    out
+}
+
 fn bare_shell(p: &Proc) -> bool {
     SHELLS.contains(&p.comm.as_str())
 }
@@ -332,15 +362,16 @@ fn helps(name: &str, id: &str, apps: &[Desk]) -> bool {
 
 /// The processes that make up the app whose unit they are in: the unit's first process,
 /// what descends from it, and what carries a name of the app's. The rest of a unit is what
-/// a terminal or launcher left behind, each a program of its own.
-fn families(procs: &[Proc], by_pid: &HashMap<i32, &Proc>, apps: &[Desk]) -> HashSet<i32> {
+/// a terminal or launcher left behind, each a program of its own. Each member is given with
+/// the unit's first process.
+fn families(procs: &[Proc], by_pid: &HashMap<i32, &Proc>, apps: &[Desk]) -> HashMap<i32, i32> {
     let mut units: HashMap<&str, Vec<&Proc>> = HashMap::new();
     for p in procs {
-        if unit_app(&p.cgroup).is_some_and(|id| id != SEXTANT) && p.name != TMUX_SERVER {
+        if unit_app(&p.cgroup).is_some_and(|id| id != SEXTANT) && !server(p) {
             units.entry(&p.cgroup).or_default().push(p);
         }
     }
-    let mut out = HashSet::new();
+    let mut out = HashMap::new();
     for (cgroup, members) in units {
         let Some(id) = unit_app(cgroup) else { continue };
         let Some(first) = members.iter().min_by_key(|p| (p.start, p.pid)) else {
@@ -348,13 +379,15 @@ fn families(procs: &[Proc], by_pid: &HashMap<i32, &Proc>, apps: &[Desk]) -> Hash
         };
         let under_first = |p: &Proc| {
             chain(p, by_pid)
-                .take_while(|q| q.name != TMUX_SERVER)
+                .take_while(|q| !server(q))
                 .any(|q| q.pid == first.pid)
         };
         let own_names: HashSet<String> = members
             .iter()
             .filter(|p| under_first(p) && !chain(p, by_pid).any(on_pty))
             .map(|p| p.name.to_lowercase())
+            // A shell or an interpreter says nothing about whose it is.
+            .filter(|n| !runner(n) && !SHELLS.contains(&n.as_str()))
             .collect();
         out.extend(
             members
@@ -364,10 +397,30 @@ fn families(procs: &[Proc], by_pid: &HashMap<i32, &Proc>, apps: &[Desk]) -> Hash
                         || own_names.contains(&p.name.to_lowercase())
                         || helps(&p.name, &id, apps)
                 })
-                .map(|p| p.pid),
+                .map(|p| (p.pid, first.pid)),
         );
     }
     out
+}
+
+/// The nearest of `p` and its ancestors that is another app, started by the app `id` whose
+/// unit's first process is `first`.
+fn started_app(
+    p: &Proc,
+    id: &str,
+    first: i32,
+    by_pid: &HashMap<i32, &Proc>,
+    apps: &[Desk],
+) -> Option<i32> {
+    let first_name = by_pid.get(&first).map(|f| f.name.as_str());
+    chain(p, by_pid)
+        .take_while(|q| q.pid != first)
+        .find(|q| {
+            desk(apps, &q.name).is_some()
+                && !helps(&q.name, id, apps)
+                && first_name != Some(q.name.as_str())
+        })
+        .map(|q| q.pid)
 }
 
 /// `p` and its ancestors within its unit.
@@ -390,19 +443,24 @@ fn home(
     p: &Proc,
     by_pid: &HashMap<i32, &Proc>,
     never: &HashSet<i32>,
-    family: &HashSet<i32>,
+    family: &HashMap<i32, i32>,
+    apps: &[Desk],
 ) -> Home {
-    // A tmux server outlives the terminal it was started from.
-    if p.name == TMUX_SERVER {
+    // A tmux or screen server outlives the terminal it was started from.
+    if server(p) {
         return Home::Tree(p.pid);
     }
     // What runs in a terminal is its own program, not part of the terminal.
     if let Some(id) = unit_app(&p.cgroup)
         && id != SEXTANT
-        && family.contains(&p.pid)
+        && let Some(&first) = family.get(&p.pid)
         && !chain(p, by_pid).any(on_pty)
     {
-        return Home::Unit(id);
+        // An app the app started is a program of its own, with what is below it.
+        return match started_app(p, &id, first, by_pid, apps) {
+            Some(app) => Home::Tree(app),
+            None => Home::Unit(id),
+        };
     }
     if bare_shell(p) {
         return Home::Nowhere;
@@ -414,9 +472,13 @@ fn home(
         };
         if never.contains(&parent.pid)
             || bare_shell(parent)
-            || parent.name == TMUX_SERVER
+            || server(parent)
             || parent.cgroup != root.cgroup
             || (on_pty(root) && parent.tty != root.tty)
+            // An app is not part of what started it.
+            || desk(apps, &root.name).is_some_and(|app| {
+                desk(apps, &parent.name).is_none_or(|other| other.id != app.id)
+            })
         {
             break;
         }
@@ -543,12 +605,13 @@ fn copies(processes: &[(i32, u64)], by_pid: &HashMap<i32, &Proc>) -> usize {
 
 /// The programs that can be stopped. `windows` holds one app ID per open window.
 pub fn programs(procs: &[Proc], windows: &[String], apps: &[Desk], me: Me) -> Vec<Program> {
+    let procs = &name_screen_servers(procs);
     let by_pid: HashMap<i32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
     let never = protected(procs, &by_pid, apps, me);
     let family = families(procs, &by_pid, apps);
     let mut out = BTreeMap::new();
     for p in procs.iter().filter(|p| !never.contains(&p.pid)) {
-        let (name, script) = match home(p, &by_pid, &never, &family) {
+        let (name, script) = match home(p, &by_pid, &never, &family, apps) {
             Home::Unit(id) => (id, None),
             Home::Tree(root) => (by_pid[&root].name.clone(), by_pid[&root].script.as_deref()),
             Home::Nowhere => continue,
@@ -556,7 +619,7 @@ pub fn programs(procs: &[Proc], windows: &[String], apps: &[Desk], me: Me) -> Ve
         let program = entry(&mut out, &name, desk(apps, &name), script);
         program.processes.push((p.pid, p.start));
         program.memory += p.memory;
-        if p.name == TMUX_SERVER {
+        if server(p) {
             program.ends += tree_size(p.pid, procs, &by_pid);
         }
     }
@@ -582,7 +645,7 @@ pub fn programs(procs: &[Proc], windows: &[String], apps: &[Desk], me: Me) -> Ve
         program.windows.push(app_id.clone());
         program.app = true;
     }
-    // A window that no process answers to may be any app's that shows none.
+    // A window that no process answers to may be any program's that shows none.
     let stray = windows.iter().any(String::is_empty)
         || out
             .values()
@@ -592,7 +655,7 @@ pub fn programs(procs: &[Proc], windows: &[String], apps: &[Desk], me: Me) -> Ve
     for p in &mut out {
         p.processes.sort_unstable();
         p.copies = copies(&p.processes, &by_pid);
-        p.ends_unasked = stray && p.app && p.windows.is_empty() && !p.processes.is_empty();
+        p.ends_unasked = stray && p.windows.is_empty() && !p.processes.is_empty();
     }
     out
 }

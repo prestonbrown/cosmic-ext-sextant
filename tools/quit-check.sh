@@ -29,11 +29,20 @@ CHECKS=0
 
 say() { echo "$(date +%H:%M:%S.%3N) $*"; }
 ok() { CHECKS=$((CHECKS + 1)); say "ok    $*"; }
-bad() { CHECKS=$((CHECKS + 1)); say "FAIL  $*"; FAILS=$((FAILS + 1)); }
+# The first failure keeps what the service had said, before a restart writes over it.
+bad() {
+    CHECKS=$((CHECKS + 1))
+    say "FAIL  $*"
+    FAILS=$((FAILS + 1))
+    [ "$FAILS" -gt 1 ] && return
+    cp "$WORK/sock.log" "$SHOTS/../quit-check-first-failure.log" 2>/dev/null
+    running "$SERVICE" || say "      the service is no longer running"
+}
 check() { local what=$1; shift; if "$@"; then ok "$what"; else bad "$what"; fi; }
 # A process that has ended but is not yet reaped is not running.
 running() { [ -r "/proc/$1/stat" ] && ! grep -q ') [ZX] ' "/proc/$1/stat"; }
 gone() { for _ in $(seq 100); do running "$1" || return 0; sleep 0.1; done; return 1; }
+alive() { for pid in "$@"; do running "$pid" || return 1; done; }
 logged() { for _ in $(seq 100); do grep -qF -- "$1" "$2" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
 
 declare -a STARTED=()
@@ -75,10 +84,32 @@ for name in zzkeeper zzclassed zzstray; do cp "$WORK/bin/zzeditor" "$WORK/bin/$n
 # Programs without windows.
 printf '#!/usr/bin/python3\nimport time\ntime.sleep(600)\n' > "$WORK/bin/zzdaemon"
 cp "$WORK/bin/zzdaemon" "$WORK/bin/zzbystander"
+cp "$WORK/bin/zzdaemon" "$WORK/bin/zzdaemon-too"
 # An app that shows no window.
 cp "$WORK/bin/zzdaemon" "$WORK/bin/zzresident"
 # A background program that ignores being asked to quit.
 printf '#!/bin/bash\ntrap "" TERM\nwhile :; do sleep 1; done\n' > "$WORK/bin/zzclinger"
+# The desktop's settings app and its daemon, whose names the kernel cuts to the same.
+cp "$WORK/bin/zzdaemon" "$WORK/bin/cosmic-settings"
+cp "$WORK/bin/zzdaemon" "$WORK/bin/cosmic-settings-daemon"
+# An app that starts another app.
+cp "$WORK/bin/zzdaemon" "$WORK/bin/zzchild"
+cat > "$WORK/bin/zzparent" <<PY
+#!/usr/bin/python3
+import subprocess, time
+child = subprocess.Popen(["$WORK/bin/zzchild"])
+open("$WORK/child.pid", "w").write(str(child.pid))
+time.sleep(600)
+PY
+# A process that goes by the name of a tmux server, with something running under it.
+cat > "$WORK/bin/zzmux" <<PY
+#!/usr/bin/python3
+import ctypes, subprocess, time
+child = subprocess.Popen(["sleep", "600"])
+open("$WORK/mux-child.pid", "w").write(str(child.pid))
+ctypes.CDLL(None).prctl(15, b"tmux: server", 0, 0, 0)
+time.sleep(600)
+PY
 # A terminal that records what it is given and runs it with no one at the keyboard.
 cat > "$WORK/bin/zzterm" <<TERMINAL
 #!/bin/sh
@@ -88,7 +119,8 @@ shift
 TERMINAL
 chmod +x "$WORK"/bin/*
 echo "alias zzalias='echo from-the-alias'" > "$WORK/home/.bashrc"
-for name in zzeditor:Zzeditor zzkeeper:Zzkeeper zzclassed:Zzclassed zzresident:Zzresident; do
+for name in zzeditor:Zzeditor zzkeeper:Zzkeeper zzclassed:Zzclassed zzresident:Zzresident \
+    zzparent:Zzparent zzchild:Zzchild; do
     printf '[Desktop Entry]\nType=Application\nName=%s\nIcon=accessories-text-editor\nExec=%s\n' \
         "${name#*:}" "$WORK/bin/${name%:*}" > "$WORK/data/applications/zz.standin.${name%:*}.desktop"
 done
@@ -178,7 +210,8 @@ for _ in $(seq 100); do [ -e "$WORK/notifications.ready" ] && break; sleep 0.1; 
 
 serve() {
     "${private[@]}" "$BIN" serve > "$WORK/sock.log" 2>&1 &
-    STARTED+=($!)
+    SERVICE=$!
+    STARTED+=("$SERVICE")
     for _ in $(seq 100); do [ -S "$WORK/sock" ] && break; sleep 0.05; done
     logged 'loaded ' "$WORK/sock.log" || { echo "quit-check: the service did not start" >&2; cat "$WORK/sock.log" >&2; exit 2; }
     sleep 1
@@ -197,7 +230,19 @@ stand_in() { # stand_in VARIABLE NAME [ARG]: starts one and puts its process id 
 # Keys are typed inside the nested desktop: it reads another compositor's virtual keyboard
 # by key number, with the wrong layout.
 keys() { "${private[@]}" wtype "$@"; }
-ask() { ctl show; sleep 1; keys -d 5 -- "$1"; sleep 1.5; }
+# What the service has logged so far: waiting for one more outlasts a loaded machine.
+count() { grep -c -- "$1" "$WORK/sock.log" 2>/dev/null; }
+more() { for _ in $(seq 200); do [ "$(count "$1")" -gt "$2" ] && return 0; sleep 0.1; done; return 1; }
+ask() {
+    local read
+    dismiss
+    read=$(count 'read [0-9]* programs')
+    ctl show
+    sleep 1
+    keys -d 5 -- "$1"
+    case $1 in kill* | quit*) more 'read [0-9]* programs' "$read" ;; esac
+    sleep 1.5
+}
 enter() { keys -k Return; sleep 0.5; }
 # A modifier is held as a key: the nested desktop takes no modifier state from the typist.
 held() { keys -M "$1" -P "$2" -s 100 -k "$3" -s 100 -p "$2" -m "$1"; sleep 0.5; }
@@ -281,6 +326,59 @@ ask "kill zzclinger"; enter
 check "kill ended it" gone "$SECOND"
 check "the bystander was never touched" running "$BYSTANDER"
 
+say "--- with no window to show, a click on the card offers the force quit in the launcher"
+stand_in HELD zzclinger
+sleep 1
+: > "$WORK/notifications.log"
+ask "quit zzclinger"; enter
+check "a notification says it is still running" logged "zzclinger is still running" "$WORK/notifications.log"
+stand_in LATER zzclinger
+frames=$(count 'first frame')
+: > "$WORK/click"
+check "the click shows the launcher" more 'first frame' "$frames"
+sleep 2
+vdesk shot "$SHOTS/force-offered-dark.png"
+enter; sleep 1
+check "the offered row is not chosen: Enter alone forces nothing" alive "$HELD" "$LATER"
+keys -k Down; enter
+check "after Down, Enter forces the run the card was about" gone "$HELD"
+sleep 1
+check "and not one started since the quit" running "$LATER"
+dismiss
+ask "kill zzclinger"; enter
+check "kill ends the later one" gone "$LATER"
+
+say "--- an app another app started is its own program"
+with_child() { # starts zzparent; PARENT and CHILD hold the two process ids
+    rm -f "$WORK/child.pid"
+    stand_in PARENT zzparent
+    sleep 2
+    CHILD=$(cat "$WORK/child.pid") && STARTED+=("$CHILD")
+}
+with_child
+ask "kill zzchild"; enter
+check "the app it started has its own row" gone "$CHILD"
+check "which leaves the first app running" running "$PARENT"
+ask "kill zzparent"; enter
+check "kill ends the first app" gone "$PARENT"
+with_child
+# Once its parent ends, the child is no longer this script's and is not listed.
+ask "kill zzparent"; vdesk shot "$SHOTS/kill-parent-dark.png"; enter
+check "kill ends the app" gone "$PARENT"
+sleep 1
+check "and leaves the app it started" running "$CHILD"
+kill -KILL "$CHILD" 2>/dev/null
+
+say "--- quit on a server that ends other programs waits"
+stand_in MUX zzmux
+sleep 2
+MUXED=$(cat "$WORK/mux-child.pid") && STARTED+=("$MUXED")
+ask "quit tmux"; vdesk shot "$SHOTS/quit-server-dark.png"; enter; sleep 1
+check "Enter alone does not end the server" running "$MUX"
+dismiss
+ask "quit tmux"; keys -k Down; enter
+check "chosen, it ends" gone "$MUX"
+
 say "--- commands"
 history=$WORK/state/cosmic-ext-sextant/commands.txt
 ask "> zzalias"; enter
@@ -327,8 +425,11 @@ echo '["Web"]' > "$setting/providers_off"
 serve
 stand_in RESIDENT zzresident
 stand_in STRAY zzstray
+stand_in SETTINGS cosmic-settings
+stand_in SETTINGSD cosmic-settings-daemon
+stand_in LONER zzdaemon
+stand_in SIGNALED zzdaemon-too
 sleep 3
-alive() { for pid in "$@"; do running "$pid" || return 1; done; }
 for words in "kill" "kill " "quit " "quit zzresident"; do
     ask "$words"; enter; sleep 1
     check "Enter on '$words' stopped nothing" alive "$RESIDENT" "$STRAY" "$BYSTANDER" "$CLASSED"
@@ -341,6 +442,27 @@ dismiss
 ask "quit zzresident"; vdesk shot "$SHOTS/quit-unasked-dark.png"
 keys -k Down; enter
 check "chosen, an app that ends without asking ends" gone "$RESIDENT"
+
+say "--- while a window has no owner, a program with no desktop entry waits too"
+ask "quit zzdaemon"; enter; sleep 1
+check "Enter alone did not end it" running "$LONER"
+dismiss
+for words in "kill -" "kill ." "kill (" "kill -9"; do
+    ask "$words"; enter; sleep 1
+    check "Enter on '$words' stopped nothing" alive "$LONER" "$SIGNALED" "$SETTINGS" "$BYSTANDER"
+    dismiss
+done
+ask "kill -9 zzdaemon-too"; enter
+check "a signal before the name is left out" gone "$SIGNALED"
+check "and only the named one ends" running "$LONER"
+
+say "--- the settings app is offered, its daemon never"
+ask "kill cosmic-settings-daemon"; enter; sleep 1
+check "the daemon is not offered" alive "$SETTINGSD" "$SETTINGS"
+dismiss
+ask "kill cosmic-settings"; vdesk shot "$SHOTS/kill-settings-dark.png"; keys -k Down; keys -k Up; enter
+check "the settings app is" gone "$SETTINGS"
+check "and the daemon stays" running "$SETTINGSD"
 rm -f "$setting/providers_off"
 
 say "--- a real terminal stays open"

@@ -15,7 +15,7 @@ const APP: &str = "io.github.prestonbrown.cosmic-ext-sextant";
 /// The button's action; "default" is a click on the card itself.
 const ACTION: &str = "do";
 /// How long a card's button is answered.
-const ANSWERED_FOR: Duration = Duration::from_secs(5 * 60);
+pub const ANSWERED_FOR: Duration = Duration::from_secs(5 * 60);
 /// The reason COSMIC gives a card that left the screen and stays in the history.
 const EXPIRED: u32 = 1;
 
@@ -36,9 +36,9 @@ pub fn say(summary: &str, body: &str) {
 }
 
 /// Posts a notification with the button `action`. True when the button was chosen; a click
-/// on the card calls `show` and forces nothing. Blocks until the card is answered, closed,
+/// on the card calls `show` and forces nothing, ending the wait when that says false. Blocks until the card is answered, closed,
 /// too old, or the notification service that holds it is replaced: for a thread of its own.
-pub fn ask(summary: &str, body: &str, action: &str, show: impl Fn()) -> bool {
+pub fn ask(summary: &str, body: &str, action: &str, show: impl Fn() -> bool) -> bool {
     let asked = Connection::session()
         .and_then(|conn| ask_on(&conn, summary, body, action, ANSWERED_FOR, show));
     asked.unwrap_or_else(|e| {
@@ -53,7 +53,7 @@ fn ask_on(
     body: &str,
     action: &str,
     limit: Duration,
-    show: impl Fn(),
+    show: impl Fn() -> bool,
 ) -> zbus::Result<bool> {
     // Subscribed before the owner is read and the card posted, so neither a change of
     // owner nor an instant answer is missed.
@@ -69,17 +69,28 @@ fn ask_on(
     loop {
         match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(Event::Action(n, key)) if n == id && key == ACTION => return Ok(true),
-            Ok(Event::Action(n, key)) if n == id && key == "default" => show(),
+            Ok(Event::Action(n, key)) if n == id && key == "default" => {
+                if !show() {
+                    return Ok(close(conn, id));
+                }
+            }
             Ok(Event::Closed(n, reason)) if n == id && reason != EXPIRED => return Ok(false),
             Ok(Event::Gone) => return Ok(false),
             Ok(_) => {}
-            Err(_) => {
-                // Taken down, so it offers nothing that no one would hear.
-                let _: zbus::Result<()> = notifications(conn)?.call("CloseNotification", &(id,));
-                return Ok(false);
-            }
+            Err(_) => return Ok(close(conn, id)),
         }
     }
+}
+
+/// Takes a card down, so it offers nothing that no one would hear. Always false: the
+/// button was not chosen.
+fn close(conn: &Connection, id: u32) -> bool {
+    let closed: zbus::Result<()> =
+        notifications(conn).and_then(|p| p.call("CloseNotification", &(id,)));
+    if let Err(e) = closed {
+        log(&format!("cannot take a notification down: {e}"));
+    }
+    false
 }
 
 #[cfg(test)]
@@ -160,6 +171,7 @@ mod tests {
     /// often the window was shown.
     fn ask_with(
         limit: Duration,
+        stay: bool,
         user: impl FnOnce(&PrivateBus, &Connection) -> Option<Connection>,
     ) -> (bool, usize, Arc<Mutex<Seen>>) {
         let bus = PrivateBus::empty();
@@ -170,6 +182,7 @@ mod tests {
         let waiting = std::thread::spawn(move || {
             ask_on(&client, "a", "b", "Force quit", limit, || {
                 count.fetch_add(1, Ordering::SeqCst);
+                stay
             })
             .unwrap()
         });
@@ -191,7 +204,7 @@ mod tests {
 
     #[test]
     fn only_the_button_chooses_and_a_click_on_the_card_shows_the_window() {
-        let (chosen, shown, seen) = ask_with(LONG, |_, conn| {
+        let (chosen, shown, seen) = ask_with(LONG, true, |_, conn| {
             emit(conn, "ActionInvoked", (1u32, "default"));
             emit(conn, "NotificationClosed", (1u32, 2u32));
             None
@@ -201,7 +214,7 @@ mod tests {
             seen.lock().unwrap().posted,
             [["default", "Show", "do", "Force quit"]]
         );
-        let (chosen, shown, _) = ask_with(LONG, |_, conn| {
+        let (chosen, shown, _) = ask_with(LONG, true, |_, conn| {
             // Off the screen into the history, where the button still works.
             emit(conn, "NotificationClosed", (1u32, 1u32));
             emit(conn, "ActionInvoked", (1u32, "do"));
@@ -213,7 +226,7 @@ mod tests {
     #[test]
     fn a_replaced_notification_service_ends_the_wait() {
         let started = Instant::now();
-        let (chosen, _, _) = ask_with(LONG, |bus, conn| {
+        let (chosen, _, _) = ask_with(LONG, true, |bus, conn| {
             conn.release_name("org.freedesktop.Notifications").unwrap();
             let (next, _) = service(bus);
             std::thread::sleep(Duration::from_millis(200));
@@ -228,10 +241,22 @@ mod tests {
     #[test]
     fn an_unanswered_card_is_taken_down_after_its_time() {
         let started = Instant::now();
-        let (chosen, _, seen) = ask_with(Duration::from_secs(1), |_, _| None);
+        let (chosen, _, seen) = ask_with(Duration::from_secs(1), true, |_, _| None);
         assert!(!chosen);
         assert!(started.elapsed() < Duration::from_secs(10));
         assert_eq!(seen.lock().unwrap().closed, [1]);
         assert_eq!(ANSWERED_FOR, Duration::from_secs(300));
+    }
+
+    #[test]
+    fn a_click_that_leads_elsewhere_ends_the_wait_and_takes_the_card_down() {
+        let started = Instant::now();
+        let (chosen, shown, seen) = ask_with(LONG, false, |_, conn| {
+            emit(conn, "ActionInvoked", (1u32, "default"));
+            None
+        });
+        assert_eq!((chosen, shown), (false, 1));
+        assert!(started.elapsed() < LONG);
+        assert_eq!(seen.lock().unwrap().closed, [1]);
     }
 }

@@ -5,6 +5,7 @@
 //! long a show took from the key press that caused it. `preview` is the one command the
 //! service answers: `ok` when Sextant is showing, so the key was its to handle, `no` when not.
 
+use std::io::Write;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -25,6 +26,11 @@ pub enum Command {
     ClearClipboard,
     /// Stops the service.
     Quit,
+    /// The service's own word to itself: shows the launcher with the force quit a card
+    /// was clicked for.
+    Offered {
+        sent_us: u128,
+    },
 }
 
 impl Command {
@@ -45,6 +51,7 @@ impl Command {
             "preview" => Command::Preview,
             "clear-clipboard" => Command::ClearClipboard,
             "quit" => Command::Quit,
+            "offered" => Command::Offered { sent_us: sent_us() },
             _ => return None,
         };
         Some(cmd)
@@ -58,6 +65,7 @@ impl Command {
             Command::Preview => "preview\n".to_string(),
             Command::ClearClipboard => "clear-clipboard\n".to_string(),
             Command::Quit => "quit\n".to_string(),
+            Command::Offered { sent_us } => format!("offered {sent_us}\n"),
         }
     }
 }
@@ -81,6 +89,11 @@ pub fn socket_path() -> PathBuf {
     }
     let dir = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into());
     PathBuf::from(dir).join("cosmic-ext-sextant.sock")
+}
+
+/// Sends a running service one command.
+pub fn tell(command: Command) -> std::io::Result<()> {
+    std::os::unix::net::UnixStream::connect(socket_path())?.write_all(command.to_line().as_bytes())
 }
 
 /// Proof that this process is the service: the lock it holds for its lifetime.
@@ -212,5 +225,11 @@ mod tests {
         assert!(!handled(""));
         assert!(!handled("okay"));
         assert!(!handled("garbage\n"));
+    }
+
+    #[test]
+    fn a_card_s_word_to_the_service_survives_the_line() {
+        let offered = Command::Offered { sent_us: 7 };
+        assert_eq!(Command::parse(&offered.to_line()), Some(offered));
     }
 }

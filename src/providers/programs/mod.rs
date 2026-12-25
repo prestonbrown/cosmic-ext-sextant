@@ -41,16 +41,38 @@ pub fn parse(query: &str) -> Option<Words<'_>> {
     } else {
         return None;
     };
-    Some(Words {
-        verb,
-        name: rest.unwrap_or_default().trim(),
-    })
+    let mut name = rest.unwrap_or_default().trim();
+    // A signal typed as the command line takes it: this kill is the ordinary one.
+    if verb == Verb::Kill {
+        let (first, rest) = name.split_once(char::is_whitespace).unwrap_or((name, ""));
+        if signal(first) {
+            name = rest.trim_start();
+        }
+    }
+    Some(Words { verb, name })
+}
+
+/// `-9`, `-KILL`, `-SIGTERM` and the like.
+fn signal(word: &str) -> bool {
+    let Some(word) = word.strip_prefix('-') else {
+        return false;
+    };
+    let upper = word.to_ascii_uppercase();
+    let name = upper.strip_prefix("SIG").unwrap_or(&upper);
+    (!word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()))
+        || ["KILL", "TERM", "INT", "HUP", "QUIT"].contains(&name)
 }
 
 const KEY: &str = "stop:";
 const WAIT_KEY: &str = "stop?:";
+const OFFER_KEY: &str = "stop?:offer:";
 /// What puts apps above programs without windows.
 const APP_RANK: u32 = 1_000_000_000;
+
+/// The row a card's click put in the launcher.
+pub fn offered(item: &Item) -> bool {
+    item.key.starts_with(OFFER_KEY)
+}
 
 /// A row the user has to move to before Enter acts on it.
 pub fn cautious(item: &Item) -> bool {
@@ -65,8 +87,9 @@ fn whole_word(typed: &str, name: &str) -> bool {
             .map(str::to_lowercase)
             .collect()
     };
-    let name_words = words(name);
-    typed.eq_ignore_ascii_case(name) || words(typed).iter().all(|w| name_words.contains(w))
+    let (typed_words, name_words) = (words(typed), words(name));
+    typed.eq_ignore_ascii_case(name)
+        || (!typed_words.is_empty() && typed_words.iter().all(|w| name_words.contains(w)))
 }
 
 pub fn memory_text(bytes: u64) -> String {
@@ -131,11 +154,18 @@ struct Cache {
 /// How long a read list serves further keys.
 const FRESH: Duration = Duration::from_secs(3);
 
+fn program_icon(program: &Program) -> icon::Handle {
+    let name = program.icon.as_deref();
+    apps::icon_handle(name.unwrap_or("application-x-executable"))
+}
+
 /// The list shared between the provider and the workers that read it.
 #[derive(Clone)]
 pub struct Reader {
     cache: Arc<Mutex<Cache>>,
     windows: windows::Handle,
+    /// A force quit a card was clicked for, and until when it is offered.
+    offered: Arc<Mutex<Option<(Program, Instant)>>>,
 }
 
 impl Reader {
@@ -165,12 +195,7 @@ impl Reader {
         let list = programs
             .into_iter()
             .map(|program| Listed {
-                icon: Some(apps::icon_handle(
-                    program
-                        .icon
-                        .as_deref()
-                        .unwrap_or("application-x-executable"),
-                )),
+                icon: Some(program_icon(&program)),
                 program,
             })
             .collect::<Vec<_>>();
@@ -184,6 +209,40 @@ impl Reader {
             c.read_at = Some(Instant::now());
             c.reading = false;
         }
+    }
+
+    /// Holds a force quit of `program` for the launcher to show until `until`.
+    pub fn offer(&self, program: Program, until: Instant) {
+        if let Ok(mut offered) = self.offered.lock() {
+            *offered = Some((program, until));
+        }
+    }
+
+    /// The held force quit's program, while its time lasts and a process of it runs.
+    fn offered(&self) -> Option<Program> {
+        let offered = self.offered.lock().ok()?;
+        let (program, until) = offered.as_ref()?;
+        let running = || {
+            program
+                .processes
+                .iter()
+                .any(|&(pid, start)| proc::Held::open(pid, start).is_some_and(|p| p.running()))
+        };
+        (Instant::now() < *until && running()).then(|| program.clone())
+    }
+
+    /// The held force quit as a row.
+    pub fn offer_row(&self) -> Option<Item> {
+        let program = self.offered()?;
+        Some(Item {
+            provider: ProviderId::Programs,
+            key: format!("{OFFER_KEY}{}", program.key),
+            title: format!("Force quit {}", program.name),
+            subtitle: Some(detail(&program, Verb::Kill)),
+            icon: Some(program_icon(&program)),
+            score: 0,
+            kind: Kind::ForceQuit,
+        })
     }
 
     pub fn windows(&self) -> windows::Handle {
@@ -202,6 +261,7 @@ impl Programs {
             reader: Reader {
                 cache: Arc::default(),
                 windows,
+                offered: Arc::default(),
             },
             fuzzy: Fuzzy::default(),
         }
@@ -226,7 +286,8 @@ fn rows(fuzzy: &mut Fuzzy, list: &[Listed], words: &Words) -> Vec<Item> {
             // A part of a name is not enough to force a program on a plain Enter.
             let waits = words.name.is_empty()
                 || match words.verb {
-                    Verb::Quit => p.ends_unasked,
+                    // Or one that takes other programs with it.
+                    Verb::Quit => p.ends_unasked || p.ends > 0,
                     Verb::Kill => !std::iter::once(&p.name)
                         .chain(&p.aliases)
                         .any(|n| whole_word(words.name, n)),
@@ -284,6 +345,15 @@ impl Provider for Programs {
     }
 
     fn activate(&self, item: &Item) -> Outcome {
+        if let Some(key) = item.key.strip_prefix(OFFER_KEY) {
+            return match self.reader.offered().filter(|p| p.key == key) {
+                Some(program) => Outcome::Stop {
+                    force: true,
+                    program: Box::new(program),
+                },
+                None => Outcome::Nothing,
+            };
+        }
         let Some((verb, key)) = item
             .key
             .split_once(':')
@@ -447,5 +517,76 @@ mod tests {
             detail(&many, Verb::Kill),
             "2.0 GB · 8 copies · ends 30 processes · unsaved work is lost"
         );
+    }
+
+    #[test]
+    fn a_mark_without_a_letter_or_digit_names_nothing_and_a_leading_signal_is_left_out() {
+        let l = vec![listed("zz-dashed (test).", true, 1, 1, 10)];
+        for q in ["kill -", "kill .", "kill (", "kill -9"] {
+            assert!(waits(&l, q).iter().all(|(_, w)| *w), "{q}");
+        }
+        let name = |q| parse(q).map(|w| w.name);
+        for q in [
+            "kill -9 firefox",
+            "kill -KILL firefox",
+            "kill -TERM  firefox",
+            "kill -sigkill firefox",
+        ] {
+            assert_eq!(name(q), Some("firefox"), "{q}");
+        }
+        assert_eq!(name("kill -9"), Some(""));
+        assert_eq!(name("kill -dashed"), Some("-dashed"));
+    }
+
+    #[test]
+    fn a_quit_that_ends_other_processes_waits_and_says_what_ends() {
+        let mut l = vec![listed("tmux: server", false, 1, 0, 3)];
+        l[0].program.ends = 7;
+        assert_eq!(detail(&l[0].program, Verb::Quit), "3 MB · ends 7 processes");
+        assert_eq!(waits(&l, "quit tmux"), [("tmux: server".to_string(), true)]);
+    }
+
+    fn reader() -> Programs {
+        Programs::new(windows::Windows::empty().handle())
+    }
+
+    #[test]
+    fn a_held_force_quit_is_a_row_that_waits_while_its_processes_run() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+        let start = proc::parse_stat(&stat).unwrap().start;
+        let program = Program {
+            key: "zz".into(),
+            name: "Zz".into(),
+            processes: vec![(child.id() as i32, start)],
+            ..Program::default()
+        };
+        let programs = reader();
+        let held = programs.reader();
+        assert!(held.offer_row().is_none());
+        held.offer(program.clone(), Instant::now() + Duration::from_secs(60));
+        let row = held.offer_row().unwrap();
+        assert_eq!(row.title, "Force quit Zz");
+        assert_eq!(row.kind, Kind::ForceQuit);
+        assert!(cautious(&row));
+        assert_eq!(
+            programs.activate(&row),
+            Outcome::Stop {
+                force: true,
+                program: Box::new(program.clone()),
+            }
+        );
+        // Past its time.
+        held.offer(program.clone(), Instant::now());
+        assert!(held.offer_row().is_none());
+        assert_eq!(programs.activate(&row), Outcome::Nothing);
+        // Its processes are gone.
+        held.offer(program, Instant::now() + Duration::from_secs(60));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(held.offer_row().is_none());
     }
 }

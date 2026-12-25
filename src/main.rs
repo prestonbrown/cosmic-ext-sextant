@@ -95,6 +95,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     log_to_file_unless_terminal();
+    command_run::sweep(&command_run::runtime_dir());
     ipc::set_listener(listener);
     let settings = cosmic::app::Settings::default()
         .no_main_window(true)

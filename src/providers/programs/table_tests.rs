@@ -19,6 +19,7 @@ fn proc(pid: i32, ppid: i32, name: &str, cgroup: &str) -> Proc {
         start: pid as u64 * 10,
         tty: 0,
         comm: name.chars().take(15).collect(),
+        cut: false,
         name: name.into(),
         cgroup: cgroup.into(),
         script: None,
@@ -406,11 +407,12 @@ fn an_app_without_a_window_of_its_own_ends_unasked_while_a_window_has_no_owner()
         )
     };
     assert_eq!(flags(&[]), (false, false));
-    assert_eq!(flags(&["stray-window"]), (true, false));
-    assert_eq!(flags(&[""]), (true, false));
+    // With or without a desktop entry, the stray window may be its.
+    assert_eq!(flags(&["stray-window"]), (true, true));
+    assert_eq!(flags(&[""]), (true, true));
     assert_eq!(
         flags(&["org.example.Browser", "stray-window"]),
-        (false, false)
+        (false, true)
     );
 }
 
@@ -468,10 +470,9 @@ fn names_on_the_never_list_match_as_the_kernel_cuts_them() {
         "lxpolkit",
         "ydotoold",
     ] {
-        assert!(
-            names(&[systemd(), proc(5, 100, name, &x)]).is_empty(),
-            "{name}"
-        );
+        let mut p = proc(5, 100, name, &x);
+        p.cut = name.len() == 15;
+        assert!(names(&[systemd(), p]).is_empty(), "{name}");
     }
     // The unit says what a program with a vague name is.
     let agent = unit("app.slice/app-geoclue\\x2ddemo\\x2dagent@autostart.service");
@@ -568,4 +569,66 @@ fn a_window_class_names_a_window_and_never_a_process_or_an_interpreter() {
     let all = programs(&procs, &windows, &apps, ME);
     let names: Vec<&str> = all.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["desk-window", "python3"]);
+}
+
+#[test]
+fn settings_is_offered_and_the_settings_daemon_is_not() {
+    let x = unit("app.slice/x.scope");
+    // A whole name of fifteen letters, which the cut daemon's name reads the same as.
+    assert_eq!(
+        names(&[systemd(), proc(5, 100, "cosmic-settings", &x)]),
+        ["cosmic-settings"]
+    );
+    assert!(names(&[systemd(), proc(6, 100, "cosmic-settings-daemon", &x)]).is_empty());
+}
+
+#[test]
+fn an_app_started_by_another_app_is_a_program_of_its_own() {
+    let a = unit("app.slice/app-org.example.Browser-11.scope");
+    let x = unit("app.slice/x.scope");
+    let procs = [
+        systemd(),
+        proc(11, 100, "browse", &a),
+        proc(12, 11, "Slicer.AppImage", &a),
+        proc(13, 12, "slicer-web", &a),
+        proc(14, 11, "renderer", &a),
+        // The same outside any app's unit.
+        proc(20, 100, "syncer", &x),
+        proc(21, 20, "kitty", &x),
+        proc(22, 21, "kitten", &x),
+    ];
+    let all = programs(&procs, &[], &desks(), ME);
+    assert_eq!(pids(find(&all, "Browser")), [11, 14]);
+    assert_eq!(pids(find(&all, "Slicer")), [12, 13]);
+    assert_eq!(pids(find(&all, "syncer")), [20]);
+    assert_eq!(pids(find(&all, "kitty")), [21, 22]);
+}
+
+#[test]
+fn a_leftover_does_not_join_an_app_for_sharing_a_shell_s_or_interpreter_s_name() {
+    let a = unit("app.slice/app-org.example.Browser-11.scope");
+    let procs = [
+        systemd(),
+        proc(11, 100, "browse", &a),
+        proc(12, 11, "node", &a),
+        started(proc(30, 100, "node", &a), 300),
+    ];
+    let all = programs(&procs, &[], &desks(), ME);
+    assert_eq!(pids(find(&all, "Browser")), [11, 12]);
+    assert_eq!(pids(find(&all, "node")), [30]);
+}
+
+#[test]
+fn a_screen_server_is_its_own_row_and_says_how_much_ends_with_it() {
+    let term = unit("app.slice/app-cosmic-kitty-21.scope");
+    let procs = [
+        systemd(),
+        proc(21, 100, "kitty", &term),
+        proc(40, 21, "screen", &term),
+        proc(41, 40, "bash", &term),
+        proc(42, 41, "compiler", &term),
+    ];
+    let all = programs(&procs, &[], &desks(), ME);
+    assert_eq!(pids(find(&all, "screen server")), [40]);
+    assert_eq!(find(&all, "screen server").ends, 3);
 }

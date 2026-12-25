@@ -5,7 +5,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use super::table::Proc;
+use super::table::{Proc, SHORT_NAME};
 
 /// The fields of `/proc/<pid>/stat` used here.
 #[derive(Debug, PartialEq, Eq)]
@@ -47,6 +47,16 @@ pub fn program_name(comm: &str, args: &[String]) -> String {
         return first.split([' ', ':']).next().unwrap_or(comm).to_string();
     }
     comm.to_string()
+}
+
+/// Whether the short name is all there is to go by, and as long as the kernel lets it be.
+pub fn kernel_cut(comm: &str, args: &[String]) -> bool {
+    // The first word, or the script an interpreter was given.
+    let whole = args.iter().take(2).any(|a| {
+        let base = a.rsplit('/').next().unwrap_or(a);
+        base.split([' ', ':']).next() == Some(comm)
+    });
+    comm.len() == SHORT_NAME && !whole && program_name(comm, args) == comm
 }
 
 /// The file an interpreter or a `#!` line runs, by its whole path.
@@ -111,6 +121,7 @@ fn one(pid: i32, uid: u32) -> Option<Proc> {
         tty: stat.tty,
         name: stat.comm.clone(),
         script: None,
+        cut: false,
         comm: stat.comm,
         ..Proc::default()
     };
@@ -125,6 +136,7 @@ fn one(pid: i32, uid: u32) -> Option<Proc> {
         .map(str::to_string)
         .collect();
     proc.name = program_name(&proc.comm, &args);
+    proc.cut = kernel_cut(&proc.comm, &args);
     let cwd = std::fs::read_link(dir.join("cwd")).ok();
     proc.script = script_path(&proc.comm, &args, cwd.as_deref());
     proc.cgroup = read(&dir, "cgroup")
@@ -385,5 +397,28 @@ mod tests {
         assert_eq!(descendants(&[(10, 11)], &all), [(12, 13), (13, 14)]);
         // The same number, started at another time, is not the listed process.
         assert!(descendants(&[(10, 999)], &all).is_empty());
+    }
+
+    #[test]
+    fn only_a_name_the_command_line_does_not_give_counts_as_cut() {
+        let cut = |comm: &str, args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            kernel_cut(comm, &args)
+        };
+        assert!(!cut("cosmic-settings", &["cosmic-settings"]));
+        assert!(!cut(
+            "cosmic-settings",
+            &["/usr/bin/python3", "/x/cosmic-settings"]
+        ));
+        assert!(!cut(
+            "cosmic-settings",
+            &["/usr/bin/cosmic-settings", "about"]
+        ));
+        assert!(cut(
+            "system76-user-d",
+            &["/usr/bin/python3", "/x/system76-user-daemon"]
+        ));
+        assert!(cut("abcdefghijklmno", &[]));
+        assert!(!cut("short", &[]));
     }
 }

@@ -16,10 +16,14 @@ One resident service draws the launcher; the other commands talk to it over a Un
 .BI "quit " name
 Close a program as its close button would; a program without a window is sent SIGTERM.
 A program still running after 5 seconds is offered to be forced in a notification.
+Clicking the notification shows the program's window, or, when it has none, a
+.B "Force quit"
+row in Sextant.
 .TP
 .BI "kill " name
 Force a program to quit. Unsaved work is lost.
 With no name, or for kill only part of one, move to a row before pressing Enter.
+The same goes for a row that ends without asking or ends other processes.
 .TP
 .BI "> " command
 Run a command in the terminal. Shift+Enter runs it without one. Two spaces after

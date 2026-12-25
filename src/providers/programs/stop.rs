@@ -3,9 +3,10 @@
 
 use std::time::{Duration, Instant};
 
+use super::Reader;
 use super::proc::{self, Held};
 use super::table::{self, Desk, Me, Proc, Program};
-use crate::ipc::log;
+use crate::ipc::{self, log};
 use crate::notify;
 use crate::providers::{apps, windows};
 
@@ -78,15 +79,16 @@ pub fn targets(listed: &Program, now: &[Program], all: &[Proc]) -> Vec<(i32, u64
 }
 
 /// The card for a program still there after quit.
-pub fn card(name: &str, open_windows: usize) -> (String, &'static str) {
+pub fn card(name: &str, open_windows: usize, asked: bool) -> (String, &'static str) {
     if open_windows > 0 {
-        (format!("{name} is still open"), "It may be asking to save.")
-    } else {
-        (
-            format!("{name} is still running"),
-            "Force quit loses unsaved work.",
-        )
+        return (format!("{name} is still open"), "It may be asking to save.");
     }
+    let what = if asked {
+        "is still running"
+    } else {
+        "was not asked to quit"
+    };
+    (format!("{name} {what}"), "Force quit loses unsaved work.")
 }
 
 fn hold(processes: &[(i32, u64)]) -> Vec<Held> {
@@ -110,14 +112,14 @@ fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
 }
 
 /// Carries out Enter on a row. Returns at once; the work runs on its own thread.
-pub fn start(force: bool, program: Program, windows: windows::Handle) {
+pub fn start(force: bool, program: Program, reader: Reader) {
     let spawned = std::thread::Builder::new()
         .name("stop".into())
         .spawn(move || {
             if force {
-                force_quit(&program, &windows);
+                force_quit(&program, &reader.windows());
             } else {
-                quit(&program, &windows);
+                quit(&program, &reader);
             }
         });
     if let Err(e) = spawned {
@@ -125,7 +127,8 @@ pub fn start(force: bool, program: Program, windows: windows::Handle) {
     }
 }
 
-fn quit(listed: &Program, windows: &windows::Handle) {
+fn quit(listed: &Program, reader: &Reader) {
+    let windows = &reader.windows();
     // Held first: the card later forces these, never a run started since.
     let held = hold(&listed.processes);
     let (now, _) = list(windows);
@@ -133,7 +136,8 @@ fn quit(listed: &Program, windows: &windows::Handle) {
     let app_ids = same
         .filter(|p| !p.windows.is_empty())
         .map_or_else(|| listed.windows.clone(), |p| p.windows.clone());
-    match plan(listed, same) {
+    let plan = plan(listed, same);
+    match plan {
         // Never a signal to a program with windows: it may have work to ask about.
         Plan::Close => windows.close(&app_ids),
         Plan::Terminate => {
@@ -152,8 +156,25 @@ fn quit(listed: &Program, windows: &windows::Handle) {
         return;
     }
     log("a program is still running after quit");
-    let (summary, body) = card(&listed.name, windows.open_among(&app_ids));
-    let force = notify::ask(&summary, body, "Force quit", || windows.show(&app_ids));
+    let asked = plan != Plan::Offer;
+    let (summary, body) = card(&listed.name, windows.open_among(&app_ids), asked);
+    let until = Instant::now() + notify::ANSWERED_FOR;
+    // The popup may draw no button, so a click leads somewhere too: to the window that may
+    // be asking, or to a row in the launcher that forces what was held here.
+    let force = notify::ask(&summary, body, "Force quit", || {
+        if windows.open_among(&app_ids) > 0 {
+            windows.show(&app_ids);
+            return true;
+        }
+        reader.offer(listed.clone(), until);
+        let offered = ipc::Command::Offered {
+            sent_us: ipc::now_us(),
+        };
+        if let Err(e) = ipc::tell(offered) {
+            log(&format!("cannot show the launcher: {e}"));
+        }
+        false
+    });
     if force {
         force_quit(listed, windows);
     }
@@ -223,20 +244,22 @@ mod tests {
     }
 
     #[test]
-    fn the_card_says_a_program_with_a_window_may_be_asking() {
+    fn the_card_says_what_happened_to_the_program() {
+        let card = |name, windows, asked| {
+            let (summary, body) = card(name, windows, asked);
+            format!("{summary}|{body}")
+        };
         assert_eq!(
-            card("Editor", 1),
-            (
-                "Editor is still open".to_string(),
-                "It may be asking to save."
-            )
+            card("Editor", 1, true),
+            "Editor is still open|It may be asking to save."
         );
         assert_eq!(
-            card("syncer", 0),
-            (
-                "syncer is still running".to_string(),
-                "Force quit loses unsaved work."
-            )
+            card("syncer", 0, true),
+            "syncer is still running|Force quit loses unsaved work."
+        );
+        assert_eq!(
+            card("syncer", 0, false),
+            "syncer was not asked to quit|Force quit loses unsaved work."
         );
     }
 }

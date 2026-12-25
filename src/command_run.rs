@@ -16,21 +16,42 @@ use crate::providers::programs::table::COMMAND_UNIT;
 /// shows it: these shells have no `eval` for it.
 const BY_ARGUMENT: &[&str] = &["nu", "elvish", "xonsh"];
 const VARIABLE: &str = "SEXTANT_COMMAND";
+const FILE_NAME: &str = "cosmic-ext-sextant-command-";
+
+/// Run the command from the environment after taking it out, so that nothing the command
+/// starts carries it.
+macro_rules! eval_sh {
+    () => {
+        r#"__sextant=$SEXTANT_COMMAND; unset SEXTANT_COMMAND; eval "$__sextant""#
+    };
+}
+macro_rules! eval_fish {
+    () => {
+        "set -l __sextant $SEXTANT_COMMAND; set -e SEXTANT_COMMAND; eval $__sextant"
+    };
+}
 
 /// Keeps the terminal open after the command, whose exit code it shows. Arguments: the
 /// user's shell, then the file that holds the command, which is removed.
-const HOLD: &str = r#"trap : INT
-SEXTANT_COMMAND=$(cat "$2")
+const HOLD: &str = concat!(
+    r#"trap : INT
+unset SEXTANT_COMMAND
+__sextant=$(cat "$2")
 rm -f "$2"
-export SEXTANT_COMMAND
 case ${1##*/} in
-nu | elvish | xonsh) "$1" -ic "$SEXTANT_COMMAND" ;;
-*) "$1" -ic 'eval "$SEXTANT_COMMAND"' ;;
+nu | elvish | xonsh) "$1" -ic "$__sextant" ;;
+fish) SEXTANT_COMMAND=$__sextant "$1" -ic '"#,
+    eval_fish!(),
+    r#"' ;;
+*) SEXTANT_COMMAND=$__sextant "$1" -ic '"#,
+    eval_sh!(),
+    r#"' ;;
 esac
 status=$?
 [ "$status" -eq 0 ] || printf '\nExit %s' "$status"
 printf '\nPress Enter to close '
-read -r _"#;
+read -r _"#
+);
 /// How long a terminal has to take up its command before it counts as not opened.
 const TERMINAL_WAIT: Duration = Duration::from_secs(10);
 
@@ -92,7 +113,7 @@ fn on_path(program: &str) -> bool {
 
 /// Writes `command` to a new file in `dir`, readable by this user only.
 fn hand_over(dir: &Path, command: &str) -> std::io::Result<PathBuf> {
-    let file = dir.join(format!("cosmic-ext-sextant-command-{}", now_us()));
+    let file = dir.join(format!("{FILE_NAME}{}", now_us()));
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -116,7 +137,7 @@ fn watch(file: PathBuf, limit: Duration, report: fn(&str, &str)) {
     }
 }
 
-fn runtime_dir() -> PathBuf {
+pub fn runtime_dir() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from)
 }
 
@@ -150,6 +171,20 @@ pub async fn open(command: String) {
     }
 }
 
+/// Removes command files a service that stopped left behind.
+pub fn sweep(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(FILE_NAME)
+            && let Err(e) = std::fs::remove_file(entry.path())
+        {
+            log(&format!("cannot remove a left-over command: {e}"));
+        }
+    }
+}
+
 /// What a failed command's notification says about how it ended.
 pub fn ending(code: Option<i32>, signal: Option<i32>) -> Option<String> {
     match (code, signal) {
@@ -158,6 +193,10 @@ pub fn ending(code: Option<i32>, signal: Option<i32>) -> Option<String> {
         (None, Some(signal)) => Some(format!("signal {signal}")),
         (None, None) => Some("no exit code".to_string()),
     }
+}
+
+fn by_argument(shell: &str) -> bool {
+    BY_ARGUMENT.contains(&shell.rsplit('/').next().unwrap_or(shell))
 }
 
 /// The command line that runs a quiet command, which reads it from the environment; in the
@@ -174,6 +213,8 @@ fn quiet_argv(shell: &str, command: &str, unit: Option<&str>) -> Vec<String> {
                 "--collect",
                 // The command's `$` belongs to the shell.
                 "--expand-environment=no",
+                // Without one, systemd logs the command line as the unit's description.
+                "--description=Sextant command",
             ]
             .map(str::to_string),
         );
@@ -181,11 +222,14 @@ fn quiet_argv(shell: &str, command: &str, unit: Option<&str>) -> Vec<String> {
         argv.push("--".to_string());
     }
     let name = shell.rsplit('/').next().unwrap_or(shell);
-    let script = if BY_ARGUMENT.contains(&name) {
-        command.to_string()
+    let script = if by_argument(shell) {
+        command
+    } else if name == "fish" {
+        eval_fish!()
     } else {
-        format!("eval \"${VARIABLE}\"")
-    };
+        eval_sh!()
+    }
+    .to_string();
     argv.extend([shell.to_string(), "-ic".to_string(), script]);
     argv
 }
@@ -210,9 +254,14 @@ pub fn quiet(
 ) {
     let run = move || {
         let argv = quiet_argv(&shell, &command, unit.as_deref());
-        let status = Command::new(&argv[0])
-            .args(&argv[1..])
-            .env(VARIABLE, &command)
+        let mut run = Command::new(&argv[0]);
+        run.args(&argv[1..]);
+        if by_argument(&shell) {
+            run.env_remove(VARIABLE);
+        } else {
+            run.env(VARIABLE, &command);
+        }
+        let status = run
             .current_dir(std::env::var_os("HOME").unwrap_or_else(|| "/".into()))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -349,11 +398,13 @@ mod tests {
                 "--quiet",
                 "--collect",
                 "--expand-environment=no",
+                // Without one, systemd logs the command line as the unit's description.
+                "--description=Sextant command",
                 "--unit=app-sextant-command-7.scope",
                 "--",
                 "/bin/zsh",
                 "-ic",
-                "eval \"$SEXTANT_COMMAND\"",
+                "__sextant=$SEXTANT_COMMAND; unset SEXTANT_COMMAND; eval \"$__sextant\"",
             ])
         );
         assert_eq!(
@@ -387,5 +438,54 @@ mod tests {
             *REPORTS.lock().unwrap(),
             [("Command failed, exit 7".to_string(), "exit 7".to_string())]
         );
+    }
+
+    #[test]
+    fn the_command_s_children_do_not_carry_it_in_their_environment() {
+        let command =
+            "echo here:${SEXTANT_COMMAND-none}; sh -c 'echo child:${SEXTANT_COMMAND-none}'";
+        let seen = "here:none\nchild:none\n";
+        for shell in ["/bin/sh", "/bin/bash", "/usr/bin/zsh"] {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let argv = quiet_argv(shell, command, None);
+            let out = Command::new(&argv[0])
+                .args(&argv[1..])
+                .env_clear()
+                .env("HOME", "/nonexistent")
+                .env(VARIABLE, command)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), seen, "{shell}");
+            // The same in the terminal.
+            let dir = tempfile::tempdir().unwrap();
+            let file = hand_over(dir.path(), command).unwrap();
+            let argv = in_terminal(words(&["xdg-terminal-exec"]), shell, file.to_str().unwrap());
+            let out = Command::new(&argv[1])
+                .args(&argv[2..])
+                .env_clear()
+                .env("HOME", "/nonexistent")
+                .env("PATH", "/usr/bin:/bin")
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(out.starts_with(seen), "{shell}: {out}");
+        }
+    }
+
+    #[test]
+    fn a_command_file_left_behind_is_removed_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let left = hand_over(dir.path(), "secret").unwrap();
+        let socket = dir.path().join("cosmic-ext-sextant.sock");
+        std::fs::write(&socket, "").unwrap();
+        sweep(dir.path());
+        assert!(!left.exists());
+        assert!(socket.exists());
     }
 }

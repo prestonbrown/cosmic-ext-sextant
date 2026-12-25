@@ -99,11 +99,13 @@ and a free key such as Super+Space.
   shows "Contacts and calendar can't sync" when it opens; Enter opens Online Accounts.
 - **Quit**: `quit firefox` closes a program as its close button would, so it can ask about
   unsaved work. A program with no window is asked to end. If it is still there after 5 seconds, a
-  notification with a **Force quit** button appears.
+  notification with a **Force quit** button appears. If your desktop shows no button, click the
+  notification: it shows the program's window, or Sextant with a Force quit row when it has none.
 - **Force quit**: `kill firefox` ends it at once; unsaved work is lost. The desktop's own programs
   are never listed.
 - `quit` or `kill` alone lists the running apps. Move to a row before Enter acts on it. The same
-  goes for `kill` with only part of a name, and for a row that says it ends without asking.
+  goes for `kill` with only part of a name, and for a row that says it ends without asking or ends
+  other processes.
 - **Commands**: `> df -h` runs in your terminal, which stays open until you press Enter there.
   Shift+Enter runs it without a terminal and only reports a failure. `:`, `t:` and `run ` work
   like `>`. Earlier commands are listed as you type; with nothing typed, move to one first. Two

@@ -142,6 +142,12 @@ impl Windows {
         Handle(self.shared.clone())
     }
 
+    /// A list nothing fills.
+    #[cfg(test)]
+    pub fn empty() -> Windows {
+        Windows::with_shared(Arc::default())
+    }
+
     fn with_shared(shared: Arc<Mutex<Shared>>) -> Windows {
         Windows {
             shared,

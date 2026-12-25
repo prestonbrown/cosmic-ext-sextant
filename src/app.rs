@@ -73,6 +73,8 @@ pub enum Message {
     /// Rows that arrived late for search number `.0` (files, a slow answer);
     /// None when a newer search superseded it.
     LateResults(u64, Option<Vec<Item>>),
+    /// The offered force quit's time or its processes ran out.
+    OfferGone,
     /// The file provider's answer, possibly empty, which replaces its earlier rows.
     LateFiles(u64, Option<Vec<Item>>),
     /// Ctrl-D on a clipboard row: forget it. (The field consumes Delete and
@@ -211,6 +213,13 @@ fn search_id() -> widget::Id {
 
 impl Sextant {
     fn show(&mut self, sent_us: u128) -> Task<Message> {
+        self.show_with(sent_us, None)
+    }
+
+    /// Shows the launcher; with `only`, that row and nothing else. It is in place before the
+    /// surface is made: a size changed before the compositor has configured the surface ends
+    /// the connection.
+    fn show_with(&mut self, sent_us: u128, only: Option<Item>) -> Task<Message> {
         if self.surface.is_some() {
             return Task::none();
         }
@@ -247,13 +256,19 @@ impl Sextant {
             Vec::new()
         };
         self.file_search += 1;
-        let recent = self.file_rows(self.file_search);
+        let recent = only
+            .is_none()
+            .then(|| self.file_rows(self.file_search))
+            .flatten();
         let stuck = self.accounts.stuck();
         let sign_in = (!stuck.is_empty()
             && (self.engine.enabled(ProviderId::Contacts)
                 || self.engine.enabled(ProviderId::Calendar)))
         .then(|| crate::accounts::sign_in_row(&stuck));
         self.results = first_rows(std::mem::take(&mut self.results), saved, sign_in);
+        if let Some(row) = only {
+            self.results = vec![row];
+        }
         self.list_top = 0;
         self.clicked = None;
         self.pane.reset();
@@ -286,6 +301,28 @@ impl Sextant {
             probe,
             recent.unwrap_or_else(Task::none),
         ])
+    }
+
+    /// Shows the launcher with one row: the force quit a card was clicked for.
+    fn show_offered(&mut self, sent_us: u128) -> Task<Message> {
+        let Some(row) = self.programs.offer_row() else {
+            return Task::none();
+        };
+        // Closed first when open, so nothing of what it was doing stays.
+        let hide = if self.surface.is_some() {
+            self.hide()
+        } else {
+            Task::none()
+        };
+        let show = self.show_with(sent_us, Some(row));
+        let offer = self.programs.clone();
+        let gone = cosmic::task::future(async move {
+            while offer.offer_row().is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            Message::OfferGone
+        });
+        Task::batch([hide, show, gone])
     }
 
     /// Runs the current query: instant rows now, file rows when the worker answers.
@@ -690,6 +727,15 @@ impl Sextant {
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Control(Command::Show { sent_us }) => self.show(sent_us),
+            Message::Control(Command::Offered { sent_us }) => self.show_offered(sent_us),
+            Message::OfferGone => {
+                if self.programs.offer_row().is_none() {
+                    self.results
+                        .retain(|i| !crate::providers::programs::offered(i));
+                    self.selected = 0;
+                }
+                Task::none()
+            }
             Message::Control(Command::Toggle { sent_us }) => {
                 if self.surface.is_some() {
                     self.hide()
@@ -966,7 +1012,7 @@ impl Sextant {
                         crate::providers::programs::stop::start(
                             force,
                             *program,
-                            self.programs.windows(),
+                            self.programs.clone(),
                         );
                         Task::none()
                     }
@@ -1714,9 +1760,16 @@ fn step(results: &[Item], selected: usize, moved: bool, by: i32) -> usize {
 }
 
 pub fn default_selection(results: &[Item]) -> usize {
+    // Under "quit" and "kill" the web search is no stand-in for a program row.
+    let stopping = results.iter().any(|i| i.provider == ProviderId::Programs);
     results
         .iter()
-        .position(|i| i.kind != Kind::Ask && !crate::providers::cautious(i))
+        .position(|i| {
+            i.kind != Kind::Ask
+                && !crate::providers::cautious(i)
+                && !(stopping && i.provider == ProviderId::Web)
+        })
+        .or_else(|| results.iter().position(crate::providers::cautious))
         .unwrap_or(0)
 }
 
@@ -2250,9 +2303,12 @@ mod tests {
         let next = item("stop?:kill:b", ProviderId::Programs, Kind::ForceQuit);
         let past = item("ran?:make", ProviderId::Commands, Kind::Command);
         let web = item("web:kill", ProviderId::Web, Kind::Web);
+        // Under "quit" and "kill", nothing is chosen rather than the web search.
+        assert_eq!(default_selection(&[stop.clone(), web.clone()]), 0);
+        let app = item("app:killer", ProviderId::Apps, Kind::App);
+        assert_eq!(default_selection(&[stop.clone(), app, web.clone()]), 1);
+        assert_eq!(default_selection(&[past.clone(), web.clone()]), 1);
         for waiting in [stop.clone(), past] {
-            let rows = [waiting.clone(), web.clone()];
-            assert_eq!(default_selection(&rows), 1);
             assert_eq!(default_selection(std::slice::from_ref(&waiting)), 0);
             assert_eq!(chosen(std::slice::from_ref(&waiting), 0, false), None);
             assert_eq!(chosen(&[waiting], 0, true), Some(0));
