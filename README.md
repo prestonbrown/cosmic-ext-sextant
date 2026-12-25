@@ -8,11 +8,11 @@ Ollama, or to a command you write yourself.
 
 A small background service keeps the launcher ready, so it opens as soon as you press the key.
 
-![Search results for "fi": apps, actions and a file, with a preview pane](docs/images/launcher.png)
+![Search results for "lake": an open window, an app and files, with the selected photo in the preview pane](docs/images/launcher.png)
 
 ![A unit conversion: 5 miles in km](docs/images/convert.png)
 
-![Clipboard history with a preview of the selected entry](docs/images/clipboard.png)
+![Clipboard history with a copied picture selected and shown in the preview pane](docs/images/clipboard.png)
 
 ![Sextant Settings](docs/images/settings.png)
 
