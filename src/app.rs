@@ -236,8 +236,8 @@ pub struct Sextant {
     asked_thumbs: Vec<(String, Want)>,
     /// The file whose large picture came in last: the pane has it while that row is selected.
     large_for: Option<String>,
-    /// Flips to have the next frame painted as a whole; see [`Sextant::paint_whole`].
-    paint_flip: bool,
+    /// Counts up to have the next frame painted as a whole; see [`Sextant::paint_whole`].
+    paint_count: u8,
     /// The scale of the screen the launcher was last on; large pictures are made for it, once
     /// it is known.
     scale: Option<f32>,
@@ -424,10 +424,11 @@ impl Sextant {
     /// ([`row_keys`]). The renderer paints each changed rectangle on its
     /// own, and overlapping ones several times, which for a new list takes longer than one
     /// pass over everything. It makes that pass when the background color changes, so
-    /// [`Application::style`] has two that look the same.
+    /// [`Application::style`] has many that look the same: with two, a second change before the
+    /// frame would undo the first.
     fn paint_whole(&mut self, before: u64) {
         if row_keys(&self.results) != before {
-            self.paint_flip = !self.paint_flip;
+            self.paint_count = self.paint_count.wrapping_add(1);
         }
     }
 
@@ -813,7 +814,7 @@ impl Application for Sextant {
             asked_thumbs: Vec::new(),
             large_for: None,
             scale: None,
-            paint_flip: false,
+            paint_count: 0,
             clicked: None,
             wheel: 0.0,
             applied_at: None,
@@ -847,10 +848,10 @@ impl Application for Sextant {
         widget::text("").into()
     }
 
-    /// The toolkit's own style with one of two transparent backgrounds.
+    /// The toolkit's own style with one of 256 transparent backgrounds.
     fn style(&self) -> Option<cosmic::iced::theme::Style> {
         let text: cosmic::iced::Color = cosmic::theme::active().cosmic().on_bg_color().into();
-        let red = if self.paint_flip { 1.0 } else { 0.0 };
+        let red = f32::from(self.paint_count) / 255.0;
         Some(cosmic::iced::theme::Style {
             background_color: cosmic::iced::Color::from_rgba(red, 0.0, 0.0, 0.0),
             icon_color: text,
