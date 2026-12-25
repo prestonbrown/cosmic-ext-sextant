@@ -109,7 +109,8 @@ impl Config {
             data_dirs,
             path_dirs: system_path_dirs(),
             timeout: DEFAULT_TIMEOUT,
-            app: APP_NAME.to_string(),
+            // With the version, so that a new one tries again what an older one could not do.
+            app: format!("{APP_NAME}-{}", env!("CARGO_PKG_VERSION")),
         }
     }
 }
@@ -400,13 +401,14 @@ pub fn thumbnailers(cfg: &Config) -> Vec<ThumbnailerSpec> {
     out
 }
 
-pub fn thumbnailer_for<'a>(
+/// The thumbnailers that take files of type `mime`, in the order they are tried.
+pub fn thumbnailers_for<'a>(
     specs: &'a [ThumbnailerSpec],
     mime: &str,
-) -> Option<&'a ThumbnailerSpec> {
+) -> impl Iterator<Item = &'a ThumbnailerSpec> {
     specs
         .iter()
-        .find(|s| s.mime_types.iter().any(|m| m == mime))
+        .filter(move |s| s.mime_types.iter().any(|m| m == mime))
 }
 
 /// Splits an `Exec` line into argv (no shell) and substitutes `%i %o %s %u %%`. Paths are
@@ -522,6 +524,19 @@ fn temp_in(dir: &Path) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     dir.join(format!(".tmp-{}-{nanos:x}-{n}.png", std::process::id()))
+}
+
+/// An empty private file for a thumbnailer to write to. AppArmor profiles, such as the one of
+/// the PDF thumbnailers, let thumbnailers write to files of this name and not to the cache.
+fn thumbnailer_output() -> std::io::Result<PathBuf> {
+    let name = temp_in(Path::new("/tmp/.gnome_desktop_thumbnail"));
+    let path = PathBuf::from(name.to_string_lossy().replacen("/.tmp-", ".", 1));
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    Ok(path)
 }
 
 /// Runs `argv` with stdin closed and no output, killing its whole process group at the
@@ -703,12 +718,28 @@ fn write_fail(cfg: &Config, name: &str, uri: &str, mtime: u64) {
     let _ = fs::remove_file(&tmp);
 }
 
-/// Makes the thumbnail of `path` with `spec` and stores it in the cache. When the
-/// thumbnailer fails, a fail entry is written, but only when the thumbnailer ran and could not thumbnail the
-/// file; a missing program, our own I/O errors and timeouts leave no entry.
-pub fn generate(
+/// Has `spec` make a picture of `path`, at most `size` large.
+fn run_thumbnailer(
     cfg: &Config,
     spec: &ThumbnailerSpec,
+    path: &Path,
+    size: ThumbSize,
+    uri: &str,
+) -> Result<Rgba, GenError> {
+    let raw = thumbnailer_output().map_err(|e| GenError::Io(e.to_string()))?;
+    let argv = exec_argv(&spec.exec, path, &raw, size.pixels(), uri);
+    let img = run_with_timeout(&argv, cfg.timeout)
+        .and_then(|()| decode_png(&raw).map_err(GenError::Failed));
+    let _ = fs::remove_file(&raw);
+    Ok(fit_within(img?, size.pixels()))
+}
+
+/// Makes the thumbnail of `path` with the first of `specs` that can and stores it in the
+/// cache. A fail entry is written only when every thumbnailer ran and none could thumbnail
+/// the file; a missing program, our own I/O errors and timeouts leave no entry.
+pub fn generate<'a>(
+    cfg: &Config,
+    specs: impl IntoIterator<Item = &'a ThumbnailerSpec>,
     path: &Path,
     size: ThumbSize,
 ) -> Result<PathBuf, GenError> {
@@ -716,31 +747,30 @@ pub fn generate(
     let uri = file_uri(path);
     let name = format!("{}.png", thumb_name(&uri));
     let dir = cfg.thumbs_dir.join(size.dir());
-    let result = (|| {
-        make_dir(&cfg.thumbs_dir)
-            .and_then(|()| make_dir(&dir))
-            .map_err(|e| GenError::Io(e.to_string()))?;
-        let raw = temp_in(&dir);
-        let staged = temp_in(&dir);
-        let finish = || -> Result<PathBuf, GenError> {
-            let argv = exec_argv(&spec.exec, path, &raw, size.pixels(), &uri);
-            run_with_timeout(&argv, cfg.timeout)?;
-            let img = decode_png(&raw).map_err(GenError::Failed)?;
-            let img = fit_within(img, size.pixels());
-            write_png(&staged, &img, &uri, mtime).map_err(GenError::Io)?;
-            let target = dir.join(&name);
-            fs::rename(&staged, &target).map_err(|e| GenError::Io(e.to_string()))?;
-            Ok(target)
-        };
-        let out = finish();
-        let _ = fs::remove_file(&raw);
-        let _ = fs::remove_file(&staged);
-        out
-    })();
-    if result.as_ref().is_err_and(GenError::is_file_failure) {
+    make_dir(&cfg.thumbs_dir)
+        .and_then(|()| make_dir(&dir))
+        .map_err(|e| GenError::Io(e.to_string()))?;
+    let mut error: Option<GenError> = None;
+    for spec in specs {
+        match run_thumbnailer(cfg, spec, path, size, &uri) {
+            Ok(img) => {
+                let staged = temp_in(&dir);
+                let target = dir.join(&name);
+                let stored = write_png(&staged, &img, &uri, mtime)
+                    .and_then(|()| fs::rename(&staged, &target).map_err(|e| e.to_string()));
+                let _ = fs::remove_file(&staged);
+                return stored.map(|()| target).map_err(GenError::Io);
+            }
+            // An error that may pass is kept over one that is the file's.
+            Err(e) if error.as_ref().is_none_or(GenError::is_file_failure) => error = Some(e),
+            Err(_) => {}
+        }
+    }
+    let error = error.ok_or(GenError::NoSource)?;
+    if error.is_file_failure() {
         write_fail(cfg, &name, &uri, mtime);
     }
-    result
+    Err(error)
 }
 
 /// Cached thumbnail if current, else a freshly generated one. `None` when the file has no
@@ -760,8 +790,10 @@ pub fn resolve(
         Lookup::Failed => return None,
         Lookup::Miss => {}
     }
-    let spec = thumbnailer_for(specs, &mime.mime_for(path)?)?;
-    generate(cfg, spec, path, size)
+    let mime = mime.mime_for(path)?;
+    let mut usable = thumbnailers_for(specs, &mime).peekable();
+    usable.peek()?;
+    generate(cfg, usable, path, size)
         .inspect_err(|e| crate::ipc::log(&format!("thumbnail: {e}")))
         .ok()
 }
@@ -902,7 +934,7 @@ impl Thumbnails {
         self.installed.get().is_some_and(|i| {
             i.mime
                 .mime_for(path)
-                .is_some_and(|mime| thumbnailer_for(&i.specs, &mime).is_some())
+                .is_some_and(|mime| thumbnailers_for(&i.specs, &mime).next().is_some())
         })
     }
 
@@ -1240,8 +1272,8 @@ mod tests {
         let specs = thumbnailers(&cfg);
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].mime_types, ["image/b", "image/c"]);
-        assert!(thumbnailer_for(&specs, "image/c").is_some());
-        assert!(thumbnailer_for(&specs, "image/a").is_none());
+        assert!(thumbnailers_for(&specs, "image/c").next().is_some());
+        assert!(thumbnailers_for(&specs, "image/a").next().is_none());
     }
 
     #[test]
@@ -1413,7 +1445,7 @@ mod tests {
         let fx = fixture(t.path(), 1024, 512);
         let sc = script(t.path(), "thumb", &format!("cp {} \"$2\"", fx.display()));
         let f = source(t.path(), "f.x", 1234);
-        let out = generate(&cfg, &spec_for(&sc), &f, ThumbSize::Large).unwrap();
+        let out = generate(&cfg, [&spec_for(&sc)], &f, ThumbSize::Large).unwrap();
         let (w, h, text) = read_png(&out);
         assert_eq!((w, h), (256, 128));
         assert_eq!(text["Thumb::URI"], literal_uri(&f));
@@ -1442,11 +1474,11 @@ mod tests {
         let fx = fixture(t.path(), 100, 50);
         let sc = script(t.path(), "thumb", &format!("cp {} \"$2\"", fx.display()));
         let f = source(t.path(), "f.x", 1);
-        let out = generate(&cfg, &spec_for(&sc), &f, ThumbSize::XLarge).unwrap();
+        let out = generate(&cfg, [&spec_for(&sc)], &f, ThumbSize::XLarge).unwrap();
         assert_eq!((read_png(&out).0, read_png(&out).1), (100, 50));
         let fx2 = fixture(t.path(), 1000, 1000);
         let sc2 = script(t.path(), "thumb2", &format!("cp {} \"$2\"", fx2.display()));
-        let out = generate(&cfg, &spec_for(&sc2), &f, ThumbSize::XLarge).unwrap();
+        let out = generate(&cfg, [&spec_for(&sc2)], &f, ThumbSize::XLarge).unwrap();
         assert_eq!((read_png(&out).0, read_png(&out).1), (512, 512));
     }
 
@@ -1465,7 +1497,7 @@ mod tests {
         let f = source(t.path(), "f.x", 7);
         let start = Instant::now();
         assert!(matches!(
-            generate(&cfg, &spec_for(&sc), &f, ThumbSize::Large),
+            generate(&cfg, [&spec_for(&sc)], &f, ThumbSize::Large),
             Err(GenError::TimedOut)
         ));
         assert!(start.elapsed() < Duration::from_secs(3));
@@ -1490,7 +1522,7 @@ mod tests {
         let cfg = cfg_in(t.path());
         let sc = script(t.path(), "bad", "exit 3");
         let f = source(t.path(), "f.x", 9);
-        assert!(generate(&cfg, &spec_for(&sc), &f, ThumbSize::Large).is_err());
+        assert!(generate(&cfg, [&spec_for(&sc)], &f, ThumbSize::Large).is_err());
         assert_eq!(lookup(&cfg, &f, ThumbSize::Large), Lookup::Failed);
         let fail = cfg
             .thumbs_dir
@@ -1503,6 +1535,63 @@ mod tests {
     }
 
     #[test]
+    fn a_failing_thumbnailer_gives_way_to_the_next_one() {
+        let t = TempDir::new().unwrap();
+        let cfg = cfg_in(t.path());
+        let fx = fixture(t.path(), 10, 10);
+        let bad = script(t.path(), "bad", "exit 3");
+        let good = script(t.path(), "good", &format!("cp {} \"$2\"", fx.display()));
+        let f = source(t.path(), "f.x", 9);
+        let made = generate(
+            &cfg,
+            [&spec_for(&bad), &spec_for(&good)],
+            &f,
+            ThumbSize::Large,
+        );
+        assert_eq!(
+            lookup(&cfg, &f, ThumbSize::Large),
+            Lookup::Hit(made.unwrap())
+        );
+        assert!(!cfg.thumbs_dir.join("fail").exists());
+    }
+
+    #[test]
+    fn a_file_is_tried_again_when_one_of_its_thumbnailers_did_not_run() {
+        let t = TempDir::new().unwrap();
+        let cfg = cfg_in(t.path());
+        let missing = ThumbnailerSpec {
+            exec: "/nonexistent/prog %i %o".into(),
+            mime_types: vec![],
+        };
+        let bad = spec_for(&script(t.path(), "bad", "exit 3"));
+        let f = source(t.path(), "f.x", 9);
+        assert!(generate(&cfg, [&missing, &bad], &f, ThumbSize::Large).is_err());
+        assert_eq!(lookup(&cfg, &f, ThumbSize::Large), Lookup::Miss);
+    }
+
+    #[test]
+    fn a_thumbnailer_writes_where_its_apparmor_profile_lets_it() {
+        let t = TempDir::new().unwrap();
+        let cfg = cfg_in(t.path());
+        let fx = fixture(t.path(), 10, 10);
+        let seen = t.path().join("seen");
+        let body = format!(
+            "echo \"$2\" > {}\ncp {} \"$2\"",
+            seen.display(),
+            fx.display()
+        );
+        let sc = script(t.path(), "thumb", &body);
+        let f = source(t.path(), "f.x", 9);
+        generate(&cfg, [&spec_for(&sc)], &f, ThumbSize::Large).unwrap();
+        let output = fs::read_to_string(&seen).unwrap();
+        assert!(
+            output.starts_with("/tmp/.gnome_desktop_thumbnail."),
+            "{output}"
+        );
+        assert!(!Path::new(output.trim()).exists(), "removed afterward");
+    }
+
+    #[test]
     fn a_missing_program_leaves_no_fail_entry() {
         let t = TempDir::new().unwrap();
         let cfg = cfg_in(t.path());
@@ -1512,7 +1601,7 @@ mod tests {
         };
         let f = source(t.path(), "f.x", 9);
         assert!(matches!(
-            generate(&cfg, &spec, &f, ThumbSize::Large),
+            generate(&cfg, [&spec], &f, ThumbSize::Large),
             Err(GenError::Spawn(_))
         ));
         assert_eq!(lookup(&cfg, &f, ThumbSize::Large), Lookup::Miss);
@@ -1530,7 +1619,7 @@ mod tests {
         cfg.thumbs_dir = t.path().join("blocker/thumbnails");
         let f = source(t.path(), "f.x", 9);
         assert!(matches!(
-            generate(&cfg, &spec_for(&sc), &f, ThumbSize::Large),
+            generate(&cfg, [&spec_for(&sc)], &f, ThumbSize::Large),
             Err(GenError::Io(_))
         ));
         assert_eq!(lookup(&cfg, &f, ThumbSize::Large), Lookup::Miss);
@@ -1555,13 +1644,13 @@ mod tests {
         let fx = fixture(t.path(), 16385, 1);
         let sc = script(t.path(), "huge", &format!("cp {} \"$2\"", fx.display()));
         let f = source(t.path(), "f.x", 9);
-        match generate(&cfg, &spec_for(&sc), &f, ThumbSize::Large) {
+        match generate(&cfg, [&spec_for(&sc)], &f, ThumbSize::Large) {
             Err(GenError::Failed(m)) => assert!(m.contains("too large"), "{m}"),
             other => panic!("{other:?}"),
         }
         let ok = fixture(t.path(), 16384, 1);
         let sc = script(t.path(), "wide", &format!("cp {} \"$2\"", ok.display()));
-        let out = generate(&cfg, &spec_for(&sc), &f, ThumbSize::Large).unwrap();
+        let out = generate(&cfg, [&spec_for(&sc)], &f, ThumbSize::Large).unwrap();
         assert_eq!((read_png(&out).0, read_png(&out).1), (256, 1));
     }
 
@@ -1601,7 +1690,7 @@ mod tests {
         for n in next..next + 200 {
             fs::write(dir.join(format!(".tmp-{pid}-{n}.png")), b"stale").unwrap();
         }
-        assert!(generate(&cfg, &spec_for(&sc), &f, ThumbSize::Large).is_ok());
+        assert!(generate(&cfg, [&spec_for(&sc)], &f, ThumbSize::Large).is_ok());
     }
 
     #[test]
@@ -1610,7 +1699,7 @@ mod tests {
         let cfg = cfg_in(t.path());
         let sc = script(t.path(), "junk", "echo junk > \"$2\"");
         let f = source(t.path(), "f.x", 9);
-        assert!(generate(&cfg, &spec_for(&sc), &f, ThumbSize::Large).is_err());
+        assert!(generate(&cfg, [&spec_for(&sc)], &f, ThumbSize::Large).is_err());
         assert_eq!(lookup(&cfg, &f, ThumbSize::Large), Lookup::Failed);
     }
 
