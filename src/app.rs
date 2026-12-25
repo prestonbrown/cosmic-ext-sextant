@@ -377,7 +377,6 @@ impl Sextant {
 
     /// Runs the current query: instant rows now, file rows when the worker answers.
     fn refresh(&mut self) -> Task<Message> {
-        self.paint_whole();
         if let Some(choosing) = &self.open_with {
             self.results = self.engine.open_with_rows(&self.query, &choosing.openers);
             self.selected = 0;
@@ -421,18 +420,20 @@ impl Sextant {
         Task::batch(answer.into_iter().chain(files).chain(running))
     }
 
-    /// Has the next frame painted as a whole. The renderer paints each changed rectangle on its
+    /// Has the next frame painted as a whole if the listed rows are others than `before`
+    /// ([`row_keys`]). The renderer paints each changed rectangle on its
     /// own, and overlapping ones several times, which for a new list takes longer than one
     /// pass over everything. It makes that pass when the background color changes, so
     /// [`Application::style`] has two that look the same.
-    fn paint_whole(&mut self) {
-        self.paint_flip = !self.paint_flip;
+    fn paint_whole(&mut self, before: u64) {
+        if row_keys(&self.results) != before {
+            self.paint_flip = !self.paint_flip;
+        }
     }
 
     /// Merges rows that arrived late from `from`; while choosing an app they
     /// belong to the search behind the list.
     fn merge_late_rows(&mut self, from: ProviderId, items: Vec<Item>) {
-        self.paint_whole();
         let (results, selected, moved) = match &mut self.open_with {
             Some(choosing) => {
                 let back = &mut choosing.back;
@@ -829,7 +830,9 @@ impl Application for Sextant {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let rows = row_keys(&self.results);
         let task = self.handle(message);
+        self.paint_whole(rows);
         let fit = self.fit_panel();
         self.ask_thumbnails();
         let pictures = self.ask_pictures();
@@ -1743,6 +1746,16 @@ impl Sextant {
         }
         view::panel(pal, layout::panel_height(list), body)
     }
+}
+
+/// A number that differs when other rows are listed, or the same ones in another order.
+fn row_keys(rows: &[Item]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    for row in rows {
+        row.key.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 fn surface_width() -> u32 {
