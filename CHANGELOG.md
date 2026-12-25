@@ -13,7 +13,7 @@
 - On the first openings, Enter on "Use Sextant for the Super Key" sets it up. Ctrl+Z takes it back.
 - Settings: the API key is one row, and removing it can be undone.
 - Settings: one switch for the clipboard history. To turn Ask AI off, choose Off as the tool.
-- Choosing an app to open a file with no longer shrinks the panel.
+- Choosing an app to open a file no longer shrinks the panel.
 - Fixed: Sextant no longer stops when recent files arrive just as the launcher opens.
 - Fixed: Characters and voice typing can write in the search box after another popup was open.
 
