@@ -93,7 +93,7 @@ running() { [ -r "/proc/$1/stat" ] && ! grep -q ') [ZX] ' "/proc/$1/stat"; }
 
 # A compositor sends text input "enter" only while something is the input method.
 hold_input_method() {
-    "${inner[@]}" python3 -I "$here/hold-input-method.py" > "$work/method.out" 2>&1 < /dev/null &
+    "${inner[@]}" python3 -I "$here/hold-input-method.py" "$work/run/$wl" > "$work/method.out" 2>&1 < /dev/null &
     method=$!
     pids+=("$method")
     for _ in $(seq 100); do grep -q holding "$work/method.out" && return; sleep 0.05; done
