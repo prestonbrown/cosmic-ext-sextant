@@ -56,7 +56,7 @@ C library (glibc); the release package is built on Ubuntu 24.04 for that reason.
 
 - A COSMIC session. Sextant uses COSMIC's window list and shortcut settings.
 - Optional: [cosmic-ext-previewer](https://github.com/prestonbrown/cosmic-ext-previewer)
-  for the Alt + Space file preview.
+  for the Alt + Space file preview, and for the pictures of files in the list and the preview pane.
 - Optional: `plocate` (file search before the first scan ends) and `xdg-utils` (`xdg-open`
   opens files, links and mail).
 - Optional, for Ask AI: one of the tools listed under [Ask AI tools](#ask-ai-tools), Ollama,
