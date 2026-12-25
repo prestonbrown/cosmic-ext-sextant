@@ -99,6 +99,10 @@ pub enum Message {
     ClearExpired(u64),
     /// The compositor configured a new surface.
     Configured(window::Id),
+    /// The address of the toolkit's Wayland display.
+    Display(usize),
+    /// The compositor turned text input on for the launcher.
+    TextInputEntered,
     /// A surface drew a frame.
     Frame(window::Id),
     /// Pane content that took a worker to find (file metadata, related
@@ -207,6 +211,8 @@ pub struct Sextant {
     list_top: usize,
     /// The height asked for the shown surface, so it is resized only when the content changes.
     surface_size: SurfaceSize,
+    /// Whether the compositor's text input "enter" is listened for yet.
+    listening: bool,
     /// Set while the search field's text input is being turned on again (`view::search_field`).
     reenter_text_input: std::cell::Cell<bool>,
     /// The pane as last filled. It is filled after the frame that drew the list,
@@ -772,6 +778,7 @@ impl Application for Sextant {
             pending_show: None,
             list_top: 0,
             surface_size: SurfaceSize::default(),
+            listening: false,
             reenter_text_input: Default::default(),
             pane: crate::pane::PaneSlot::default(),
             preview_label: preview_key.as_ref().map(|k| k.label()),
@@ -1276,9 +1283,28 @@ impl Sextant {
                 Task::none()
             }
             Message::Configured(id) => {
-                if Some(id) == self.surface {
-                    self.surface_size.configured();
+                if Some(id) != self.surface {
+                    return Task::none();
                 }
+                self.surface_size.configured();
+                // The display is reached through a surface, so through the first one.
+                if std::mem::replace(&mut self.listening, true) {
+                    return Task::none();
+                }
+                window::run(id, display_address)
+                    .map(|address| cosmic::Action::App(Message::Display(address)))
+            }
+            Message::Display(0) => Task::none(),
+            // SAFETY: the toolkit's display lasts as long as the service does.
+            Message::Display(address) => {
+                let enters =
+                    unsafe { crate::text_input_enter::enters(address as *mut std::ffi::c_void) };
+                cosmic::task::stream(cosmic::iced::futures::StreamExt::map(enters, |()| {
+                    cosmic::Action::App(Message::TextInputEntered)
+                }))
+            }
+            Message::TextInputEntered => {
+                self.reenter_text_input.set(true);
                 Task::none()
             }
             Message::Frame(id) => {
@@ -2109,6 +2135,15 @@ fn anchor_surface(id: window::Id) -> Task<Message> {
         exclusive_zone: 0,
         size_limits: Limits::NONE,
     })
+}
+
+/// The `wl_display` behind a surface as a number, which a message can carry; 0 without one.
+fn display_address(surface: &dyn window::Window) -> usize {
+    use window::raw_window_handle::RawDisplayHandle;
+    match surface.display_handle().map(|h| h.as_raw()) {
+        Ok(RawDisplayHandle::Wayland(display)) => display.display.as_ptr() as usize,
+        _ => 0,
+    }
 }
 
 /// Reads the installed apps off the UI thread; `Message::Loaded` puts them in

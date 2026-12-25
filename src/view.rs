@@ -235,11 +235,10 @@ impl<'a> From<PanelBackground> for Element<'a, Message> {
 }
 
 /// Around the search field: takes the preview key before the field sees it, when there is one,
-/// and turns text input on again when the keyboard comes back from another surface.
+/// and turns text input on again after the compositor's "enter".
 ///
-/// The compositor sends text input "enter" then and waits for a new "enable", which the toolkit
-/// sends only when a field starts asking for input. So for one frame the field is not asked
-/// (`reenter` is set until then), and the next frame asks again.
+/// The toolkit sends "enable" only when a field starts asking for input. So for one frame the
+/// field is not asked (`reenter` is set until then), and the next frame asks again.
 pub fn search_field<'a>(
     field: impl Into<Element<'a, Message>>,
     key: Option<crate::previewer::PreviewKey>,
@@ -331,23 +330,13 @@ impl Widget<Message, Theme, cosmic::Renderer> for SearchField<'_> {
         viewport: &cosmic::iced::Rectangle,
     ) {
         use cosmic::iced::Event;
-        use cosmic::iced::event::PlatformSpecific;
-        use cosmic::iced::event::wayland::{Event as Wayland, LayerEvent};
         use cosmic::iced::window;
-        match event {
-            Event::PlatformSpecific(PlatformSpecific::Wayland(Wayland::Layer(
-                LayerEvent::Focused,
-                ..,
-            ))) => {
-                self.reenter.set(true);
-                shell.request_redraw();
-            }
-            // The frame that asks for nothing.
-            Event::Window(window::Event::RedrawRequested(_)) if self.reenter.replace(false) => {
-                shell.request_redraw();
-                return;
-            }
-            _ => {}
+        // The frame that asks for nothing.
+        if matches!(event, Event::Window(window::Event::RedrawRequested(_)))
+            && self.reenter.replace(false)
+        {
+            shell.request_redraw();
+            return;
         }
         match self.key.as_ref().and_then(|key| key.press(event)) {
             Some(crate::previewer::Press::Fresh) => {

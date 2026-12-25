@@ -92,14 +92,16 @@ ctl() { "${inner[@]}" SEXTANT_SOCKET="$work/$1.sock" timeout 10 "$bin" "$2"; }
 running() { [ -r "/proc/$1/stat" ] && ! grep -q ') [ZX] ' "/proc/$1/stat"; }
 
 # A compositor sends text input "enter" only while something is the input method.
-"${inner[@]}" python3 -I "$here/hold-input-method.py" > "$work/method.out" 2>&1 < /dev/null &
-pids+=($!)
-for _ in $(seq 100); do grep -q holding "$work/method.out" && break; sleep 0.05; done
-grep -q holding "$work/method.out" || {
+hold_input_method() {
+    "${inner[@]}" python3 -I "$here/hold-input-method.py" > "$work/method.out" 2>&1 < /dev/null &
+    method=$!
+    pids+=("$method")
+    for _ in $(seq 100); do grep -q holding "$work/method.out" && return; sleep 0.05; done
     echo "nested-check: no input method" >&2
     cat "$work/method.out" >&2
     exit 2
 }
+hold_input_method
 
 # 1. The content grows while the compositor has not answered for the new surface yet.
 serve a
@@ -177,5 +179,23 @@ if [ "$returns" -ge 3 ] && [ "$returns" = "$good" ] && [ "$enters" -ge 3 ]; then
 else
     bad "the keyboard came back without enable and commit, or too little happened ($verdict)"
 fi
+
+# 3. An input method appears while the launcher has the keyboard: "enter" comes alone.
+kill "$method"
+sleep 1
+ctl a show
+sleep 1
+mark=$(wc -l < "$work/a.log")
+hold_input_method
+sleep 1.5
+if tail -n "+$((mark + 1))" "$work/a.log" | awk '
+    /zwp_text_input_v3[#@][0-9]+\.enter\(/ && !/->/ { entered = 1 }
+    entered && /-> zwp_text_input_v3[#@][0-9]+\.enable\(/ { on = 1 }
+    END { exit !on }'; then
+    ok "text input is turned on for an input method that appears under the launcher"
+else
+    bad "an input method appeared under the launcher and text input stayed off"
+fi
+ctl a hide
 
 if [ "$fails" = 0 ]; then echo "nested-check: all passed"; else echo "nested-check: $fails failed"; exit 1; fi

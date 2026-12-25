@@ -33,6 +33,7 @@ mod superkey;
 mod surface_size;
 #[cfg(test)]
 mod test_util;
+mod text_input_enter;
 mod thumb_image;
 mod thumbnails;
 mod view;
