@@ -28,8 +28,8 @@ pub const LIST_PAD_BOTTOM: u32 = 8;
 pub const ROW_HEIGHT: u32 = 46;
 pub const HEADER_HEIGHT: u32 = 28;
 /// The list area is never shorter than this while the pane is shown, so the
-/// pane's content fits beside a short list: a file's four keys and three facts.
-pub const PANE_MIN_HEIGHT: u32 = 384;
+/// pane's content fits beside a short list: a file's picture, four keys and facts.
+pub const PANE_MIN_HEIGHT: u32 = LIST_MAX;
 /// Sextant's own corner radii, independent of the theme's.
 pub const PANEL_RADIUS: f32 = 14.0;
 pub const ROW_RADIUS: f32 = 8.0;
@@ -64,12 +64,14 @@ pub const PANE_PAD_TOP: u16 = 22;
 pub const PANE_PAD_X: u16 = 20;
 pub const PANE_PAD_BOTTOM: u16 = 16;
 pub const PANE_ICON_SIZE: u16 = 64;
-/// The square a file's thumbnail or icon sits in; fixed so a thumbnail that arrives late
-/// moves nothing.
-pub const PANE_THUMB_SIZE: u16 = 96;
-/// The height of the box a copied image is scaled into in the pane; it leaves room for the
-/// keys and facts beside a short list.
+/// The square the icon of a file without a thumbnail sits in.
+pub const PANE_ICON_BOX: u16 = 96;
+/// The height of the box a file's thumbnail or a copied image is scaled into in the pane; it
+/// leaves room for the keys and facts.
 pub const PANE_PICTURE_H: u32 = 170;
+/// A file's thumbnail with a side this long fills the picture box. A smaller one is all there
+/// is of a small picture, which is drawn as it is.
+pub const PICTURE_FILLS: u32 = 256;
 pub const PANE_TITLE_SIZE: f32 = 19.0;
 pub const PANE_TEXT_SIZE: f32 = 13.0;
 /// Space after the icon, and between the title block, actions and facts.
@@ -327,13 +329,25 @@ pub fn pane_width(inner: u32) -> u32 {
     inner - list_width(inner) - DIVIDER_WIDTH
 }
 
-/// The box a copied image is scaled into in the pane: the pane's content width and
-/// [`PANE_PICTURE_H`].
+/// The box a file's thumbnail or a copied image is scaled into in the pane: the pane's content
+/// width and [`PANE_PICTURE_H`].
 pub fn pane_picture_size() -> (u32, u32) {
     (
         pane_width(inner_width()) - 2 * u32::from(PANE_PAD_X),
         PANE_PICTURE_H,
     )
+}
+
+/// The size a file's `w`×`h` thumbnail is drawn at in the pane. Thumbnails of one picture in
+/// different sizes give the same, so a larger one that comes in later moves nothing.
+pub fn file_picture_size(w: u32, h: u32) -> (u32, u32) {
+    let (box_w, box_h) = pane_picture_size();
+    if w.max(h) < PICTURE_FILLS {
+        return crate::thumbnails::size_within(w, h, box_w, box_h);
+    }
+    let scale = (f64::from(box_w) / f64::from(w)).min(f64::from(box_h) / f64::from(h));
+    let fit = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+    (fit(w), fit(h))
 }
 
 /// One line of the pane's action list: what a key does with the selected row.
@@ -746,13 +760,11 @@ mod tests {
     }
 
     #[test]
-    fn panel_height_follows_the_list_up_to_the_cap() {
+    fn a_panel_with_rows_has_one_height() {
         // No rows: field and chips only.
         assert_eq!(panel_height(0), 100);
         // Chrome 100 + separator 1 + pads 6 + 8 around the area.
         let chrome = 115;
-        // Nine rows (414 px) are taller than the pane's minimum.
-        assert_eq!(panel_height(list_height(&[ROW_HEIGHT; 9])), chrome + 414);
         // Many rows stop at the cap.
         assert_eq!(list_height(&[ROW_HEIGHT; 30]), 416);
         assert_eq!(panel_height(416), chrome + 416);
@@ -860,18 +872,30 @@ mod tests {
 
     #[test]
     fn a_short_list_is_as_tall_as_the_pane_needs() {
-        let one = list_height(&[ROW_HEIGHT]);
-        assert_eq!(area_height(one), PANE_MIN_HEIGHT);
-        assert_eq!(panel_height(one), 115 + PANE_MIN_HEIGHT);
-        // Exactly the minimum stays the minimum; one pixel more is the list.
-        assert_eq!(area_height(PANE_MIN_HEIGHT), PANE_MIN_HEIGHT);
-        assert_eq!(area_height(PANE_MIN_HEIGHT + 1), PANE_MIN_HEIGHT + 1);
+        // A file's picture, four keys and its facts need 392 px and 24 px of padding.
+        assert_eq!(area_height(ROW_HEIGHT), 416);
+        assert_eq!(panel_height(ROW_HEIGHT), 531);
         // No rows: no list and no pane.
         assert_eq!(area_height(0), 0);
     }
 
     #[test]
-    fn a_copied_image_box_is_the_pane_less_its_padding() {
+    fn a_files_picture_fills_the_box_and_every_thumbnail_size_gives_the_same() {
+        // 1920x1080: the height limits, 170 x 16/9. As 1024, 512 and 256 px thumbnails.
+        for (w, h) in [(1024, 576), (512, 288), (256, 144)] {
+            assert_eq!(file_picture_size(w, h), (302, 170));
+        }
+        // A wide one: the width limits, 355 / 4.
+        assert_eq!(file_picture_size(1024, 256), (355, 89));
+        // A page of a PDF, upright.
+        assert_eq!(file_picture_size(724, 1024), (120, 170));
+        // A small icon is not blown up.
+        assert_eq!(file_picture_size(48, 48), (48, 48));
+        assert_eq!(file_picture_size(100, 200), (85, 170));
+    }
+
+    #[test]
+    fn the_picture_box_is_the_pane_less_its_padding() {
         // Inner 898; list 56% = 502; divider 1; pane 395; padding 20 each side.
         assert_eq!(pane_picture_size(), (355, 170));
     }

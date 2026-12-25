@@ -6,59 +6,121 @@ use std::time::SystemTime;
 
 use cosmic::widget::image::Handle;
 
-use crate::thumbnails::{Rgba, fit_box, fit_within, within_cap};
+use crate::layout;
+use crate::thumbnails::{Rgba, fit_box, fit_within, size_within, within_cap};
 
-/// Decoded thumbnails kept; a 256 px one is about 256 KiB.
-const CAPACITY: usize = 64;
+/// Files' small pictures kept; one is at most about 270 KiB.
+const CAPACITY: usize = 40;
+/// Files' large pictures kept; one is at most about 1 MiB, at scale 2.
+const LARGE_CAPACITY: usize = 6;
 /// The longer side of a row's picture: the row's 32 px icon at scale 2.
 const ROW_PIXELS: u32 = 64;
+/// The longer side of a small picture for the pane, shown until the large one is there.
+const SMALL_PIXELS: u32 = 256;
 
-/// One file's thumbnail at both sizes it is drawn. The small one keeps a row cheap to redraw.
+/// A picture for the preview pane and the size it is drawn at, in logical pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanePicture {
+    pub handle: Handle,
+    pub size: (u32, u32),
+}
+
+/// `img` scaled down to the pixels that `size` covers at `scale`.
+fn for_screen(img: Rgba, size: (u32, u32), scale: f32) -> Rgba {
+    let device = |side: u32| (side as f32 * scale).round() as u32;
+    fit_box(img, device(size.0), device(size.1))
+}
+
+fn handle(img: Rgba) -> Handle {
+    Handle::from_rgba(img.w, img.h, img.px)
+}
+
+/// One picture at both sizes it is drawn. The small one keeps a row cheap to redraw.
 #[derive(Debug, Clone)]
 pub struct Thumb {
-    pub pane: Handle,
+    pub pane: PanePicture,
     pub row: Handle,
 }
 
-/// The handles for a thumbnail PNG: decoded on first use and kept while the file is unchanged,
+/// A thumbnail file as it was when it was read.
+type Stamp = (PathBuf, SystemTime, u64);
+
+/// The pictures of thumbnail PNGs: decoded on first use and kept while the file is unchanged,
 /// so showing the same file again neither reads nor decodes it.
 #[derive(Default)]
 pub struct ThumbCache {
-    handles: HashMap<(PathBuf, SystemTime, u64), Thumb>,
+    handles: HashMap<Stamp, Thumb>,
+    /// Large pictures with the scale they were made for, oldest first.
+    large: VecDeque<(Stamp, f32, PanePicture)>,
 }
 
 impl ThumbCache {
-    /// `None` when the file is missing or is not a PNG this can read.
+    /// The small pictures. `None` when the file is missing or is not a PNG this can read.
     pub fn thumb(&mut self, png: &Path) -> Option<Thumb> {
-        let meta = std::fs::metadata(png).ok()?;
-        let key = (png.to_path_buf(), meta.modified().ok()?, meta.len());
-        if let Some(h) = self.handles.get(&key) {
-            return Some(h.clone());
+        let stamp = stamp(png)?;
+        if let Some(known) = self.handles.get(&stamp) {
+            return Some(known.clone());
         }
-        let (w, h, rgba) = decode_rgba(png)?;
-        let small = fit_within(
-            Rgba {
-                w,
-                h,
-                px: rgba.clone(),
-            },
-            ROW_PIXELS,
-        );
+        let (w, h, px) = decode_rgba(png)?;
+        let size = layout::file_picture_size(w, h);
+        Some(self.keep_small(stamp, Rgba { w, h, px }, size))
+    }
+
+    /// The small pictures and the pane's large one, sharp at `scale`.
+    pub fn with_large(&mut self, png: &Path, scale: f32) -> Option<(Thumb, PanePicture)> {
+        let stamp = stamp(png)?;
+        let known = self
+            .large
+            .iter()
+            .find(|(s, at, _)| *s == stamp && *at == scale)
+            .map(|(_, _, picture)| picture.clone());
+        if let Some(large) = known {
+            return Some((self.thumb(png)?, large));
+        }
+        let (w, h, px) = decode_rgba(png)?;
+        let size = layout::file_picture_size(w, h);
+        let img = for_screen(Rgba { w, h, px }, size, scale);
+        let small = match self.handles.get(&stamp) {
+            Some(known) => known.clone(),
+            None => self.keep_small(stamp.clone(), img.clone(), size),
+        };
+        let large = PanePicture {
+            handle: handle(img),
+            size,
+        };
+        if self.large.len() >= LARGE_CAPACITY {
+            self.large.pop_front();
+        }
+        self.large.push_back((stamp, scale, large.clone()));
+        Some((small, large))
+    }
+
+    fn keep_small(&mut self, stamp: Stamp, img: Rgba, size: (u32, u32)) -> Thumb {
+        let img = fit_within(img, SMALL_PIXELS);
+        let row = fit_within(img.clone(), ROW_PIXELS);
         let thumb = Thumb {
-            pane: Handle::from_rgba(w, h, rgba),
-            row: Handle::from_rgba(small.w, small.h, small.px),
+            pane: PanePicture {
+                handle: handle(img),
+                size,
+            },
+            row: handle(row),
         };
         if self.handles.len() >= CAPACITY {
             self.handles.clear();
         }
-        self.handles.insert(key, thumb.clone());
-        Some(thumb)
+        self.handles.insert(stamp, thumb.clone());
+        thumb
     }
 }
 
-/// Pictures kept: a screenful of rows, the pane's, and some to go back to. One is at most
-/// about 230 KiB.
-pub const PICTURE_CAPACITY: usize = 24;
+fn stamp(png: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(png).ok()?;
+    Some((png.to_path_buf(), meta.modified().ok()?, meta.len()))
+}
+
+/// Pictures kept: a screenful of rows, the pane's, and a few to go back to. One is at most
+/// about 1 MiB, at scale 2.
+pub const PICTURE_CAPACITY: usize = 12;
 
 /// Copied images' pictures by row key, oldest dropped first.
 #[derive(Default)]
@@ -99,6 +161,12 @@ impl PictureCache {
         self.entries.retain(|(k, _)| keep(k));
     }
 
+    /// Forgets every picture, for a screen with another scale.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.epoch += 1;
+    }
+
     fn insert(&mut self, key: String, picture: Option<Thumb>) {
         self.entries.retain(|(k, _)| *k != key);
         if self.entries.len() >= PICTURE_CAPACITY {
@@ -135,17 +203,21 @@ impl RecentKeys {
     }
 }
 
-/// The PNG at `path` decoded once: scaled down to fit `box_w`×`box_h` for the pane, and the
-/// row's picture made from that.
+/// The PNG at `path` decoded once: scaled down to fit the pane's picture box, sharp at `scale`,
+/// and the row's picture made from that.
 /// `None` when the file is missing or not a PNG this can read.
-pub fn picture(path: &Path, box_w: u32, box_h: u32) -> Option<Thumb> {
+pub fn picture(path: &Path, scale: f32) -> Option<Thumb> {
     let (w, h, px) = decode_rgba(path)?;
-    let img = fit_box(Rgba { w, h, px }, box_w, box_h);
-    let pane = Handle::from_rgba(img.w, img.h, img.px.clone());
-    let row = fit_within(img, ROW_PIXELS);
+    let (box_w, box_h) = layout::pane_picture_size();
+    let size = size_within(w, h, box_w, box_h);
+    let img = for_screen(Rgba { w, h, px }, size, scale);
+    let row = fit_within(img.clone(), ROW_PIXELS);
     Some(Thumb {
-        pane,
-        row: Handle::from_rgba(row.w, row.h, row.px),
+        pane: PanePicture {
+            handle: handle(img),
+            size,
+        },
+        row: handle(row),
     })
 }
 
@@ -215,26 +287,49 @@ mod tests {
         }
     }
 
+    /// The pixels and the drawn size of a pane picture.
+    fn pane_dims(p: &PanePicture) -> ((u32, u32), (u32, u32)) {
+        (dims(&p.handle), p.size)
+    }
+
+    fn opaque_png(dir: &TempDir, name: &str, w: u32, h: u32) -> PathBuf {
+        let path = dir.path().join(name);
+        let data = vec![9; (w * h * 4) as usize];
+        write_png(&path, w, h, png::ColorType::Rgba, &data);
+        path
+    }
+
     #[test]
-    fn a_picture_is_scaled_once_to_the_pane_box_and_never_enlarged() {
+    fn a_copied_picture_fits_the_pane_box_with_the_pixels_of_the_screen() {
         let dir = TempDir::new().unwrap();
-        let at = |name: &str, w: u32, h: u32| {
-            let path = dir.path().join(name);
-            write_png(
-                &path,
-                w,
-                h,
-                png::ColorType::Rgba,
-                &vec![9; (w * h * 4) as usize],
-            );
-            picture(&path, 340, 170).map(|p| (dims(&p.pane), dims(&p.row)))
+        let at = |name: &str, w: u32, h: u32, scale: f32| {
+            let p = picture(&opaque_png(&dir, name, w, h), scale).unwrap();
+            (pane_dims(&p.pane), dims(&p.row))
         };
-        // One decode gives the pane size and the 64 px row size made from it.
-        // 1600x900: the height limits (170/900); 706x196: the width limits (340/706).
-        assert_eq!(at("a.png", 1600, 900), Some(((302, 170), (64, 36))));
-        assert_eq!(at("b.png", 706, 196), Some(((340, 94), (64, 18))));
-        assert_eq!(at("c.png", 100, 50), Some(((100, 50), (64, 32))));
-        assert_eq!(at("d.png", 40, 20), Some(((40, 20), (40, 20))));
+        // The box is 355x170. 1600x900: the height limits; 706x196: the width limits.
+        assert_eq!(
+            at("a.png", 1600, 900, 1.0),
+            (((302, 170), (302, 170)), (64, 36))
+        );
+        assert_eq!(
+            at("b.png", 706, 196, 1.0),
+            (((355, 99), (355, 99)), (64, 18))
+        );
+        // At scale 2 the same size has twice the pixels, or all there are.
+        assert_eq!(
+            at("a.png", 1600, 900, 2.0),
+            (((604, 340), (302, 170)), (64, 36))
+        );
+        assert_eq!(
+            at("b.png", 706, 196, 2.0),
+            (((706, 196), (355, 99)), (64, 18))
+        );
+        // Never enlarged.
+        assert_eq!(
+            at("c.png", 100, 50, 2.0),
+            (((100, 50), (100, 50)), (64, 32))
+        );
+        assert_eq!(at("d.png", 40, 20, 1.0), (((40, 20), (40, 20)), (40, 20)));
     }
 
     #[test]
@@ -242,8 +337,8 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let junk = dir.path().join("1.blob");
         std::fs::write(&junk, "not a png").unwrap();
-        assert!(picture(&junk, 340, 170).is_none());
-        assert!(picture(&dir.path().join("2.blob"), 340, 170).is_none());
+        assert!(picture(&junk, 1.0).is_none());
+        assert!(picture(&dir.path().join("2.blob"), 1.0).is_none());
     }
 
     #[test]
@@ -251,7 +346,10 @@ mod tests {
         let mut cache = PictureCache::default();
         let one = Handle::from_rgba(1, 1, vec![0, 0, 0, 255]);
         let pic = Thumb {
-            pane: one.clone(),
+            pane: PanePicture {
+                handle: one.clone(),
+                size: (1, 1),
+            },
             row: one,
         };
         for i in 0..=PICTURE_CAPACITY {
@@ -270,7 +368,10 @@ mod tests {
     fn pic() -> Thumb {
         let one = Handle::from_rgba(1, 1, vec![0, 0, 0, 255]);
         Thumb {
-            pane: one.clone(),
+            pane: PanePicture {
+                handle: one.clone(),
+                size: (1, 1),
+            },
             row: one,
         }
     }
@@ -284,6 +385,17 @@ mod tests {
         cache.remove("clip:2");
         assert!(!cache.accept("clip:2".into(), started, Some(pic())));
         assert!(cache.get("clip:2").is_none());
+    }
+
+    #[test]
+    fn a_new_screen_scale_drops_every_picture_and_the_decodes_under_way() {
+        let mut cache = PictureCache::default();
+        let started = cache.epoch();
+        cache.accept("clip:1".into(), started, Some(pic()));
+        cache.clear();
+        assert!(cache.get("clip:1").is_none());
+        assert!(!cache.accept("clip:2".into(), started, Some(pic())));
+        assert!(cache.accept("clip:2".into(), cache.epoch(), Some(pic())));
     }
 
     #[test]
@@ -340,7 +452,7 @@ mod tests {
         let huge = dir.path().join("huge.png");
         header_only_png(&huge, 30_000, 30_000);
         assert!(decode_rgba(&huge).is_none());
-        assert!(picture(&huge, 340, 170).is_none());
+        assert!(picture(&huge, 1.0).is_none());
     }
 
     #[test]
@@ -356,7 +468,7 @@ mod tests {
             &vec![0; 6001 * 6000],
         );
         assert!(decode_rgba(&over).is_none());
-        assert!(picture(&over, 340, 170).is_none());
+        assert!(picture(&over, 1.0).is_none());
         let at = dir.path().join("at.png");
         write_png(
             &at,
@@ -394,17 +506,36 @@ mod tests {
     }
 
     #[test]
-    fn a_row_gets_a_small_picture_and_the_pane_the_whole_one() {
+    fn a_files_small_and_large_pictures_are_drawn_at_the_same_size() {
         let dir = TempDir::new().unwrap();
-        let path = dir.path().join("wide.png");
-        write_png(&path, 256, 128, png::ColorType::Rgba, &[9; 256 * 128 * 4]);
-        let thumb = ThumbCache::default().thumb(&path).unwrap();
-        let size = |h: &Handle| match h {
-            Handle::Rgba { width, height, .. } => (*width, *height),
-            _ => panic!("not raw pixels"),
-        };
-        assert_eq!(size(&thumb.row), (64, 32));
-        assert_eq!(size(&thumb.pane), (256, 128));
+        let small = opaque_png(&dir, "256.png", 256, 144);
+        let large = opaque_png(&dir, "1024.png", 1024, 576);
+        let mut cache = ThumbCache::default();
+        let thumb = cache.thumb(&small).unwrap();
+        assert_eq!(dims(&thumb.row), (64, 36));
+        assert_eq!(pane_dims(&thumb.pane), ((256, 144), (302, 170)));
+        let (_, sharp) = cache.with_large(&large, 2.0).unwrap();
+        assert_eq!(pane_dims(&sharp), ((604, 340), (302, 170)));
+        let (thumb, plain) = cache.with_large(&large, 1.0).unwrap();
+        assert_eq!(pane_dims(&plain), ((302, 170), (302, 170)));
+        // What the rows and the next show keep is small whatever it was made from.
+        assert_eq!(pane_dims(&thumb.pane), ((256, 144), (302, 170)));
+        assert_eq!(dims(&thumb.row), (64, 36));
+    }
+
+    #[test]
+    fn a_few_large_pictures_are_kept_and_the_oldest_dropped() {
+        let dir = TempDir::new().unwrap();
+        let mut cache = ThumbCache::default();
+        let files: Vec<_> = (0..=LARGE_CAPACITY)
+            .map(|i| opaque_png(&dir, &format!("{i}.png"), 300, 100 + i as u32))
+            .collect();
+        let mut id = |file: &Path| cache.with_large(file, 1.0).unwrap().1.handle.id();
+        let first = id(&files[0]);
+        assert_eq!(id(&files[0]), first);
+        let last = files.iter().map(|f| id(f)).last().unwrap();
+        assert_eq!(id(&files[LARGE_CAPACITY]), last);
+        assert_ne!(id(&files[0]), first);
     }
 
     #[test]
@@ -413,9 +544,9 @@ mod tests {
         let path = dir.path().join("t.png");
         write_png(&path, 1, 1, png::ColorType::Rgba, &[1, 2, 3, 4]);
         let mut cache = ThumbCache::default();
-        let first = cache.thumb(&path).unwrap().pane;
-        assert_eq!(cache.thumb(&path).unwrap().pane.id(), first.id());
+        let first = cache.thumb(&path).unwrap().row;
+        assert_eq!(cache.thumb(&path).unwrap().row.id(), first.id());
         write_png(&path, 2, 1, png::ColorType::Rgba, &[1, 2, 3, 4, 5, 6, 7, 8]);
-        assert_ne!(cache.thumb(&path).unwrap().pane.id(), first.id());
+        assert_ne!(cache.thumb(&path).unwrap().row.id(), first.id());
     }
 }

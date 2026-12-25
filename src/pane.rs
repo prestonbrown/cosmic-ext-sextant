@@ -1,9 +1,8 @@
 //! What the preview pane shows and whether a late worker result still
 //! belongs to it. Pure state, so the decisions test without a display.
 
-use cosmic::widget::image::Handle;
-
 use crate::providers::{Item, Preview};
+use crate::thumb_image::PanePicture;
 
 /// Body lines and facts a worker found for one fill.
 pub type Extra = (Vec<String>, Vec<(String, String)>);
@@ -78,10 +77,19 @@ impl PaneSlot {
 
     /// Takes a thumbnail for the row keyed `key`. False when the pane shows another row,
     /// or none. It survives later worker results for the same fill.
-    pub fn accept_thumbnail(&mut self, key: &str, thumbnail: Handle) -> bool {
+    /// A sharper copy of the picture that is shown is drawn at exactly the same size: rounding
+    /// can make the two differ by a pixel.
+    pub fn accept_thumbnail(&mut self, key: &str, mut thumbnail: PanePicture) -> bool {
         let Some(f) = self.filled.as_mut().filter(|f| f.item.key == key) else {
             return false;
         };
+        let near = |a: u32, b: u32| a.abs_diff(b) <= 2;
+        if let Some(shown) = &f.shown.thumbnail
+            && near(shown.size.0, thumbnail.size.0)
+            && near(shown.size.1, thumbnail.size.1)
+        {
+            thumbnail.size = shown.size;
+        }
         f.base.thumbnail = Some(thumbnail.clone());
         f.shown.thumbnail = Some(thumbnail);
         true
@@ -90,7 +98,12 @@ impl PaneSlot {
     /// Takes the picture a worker made for the row keyed `key` from fill `generation`;
     /// `None` is a stored image that could not be read, which leaves the pane text-only.
     /// False when the pane has moved on.
-    pub fn accept_picture(&mut self, key: &str, generation: u64, picture: Option<Handle>) -> bool {
+    pub fn accept_picture(
+        &mut self,
+        key: &str,
+        generation: u64,
+        picture: Option<PanePicture>,
+    ) -> bool {
         let Some(f) = self
             .filled
             .as_mut()
@@ -129,6 +142,7 @@ impl PaneSlot {
 mod tests {
     use super::*;
     use crate::providers::{Kind, ProviderId};
+    use cosmic::widget::image::Handle;
 
     fn item(key: &str) -> Item {
         Item {
@@ -139,6 +153,13 @@ mod tests {
             icon: None,
             score: 0,
             kind: Kind::File,
+        }
+    }
+
+    fn picture(size: (u32, u32)) -> PanePicture {
+        PanePicture {
+            handle: Handle::from_rgba(1, 1, vec![1, 2, 3, 4]),
+            size,
         }
     }
 
@@ -167,7 +188,7 @@ mod tests {
     fn a_thumbnail_is_kept_for_its_row_and_survives_the_metadata_that_follows() {
         let mut slot = PaneSlot::default();
         let g = slot.fill(item("/a"), Preview::default());
-        let thumb = Handle::from_rgba(1, 1, vec![1, 2, 3, 4]);
+        let thumb = picture((10, 10));
         assert!(!slot.accept_thumbnail("/b", thumb.clone()));
         assert!(slot.shown().unwrap().1.thumbnail.is_none());
         assert!(slot.accept_thumbnail("/a", thumb.clone()));
@@ -181,9 +202,24 @@ mod tests {
     }
 
     #[test]
+    fn a_sharper_picture_takes_the_size_of_the_one_it_replaces() {
+        let mut slot = PaneSlot::default();
+        slot.fill(item("/a"), Preview::default());
+        let shown = |slot: &PaneSlot| slot.shown().unwrap().1.thumbnail.clone().unwrap();
+        slot.accept_thumbnail("/a", picture((254, 170)));
+        let sharp = picture((255, 170));
+        slot.accept_thumbnail("/a", sharp.clone());
+        assert_eq!(shown(&slot).size, (254, 170));
+        assert_eq!(shown(&slot).handle, sharp.handle);
+        // Another picture: the file was changed meanwhile.
+        slot.accept_thumbnail("/a", picture((120, 170)));
+        assert_eq!(shown(&slot).size, (120, 170));
+    }
+
+    #[test]
     fn a_late_picture_from_an_older_fill_or_for_another_row_is_dropped() {
         let mut slot = PaneSlot::default();
-        let pic = Handle::from_rgba(1, 1, vec![1, 2, 3, 4]);
+        let pic = picture((10, 10));
         let first = slot.fill(item("clip:1"), Preview::default());
         let second = slot.fill(item("clip:2"), Preview::default());
         assert!(!slot.accept_picture("clip:1", first, Some(pic.clone())));

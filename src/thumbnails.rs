@@ -29,6 +29,8 @@ pub enum ThumbSize {
     Large,
     /// 512 px bounding box.
     XLarge,
+    /// 1024 px bounding box.
+    XxLarge,
 }
 
 impl ThumbSize {
@@ -36,6 +38,7 @@ impl ThumbSize {
         match self {
             ThumbSize::Large => 256,
             ThumbSize::XLarge => 512,
+            ThumbSize::XxLarge => 1024,
         }
     }
 
@@ -43,7 +46,16 @@ impl ThumbSize {
         match self {
             ThumbSize::Large => "large",
             ThumbSize::XLarge => "x-large",
+            ThumbSize::XxLarge => "xx-large",
         }
+    }
+
+    /// The smallest size whose pictures can be `pixels` wide.
+    pub fn at_least(pixels: u32) -> ThumbSize {
+        [ThumbSize::Large, ThumbSize::XLarge]
+            .into_iter()
+            .find(|size| size.pixels() >= pixels)
+            .unwrap_or(ThumbSize::XxLarge)
     }
 }
 
@@ -201,8 +213,7 @@ pub enum Lookup {
     Miss,
 }
 
-/// Looks for a current cached thumbnail of `path` at `size`; a `Large` request also
-/// accepts an `x-large` one.
+/// Looks for a current cached thumbnail of `path` at `size` or larger, the smallest first.
 pub fn lookup(cfg: &Config, path: &Path, size: ThumbSize) -> Lookup {
     let Some(mtime) = mtime_secs(path) else {
         return Lookup::Miss;
@@ -210,8 +221,9 @@ pub fn lookup(cfg: &Config, path: &Path, size: ThumbSize) -> Lookup {
     let uri = file_uri(path);
     let name = format!("{}.png", thumb_name(&uri));
     let sizes: &[ThumbSize] = match size {
-        ThumbSize::Large => &[ThumbSize::Large, ThumbSize::XLarge],
-        ThumbSize::XLarge => &[ThumbSize::XLarge],
+        ThumbSize::Large => &[ThumbSize::Large, ThumbSize::XLarge, ThumbSize::XxLarge],
+        ThumbSize::XLarge => &[ThumbSize::XLarge, ThumbSize::XxLarge],
+        ThumbSize::XxLarge => &[ThumbSize::XxLarge],
     };
     for s in sizes {
         let candidate = cfg.thumbs_dir.join(s.dir()).join(&name);
@@ -554,6 +566,7 @@ fn run_with_timeout(argv: &[OsString], timeout: Duration) -> Result<(), GenError
     }
 }
 
+#[derive(Clone)]
 pub struct Rgba {
     pub w: u32,
     pub h: u32,
@@ -762,16 +775,78 @@ pub fn previewer_installed() -> bool {
     *CACHE.get_or_init(|| on_path("cosmic-ext-previewer", &system_path_dirs()))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a thumbnail is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Want {
+    /// A row's small picture: any thumbnail will do.
+    Row,
+    /// The preview pane's large picture, of this size or larger, for a screen of this scale.
+    /// A smaller thumbnail that is there already is delivered first, to show meanwhile.
+    Pane(ThumbSize, f32),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ThumbResult {
     /// The file the request was for.
     pub path: PathBuf,
-    pub size: ThumbSize,
+    pub want: Want,
     /// The thumbnail PNG, or `None` when there is none.
     pub thumbnail: Option<PathBuf>,
+    /// Whether this answers the request; otherwise a larger thumbnail follows.
+    pub last: bool,
 }
 
-type Request = (PathBuf, ThumbSize);
+type Request = (PathBuf, Want);
+
+/// The installed thumbnailers and the types they take, read once by the worker.
+struct Installed {
+    mime: MimeDb,
+    specs: Vec<ThumbnailerSpec>,
+}
+
+/// Does one request, handing each result to `deliver`.
+fn serve(
+    cfg: &Config,
+    installed: &Installed,
+    (path, want): Request,
+    deliver: &dyn Fn(ThumbResult),
+) {
+    let answer = |thumbnail: Option<PathBuf>, last: bool| {
+        deliver(ThumbResult {
+            path: path.clone(),
+            want,
+            thumbnail,
+            last,
+        })
+    };
+    let find = |size| resolve(cfg, &installed.mime, &installed.specs, &path, size);
+    let size = match want {
+        Want::Row => return answer(find(ThumbSize::Large), true),
+        Want::Pane(size, _) => size,
+    };
+    if let Lookup::Hit(png) = lookup(cfg, &path, size) {
+        return answer(Some(png), true);
+    }
+    let small = match lookup(cfg, &path, ThumbSize::Large) {
+        Lookup::Hit(png) => Some(png),
+        _ => None,
+    };
+    if let Some(png) = &small {
+        // Smaller than its size allows: the whole picture, which no larger size improves.
+        let whole = longer_side(png).is_some_and(|side| side < ThumbSize::Large.pixels());
+        answer(Some(png.clone()), whole);
+        if whole {
+            return;
+        }
+    }
+    answer(find(size).or(small), true);
+}
+
+fn longer_side(png: &Path) -> Option<u32> {
+    let reader = png::Decoder::new(BufReader::new(File::open(png).ok()?));
+    let (w, h) = reader.read_info().ok()?.info().size();
+    Some(w.max(h))
+}
 
 struct Shared {
     /// The waiting requests, first one next, and whether to stop.
@@ -783,21 +858,27 @@ struct Shared {
 /// through files that are no longer on screen.
 pub struct Thumbnails {
     shared: Arc<Shared>,
+    installed: Arc<OnceLock<Installed>>,
 }
 
 impl Thumbnails {
-    /// `deliver` runs on the worker thread once per processed request.
+    /// `deliver` runs on the worker thread for every result; the one with `last` set ends a
+    /// request.
     pub fn new(cfg: Config, deliver: impl Fn(ThumbResult) + Send + 'static) -> Self {
         let shared = Arc::new(Shared {
             slot: Mutex::new((VecDeque::new(), false)),
             wake: Condvar::new(),
         });
         let worker = Arc::clone(&shared);
+        let installed = Arc::new(OnceLock::new());
+        let known = Arc::clone(&installed);
         std::thread::spawn(move || {
-            let mime = MimeDb::load(&cfg.data_dirs);
-            let specs = thumbnailers(&cfg);
+            let installed = known.get_or_init(|| Installed {
+                mime: MimeDb::load(&cfg.data_dirs),
+                specs: thumbnailers(&cfg),
+            });
             loop {
-                let (path, size) = {
+                let request = {
                     let mut g = worker.slot.lock().unwrap_or_else(|e| e.into_inner());
                     loop {
                         if g.1 {
@@ -809,22 +890,27 @@ impl Thumbnails {
                         g = worker.wake.wait(g).unwrap_or_else(|e| e.into_inner());
                     }
                 };
-                let thumbnail = resolve(&cfg, &mime, &specs, &path, size);
-                deliver(ThumbResult {
-                    path,
-                    size,
-                    thumbnail,
-                });
+                serve(&cfg, installed, request, &deliver);
             }
         });
-        Thumbnails { shared }
+        Thumbnails { shared, installed }
     }
 
-    /// Queues `paths` in order, dropping any request still waiting. Never blocks on
+    /// Whether a thumbnailer takes files of this name, so a picture can be expected. Touches
+    /// no disk. False until the worker has read which thumbnailers are installed.
+    pub fn expects(&self, path: &Path) -> bool {
+        self.installed.get().is_some_and(|i| {
+            i.mime
+                .mime_for(path)
+                .is_some_and(|mime| thumbnailer_for(&i.specs, &mime).is_some())
+        })
+    }
+
+    /// Queues the requests in order, dropping any request still waiting. Never blocks on
     /// thumbnailing.
-    pub fn request(&self, paths: impl IntoIterator<Item = PathBuf>, size: ThumbSize) {
+    pub fn request(&self, wanted: impl IntoIterator<Item = Request>) {
         let mut g = self.shared.slot.lock().unwrap_or_else(|e| e.into_inner());
-        g.0 = paths.into_iter().map(|p| (p, size)).collect();
+        g.0 = wanted.into_iter().collect();
         self.shared.wake.notify_one();
     }
 }
@@ -1019,7 +1105,7 @@ mod tests {
     }
 
     #[test]
-    fn lookup_falls_back_to_x_large_for_a_large_request_only() {
+    fn lookup_takes_a_larger_thumbnail_but_never_a_smaller_one() {
         let t = TempDir::new().unwrap();
         let cfg = cfg_in(t.path());
         let f = source(t.path(), "f.stl", 1000);
@@ -1029,6 +1115,93 @@ mod tests {
         let g = source(t.path(), "g.stl", 1000);
         cached(&cfg, "large", &g, "1000");
         assert_eq!(lookup(&cfg, &g, ThumbSize::XLarge), Lookup::Miss);
+        let h = source(t.path(), "h.stl", 1000);
+        let huge = cached(&cfg, "xx-large", &h, "1000");
+        assert_eq!(lookup(&cfg, &h, ThumbSize::Large), Lookup::Hit(huge));
+        assert_eq!(lookup(&cfg, &f, ThumbSize::XxLarge), Lookup::Miss);
+    }
+
+    #[test]
+    fn a_size_is_chosen_by_the_pixels_needed() {
+        assert_eq!(ThumbSize::at_least(256), ThumbSize::Large);
+        assert_eq!(ThumbSize::at_least(355), ThumbSize::XLarge);
+        assert_eq!(ThumbSize::at_least(513), ThumbSize::XxLarge);
+        assert_eq!(ThumbSize::at_least(1420), ThumbSize::XxLarge);
+    }
+
+    /// Everything `serve` delivers for the pane's picture of `file`: the folder of the
+    /// thumbnail and whether it was the last.
+    fn pane_results(cfg: &Config, spec: ThumbnailerSpec, file: &Path) -> Vec<(String, bool)> {
+        let installed = Installed {
+            mime: MimeDb {
+                suffixes: HashMap::from([("tst".into(), (50, "image/x-test".into()))]),
+            },
+            specs: vec![spec],
+        };
+        let got = Mutex::new(Vec::new());
+        let request = (file.to_path_buf(), Want::Pane(ThumbSize::XLarge, 1.0));
+        serve(cfg, &installed, request, &|r| {
+            let dir = r.thumbnail.map_or("none".into(), |p| {
+                let dir = p.parent().unwrap().file_name().unwrap();
+                dir.to_string_lossy().into_owned()
+            });
+            got.lock().unwrap().push((dir, r.last));
+        });
+        got.into_inner().unwrap()
+    }
+
+    #[test]
+    fn the_panes_picture_comes_after_the_small_one_that_is_there_already() {
+        let t = TempDir::new().unwrap();
+        let cfg = cfg_in(t.path());
+        let fx = fixture(t.path(), 800, 400);
+        let works = spec_for(&script(
+            t.path(),
+            "works",
+            &format!("cp {} \"$2\"", fx.display()),
+        ));
+        let fails = spec_for(&script(t.path(), "fails", "exit 1"));
+        // A source file with a 256x128 thumbnail in the cache.
+        let with_small = |name: &str| {
+            let file = source(t.path(), name, 1000);
+            let png = cached(&cfg, "large", &file, "1000");
+            let uri = literal_uri(&file);
+            tiny_png(
+                &png,
+                256,
+                128,
+                &[("Thumb::URI", &uri), ("Thumb::MTime", "1000")],
+            );
+            file
+        };
+        let got = |v: &[(&str, bool)]| -> Vec<(String, bool)> {
+            v.iter().map(|(d, last)| (d.to_string(), *last)).collect()
+        };
+        // Nothing there yet: only the large one is made.
+        let a = source(t.path(), "a.tst", 1000);
+        assert_eq!(
+            pane_results(&cfg, works.clone(), &a),
+            got(&[("x-large", true)])
+        );
+        // A full 256 px one is there: first that, then the large one.
+        let b = with_small("b.tst");
+        assert_eq!(
+            pane_results(&cfg, works.clone(), &b),
+            got(&[("large", false), ("x-large", true)])
+        );
+        // The same when the large one cannot be made: the small one stays.
+        let c = with_small("c.tst");
+        assert_eq!(
+            pane_results(&cfg, fails.clone(), &c),
+            got(&[("large", false), ("large", true)])
+        );
+        // One of a tiny picture is the picture itself, 4x4: nothing is made.
+        let d = source(t.path(), "d.tst", 1000);
+        cached(&cfg, "large", &d, "1000");
+        assert_eq!(pane_results(&cfg, works, &d), got(&[("large", true)]));
+        // Nothing there and nothing to be made.
+        let e = source(t.path(), "e.tst", 1000);
+        assert_eq!(pane_results(&cfg, fails, &e), got(&[("none", true)]));
     }
 
     #[test]
@@ -1479,12 +1652,12 @@ mod tests {
         let svc = Thumbnails::new(cfg, move |r| {
             let _ = tx.send(r);
         });
-        svc.request([a.clone()], ThumbSize::Large);
+        svc.request([(a.clone(), Want::Row)]);
         while !fs::read_to_string(&log).is_ok_and(|s| s.contains("a.tst")) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        svc.request([b], ThumbSize::Large);
-        svc.request([c.clone(), d.clone()], ThumbSize::Large);
+        svc.request([(b, Want::Row)]);
+        svc.request([(c.clone(), Want::Row), (d.clone(), Want::Row)]);
         fs::write(&go, "").unwrap();
         let first = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         let second = rx.recv_timeout(Duration::from_secs(10)).unwrap();

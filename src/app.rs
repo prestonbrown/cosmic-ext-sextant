@@ -27,7 +27,8 @@ use crate::providers::files::Files;
 use crate::providers::programs::{self, Programs};
 use crate::providers::{Item, Kind, Outcome, Provider, ProviderId, apps::Apps};
 use crate::removal::Held;
-use crate::thumb_image::Thumb;
+use crate::thumb_image::{PanePicture, Thumb};
+use crate::thumbnails::{ThumbSize, Want};
 use crate::view;
 
 pub const APP_ID: &str = "io.github.prestonbrown.cosmic-ext-sextant";
@@ -70,8 +71,10 @@ pub enum Message {
     PreviewRequest(PreviewReply),
     /// The preview key as bound now, read when Sextant was shown.
     PreviewKey(crate::previewer::PreviewKey, std::time::Duration),
-    /// A thumbnail for the file at this path, or none was found.
-    Thumbnail(std::path::PathBuf, Option<Thumb>),
+    /// A thumbnail for a file, or none was found.
+    Thumbnail(FileThumb),
+    /// The scale of the screen the launcher is on.
+    Scale(f32),
     /// Rows that arrived late for search number `.0` (files, a slow answer);
     /// None when a newer search superseded it.
     LateResults(u64, Option<Vec<Item>>),
@@ -230,9 +233,14 @@ pub struct Sextant {
     /// Clipboard rows whose picture a worker is making.
     asking_pictures: std::collections::HashSet<String>,
     /// The files asked for and not answered yet, in order.
-    asked_thumbs: Vec<String>,
+    asked_thumbs: Vec<(String, Want)>,
+    /// The file whose large picture came in last: the pane has it while that row is selected.
+    large_for: Option<String>,
     /// Flips to have the next frame painted as a whole; see [`Sextant::paint_whole`].
     paint_flip: bool,
+    /// The scale of the screen the launcher was last on; large pictures are made for it, once
+    /// it is known.
+    scale: Option<f32>,
     /// The row selected by a click, until something else selects. The list does
     /// not scroll for it, so a second click lands on the same row.
     clicked: Option<usize>,
@@ -679,8 +687,9 @@ impl Sextant {
         // Entries the store pruned meanwhile.
         self.pictures.retain(|k| self.clip.has(k));
         self.asked_thumbs.clear();
+        self.large_for = None;
         if let Some(thumbs) = &self.thumbs {
-            thumbs.request([], crate::thumbnails::ThumbSize::Large);
+            thumbs.request([]);
         }
         match self.surface.take() {
             Some(id) => {
@@ -801,6 +810,8 @@ impl Application for Sextant {
             asking_pictures: std::collections::HashSet::new(),
             clip_thumb_keys: crate::thumb_image::RecentKeys::default(),
             asked_thumbs: Vec::new(),
+            large_for: None,
+            scale: None,
             paint_flip: false,
             clicked: None,
             wheel: 0.0,
@@ -1241,16 +1252,36 @@ impl Sextant {
                 reply.send(self.surface.is_some());
                 self.preview_selected().unwrap_or_else(Task::none)
             }
-            Message::Thumbnail(path, thumb) => {
-                let key = path.to_string_lossy().into_owned();
+            Message::Thumbnail(found) => {
+                let key = found.path.to_string_lossy().into_owned();
                 if self.surface.is_none() {
                     return Task::none();
                 }
-                if let Some(t) = &thumb {
-                    self.pane.accept_thumbnail(&key, t.pane.clone());
+                let generation = self.pane.generation_of(&key);
+                match (&found.thumb, generation) {
+                    (Some(t), _) => {
+                        let picture = found.large.unwrap_or_else(|| t.pane.clone());
+                        self.pane.accept_thumbnail(&key, picture);
+                    }
+                    (None, Some(generation)) => {
+                        self.pane.accept_picture(&key, generation, None);
+                    }
+                    (None, None) => {}
                 }
-                self.asked_thumbs.retain(|asked| *asked != key);
-                self.found_thumbs.insert(key, thumb);
+                if found.last {
+                    self.asked_thumbs
+                        .retain(|asked| *asked != (key.clone(), found.want));
+                    if matches!(found.want, Want::Pane(..)) {
+                        self.large_for = Some(key.clone());
+                    }
+                }
+                self.found_thumbs.insert(key, found.thumb);
+                Task::none()
+            }
+            Message::Scale(scale) => {
+                if self.scale.replace(scale).is_some_and(|old| old != scale) {
+                    self.pictures.clear();
+                }
                 Task::none()
             }
             Message::Reveal => {
@@ -1346,7 +1377,12 @@ impl Sextant {
                 ));
                 // Focus only once the surface exists; a focus task issued with
                 // get_layer_surface runs before it and typed keys go nowhere.
-                Task::batch([text_input::focus(search_id()), pane])
+                Task::batch([
+                    text_input::focus(search_id()),
+                    pane,
+                    window::scale_factor(id)
+                        .map(|scale| cosmic::Action::App(Message::Scale(scale))),
+                ])
             }
         }
     }
@@ -1394,7 +1430,14 @@ impl Sextant {
             return Task::none();
         };
         let key = item.key.clone();
-        let preview = self.engine.preview(item);
+        let mut preview = self.engine.preview(item);
+        // Keeps the place of a file's picture free from the start.
+        let path = std::path::Path::new(&key);
+        if crate::providers::paths::is_file_row(item)
+            && self.thumbs.as_ref().is_some_and(|t| t.expects(path))
+        {
+            preview.picture_source = Some(path.to_path_buf());
+        }
         let generation = self.pane.fill(item.clone(), preview);
         if let Some(at) = self.applied_at.filter(|_| self.trace) {
             let ms = at.elapsed().as_secs_f64() * 1000.0;
@@ -1410,7 +1453,7 @@ impl Sextant {
             Some(Some(t)) => {
                 self.pane.accept_thumbnail(&key, t.pane.clone());
             }
-            // A copied image already found unreadable: no box is reserved for it.
+            // Already found to have no picture: no place is kept for it.
             Some(None) => {
                 self.pane.accept_picture(&key, generation, None);
             }
@@ -1463,7 +1506,7 @@ impl Sextant {
     }
 
     /// Asks for the thumbnails of the files in view that have none yet, the
-    /// selected one first.
+    /// selected one first and, for the pane, large.
     fn ask_thumbnails(&mut self) {
         let Some(thumbs) = self.thumbs.as_ref().filter(|_| self.surface.is_some()) else {
             return;
@@ -1474,15 +1517,18 @@ impl Sextant {
             &self.results,
             self.selected,
             &layout::rows_drawn(&entries, self.list_top, height),
+            // The selected file's large picture, unless it has none at all.
+            |key| match self.found_thumbs.get(key) {
+                Some(None) => None,
+                _ if self.large_for.as_deref() == Some(key) => None,
+                _ => self.scale.map(|scale| Want::Pane(large_size(scale), scale)),
+            },
             |key| self.found_thumbs.contains_key(key),
         );
         if wanted == self.asked_thumbs {
             return;
         }
-        thumbs.request(
-            wanted.iter().map(std::path::PathBuf::from),
-            crate::thumbnails::ThumbSize::Large,
-        );
+        thumbs.request(wanted.iter().map(|(key, want)| (key.into(), *want)));
         self.asked_thumbs = wanted;
     }
 
@@ -1514,9 +1560,9 @@ impl Sextant {
     /// Makes the pictures of the copied images in view and in the pane that have none yet: from
     /// the cache at once, else from one worker decode that serves row and pane.
     fn ask_pictures(&mut self) -> Task<Message> {
-        if self.surface.is_none() {
+        let Some(scale) = self.scale.filter(|_| self.surface.is_some()) else {
             return Task::none();
-        }
+        };
         let (entries, heights) = self.lines();
         let height = layout::area_height(layout::list_height(&heights));
         let drawn = layout::rows_drawn(&entries, self.list_top, height);
@@ -1549,11 +1595,9 @@ impl Sextant {
         for (key, path) in wanted.into_iter().filter(|(k, _)| start.contains(k)) {
             self.asking_pictures.insert(key.clone());
             tasks.push(cosmic::task::future(async move {
-                let decoded = tokio::task::spawn_blocking(move || {
-                    let (w, h) = crate::layout::pane_picture_size();
-                    crate::thumb_image::picture(&path, w, h)
-                })
-                .await;
+                let decoded =
+                    tokio::task::spawn_blocking(move || crate::thumb_image::picture(&path, scale))
+                        .await;
                 Message::Picture(key, epoch, decoded.ok().flatten())
             }));
         }
@@ -1861,11 +1905,27 @@ impl PreviewReply {
     }
 }
 
-/// A thumbnail result: the file, and its decoded picture when there is one.
-type ThumbResult = (std::path::PathBuf, Option<Thumb>);
+/// A thumbnail result with its pictures decoded.
+#[derive(Debug, Clone)]
+pub struct FileThumb {
+    path: std::path::PathBuf,
+    want: Want,
+    /// The small pictures; none when the file has no thumbnail.
+    thumb: Option<Thumb>,
+    /// The pane's picture, when that was asked for and is ready.
+    large: Option<PanePicture>,
+    /// Whether this answers the request.
+    last: bool,
+}
+
+/// The thumbnail size with enough pixels for the pane's picture at `scale`.
+fn large_size(scale: f32) -> ThumbSize {
+    let (width, _) = layout::pane_picture_size();
+    ThumbSize::at_least((width as f32 * scale).ceil() as u32)
+}
 
 /// Thumbnail results, decoded on the thumbnail worker and waiting for the subscription.
-static THUMBNAILS: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<ThumbResult>>> =
+static THUMBNAILS: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<FileThumb>>> =
     std::sync::Mutex::new(None);
 
 /// Starts the thumbnail worker when the previewer is installed. Results are decoded on the
@@ -1880,10 +1940,24 @@ fn start_thumbnails() -> Option<crate::thumbnails::Thumbnails> {
     Some(crate::thumbnails::Thumbnails::new(
         crate::thumbnails::Config::from_system(),
         move |result| {
-            let thumb = result
-                .thumbnail
-                .and_then(|png| cache.lock().ok()?.thumb(&png));
-            let _ = tx.send((result.path, thumb));
+            let pictures = result.thumbnail.and_then(|png| {
+                let mut cache = cache.lock().ok()?;
+                match result.want {
+                    Want::Pane(_, scale) if result.last => {
+                        let (thumb, large) = cache.with_large(&png, scale)?;
+                        Some((thumb, Some(large)))
+                    }
+                    _ => Some((cache.thumb(&png)?, None)),
+                }
+            });
+            let (thumb, large) = pictures.unzip();
+            let _ = tx.send(FileThumb {
+                path: result.path,
+                want: result.want,
+                thumb,
+                large: large.flatten(),
+                last: result.last,
+            });
         },
     ))
 }
@@ -1898,8 +1972,8 @@ fn thumbnail_results() -> Subscription<Message> {
             let Some(mut rx) = THUMBNAILS.lock().ok().and_then(|mut r| r.take()) else {
                 return;
             };
-            while let Some((path, handle)) = rx.recv().await {
-                if output.send(Message::Thumbnail(path, handle)).await.is_err() {
+            while let Some(found) = rx.recv().await {
+                if output.send(Message::Thumbnail(found)).await.is_err() {
                     return;
                 }
             }
@@ -2071,18 +2145,28 @@ fn pictures_to_start(
 }
 
 /// The files whose thumbnails to look for: the selected row, then the others in
-/// `drawn`, leaving out rows that aren't files and files already looked up.
+/// `drawn`, leaving out rows that aren't files and files already looked up. `large` is what
+/// the pane still needs for the selected row, which brings its small picture too.
 fn wanted_thumbnails(
     results: &[Item],
     selected: usize,
     drawn: &[usize],
+    large: impl Fn(&str) -> Option<Want>,
     known: impl Fn(&str) -> bool,
-) -> Vec<String> {
+) -> Vec<(String, Want)> {
     std::iter::once(selected)
         .chain(drawn.iter().copied().filter(|&i| i != selected))
-        .filter_map(|i| results.get(i))
-        .filter(|i| crate::providers::paths::is_file_row(i) && !known(&i.key))
-        .map(|i| i.key.clone())
+        .filter_map(|i| Some((i, results.get(i)?)))
+        .filter(|(_, item)| crate::providers::paths::is_file_row(item))
+        .filter_map(|(i, item)| {
+            let small = || (!known(&item.key)).then_some(Want::Row);
+            let want = if i == selected {
+                large(&item.key).or_else(small)
+            } else {
+                small()
+            };
+            Some((item.key.clone(), want?))
+        })
         .collect()
 }
 
@@ -2505,10 +2589,35 @@ mod tests {
             file("/c"),
             file("/d"),
         ];
+        let known = |k: &str| k == "/a";
+        let keyed = |v: &[(&str, Want)]| -> Vec<(String, Want)> {
+            v.iter().map(|(k, w)| (k.to_string(), *w)).collect()
+        };
+        let pane = Want::Pane(ThumbSize::XLarge, 1.0);
+        // The scale is not known yet, or the large picture is there: small ones only.
         assert_eq!(
-            wanted_thumbnails(&results, 1, &[0, 1, 2, 3], |k| k == "/a"),
-            ["/b", "/c"]
+            wanted_thumbnails(&results, 1, &[0, 1, 2, 3], |_| None, known),
+            keyed(&[("/b", Want::Row), ("/c", Want::Row)])
         );
+        // Large for the selected row alone.
+        assert_eq!(
+            wanted_thumbnails(&results, 1, &[0, 1, 2, 3], |_| Some(pane), known),
+            keyed(&[("/b", pane), ("/c", Want::Row)])
+        );
+        // Also when its small one is known already.
+        assert_eq!(
+            wanted_thumbnails(&results, 0, &[0, 1], |_| Some(pane), known),
+            keyed(&[("/a", pane), ("/b", Want::Row)])
+        );
+    }
+
+    #[test]
+    fn the_panes_picture_is_made_of_a_thumbnail_with_enough_pixels() {
+        // 355 logical pixels wide.
+        assert_eq!(large_size(1.0), ThumbSize::XLarge);
+        assert_eq!(large_size(1.25), ThumbSize::XLarge);
+        assert_eq!(large_size(1.5), ThumbSize::XxLarge);
+        assert_eq!(large_size(2.0), ThumbSize::XxLarge);
     }
 
     #[test]

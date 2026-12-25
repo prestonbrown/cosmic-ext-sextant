@@ -106,9 +106,9 @@ pub struct Preview {
     /// A larger icon than the row's, when the provider can look one up.
     pub icon: Option<icon::Handle>,
     /// A picture of the file itself, once a thumbnail is found; shown in place of the icon.
-    pub thumbnail: Option<cosmic::widget::image::Handle>,
-    /// A stored PNG to show in the pane, decoded and scaled off the UI thread; the result
-    /// arrives as `thumbnail`.
+    pub thumbnail: Option<crate::thumb_image::PanePicture>,
+    /// What a picture is being made of off the UI thread: a copied image's stored PNG, or a
+    /// file that a thumbnailer takes. Its place is kept free until it arrives as `thumbnail`.
     pub picture_source: Option<std::path::PathBuf>,
     /// The pane's title, when it differs from the row's.
     pub title: Option<String>,
