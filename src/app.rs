@@ -25,6 +25,7 @@ use crate::providers::commands::{self, Commands};
 use crate::providers::files::Files;
 use crate::providers::programs::{self, Programs};
 use crate::providers::{Item, Kind, Outcome, Provider, ProviderId, apps::Apps};
+use crate::surface_size::SurfaceSize;
 use crate::thumb_image::Thumb;
 use crate::view;
 
@@ -89,6 +90,8 @@ pub enum Message {
     /// Ctrl-1..4: show only one kind of result; the same key again shows all.
     SetMode(Mode),
     Escape,
+    /// The compositor configured a new surface.
+    Configured(window::Id),
     /// A surface drew a frame.
     Frame(window::Id),
     /// Pane content that took a worker to find (file metadata, related
@@ -172,8 +175,8 @@ pub struct Sextant {
     pending_show: Option<u128>,
     /// The first list line drawn; the list scrolls to keep the selection in view.
     list_top: usize,
-    /// The shown surface's height, so it is resized only when the content changes.
-    surface_height: u32,
+    /// The height asked for the shown surface, so it is resized only when the content changes.
+    surface_size: SurfaceSize,
     /// The pane as last filled. It is filled after the frame that drew the list,
     /// so it may be for the previous selection for one frame.
     pane: crate::pane::PaneSlot,
@@ -216,9 +219,7 @@ impl Sextant {
         self.show_with(sent_us, None)
     }
 
-    /// Shows the launcher; with `only`, that row and nothing else. It is in place before the
-    /// surface is made: a size changed before the compositor has configured the surface ends
-    /// the connection.
+    /// Shows the launcher; with `only`, that row and nothing else.
     fn show_with(&mut self, sent_us: u128, only: Option<Item>) -> Task<Message> {
         if self.surface.is_some() {
             return Task::none();
@@ -272,7 +273,8 @@ impl Sextant {
         self.list_top = 0;
         self.clicked = None;
         self.pane.reset();
-        self.surface_height = self.wanted_surface_height();
+        let height = self.wanted_surface_height();
+        self.surface_size.created(height);
         let surface = layer_surface::get_layer_surface(SctkLayerSurfaceSettings {
             id,
             layer: Layer::Overlay,
@@ -285,7 +287,7 @@ impl Sextant {
                 top: PANEL_TOP - layout::SHADOW_PAD as i32,
                 ..IcedMargin::default()
             },
-            size: Some((Some(surface_width()), Some(self.surface_height))),
+            size: Some((Some(surface_width()), Some(height))),
             exclusive_zone: 0,
             size_limits: Limits::NONE,
         });
@@ -677,7 +679,7 @@ impl Application for Sextant {
             file_search: 0,
             pending_show: None,
             list_top: 0,
-            surface_height: 0,
+            surface_size: SurfaceSize::default(),
             pane: crate::pane::PaneSlot::default(),
             preview_label: preview_key.as_ref().map(|k| k.label()),
             preview_key,
@@ -1120,6 +1122,12 @@ impl Sextant {
                 self.pane.accept(&key, generation, extra);
                 Task::none()
             }
+            Message::Configured(id) => {
+                if Some(id) == self.surface {
+                    self.surface_size.configured();
+                }
+                Task::none()
+            }
             Message::Frame(id) => {
                 // Only the launcher's own frames: the anchor surface draws too.
                 if Some(id) != self.surface {
@@ -1143,6 +1151,8 @@ impl Sextant {
     fn subscriptions(&self) -> Subscription<Message> {
         let mut subs = vec![
             control_socket(),
+            // Always on: a new surface may be configured before anything else is subscribed.
+            window::open_events().map(Message::Configured),
             self.core()
                 .watch_config::<crate::config::Config>(crate::config::ID)
                 .map(|update| Message::Settings(update.config)),
@@ -1366,7 +1376,7 @@ impl Sextant {
     }
 
     /// After a change: scroll the list to the selection and resize the
-    /// surface if the content's height changed.
+    /// surface if the content's height changed. See [`SurfaceSize`] for when it may be asked.
     fn fit_surface(&mut self) -> Task<Message> {
         let Some(id) = self.surface else {
             return Task::none();
@@ -1386,11 +1396,9 @@ impl Sextant {
         } else {
             self.list_top = 0;
         }
-        let wanted = self.wanted_surface_height();
-        if wanted == self.surface_height {
+        let Some(wanted) = self.surface_size.resize(self.wanted_surface_height()) else {
             return Task::none();
-        }
-        self.surface_height = wanted;
+        };
         layer_surface::set_size(id, Some(surface_width()), Some(wanted))
     }
 

@@ -29,6 +29,7 @@ mod providers;
 mod settings;
 mod store;
 mod superkey;
+mod surface_size;
 #[cfg(test)]
 mod test_util;
 mod thumb_image;
