@@ -237,7 +237,7 @@ if [ -n "$guarded" ]; then
   cut quit quit "150,104 545x368"
   cut command command "150,104 545x314"
 fi
-cut typo typo "150,104 545x342"
+cut typo typo "150,104 545x220"
 cut ask ask "150,104 980x246"
 
 # The README pictures keep the panel and a small margin.

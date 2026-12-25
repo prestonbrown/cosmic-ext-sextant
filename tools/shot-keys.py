@@ -96,6 +96,9 @@ class Keyboard:
 
 
 def main():
+    if "--help" in sys.argv:
+        print(__doc__)
+        return
     if len(sys.argv) < 3 or not sys.argv[1].startswith("/"):
         sys.exit(__doc__)
     keyboard, pace = Keyboard(sys.argv[1]), 0.06
